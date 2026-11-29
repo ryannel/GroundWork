@@ -134,6 +134,27 @@ function qualifyTopic(topic: TopicFile): TopicFile {
   };
 }
 
+function collectStepIds(
+  steps: readonly import("@groundwork/schema").HandlerStep[],
+  seen: Set<string>,
+  dups: Set<string>,
+): void {
+  for (const s of steps) {
+    if (seen.has(s.id)) dups.add(s.id);
+    else seen.add(s.id);
+    if (s.then) collectStepIds(s.then, seen, dups);
+    if (s.else) collectStepIds(s.else, seen, dups);
+    if (s.steps) collectStepIds(s.steps, seen, dups);
+    if (s.try) collectStepIds(s.try, seen, dups);
+    if (s.catch) collectStepIds(s.catch, seen, dups);
+    if (s.finally) collectStepIds(s.finally, seen, dups);
+    if (s.retry?.exhausted) collectStepIds(s.retry.exhausted, seen, dups);
+    if (s.parallel) {
+      for (const lane of s.parallel) collectStepIds(lane.steps, seen, dups);
+    }
+  }
+}
+
 function qualifyHandlers(handlers: HandlersFile, compSlug: string): HandlersFile {
   return {
     procedures: (handlers.procedures ?? []).map((p) => ({
@@ -254,7 +275,7 @@ function loadSystemsDir(
       }
       const screens = qualifyScreens(rawScreens ?? { screens: [] }, canonicalSlug);
 
-      // Load handlers.yaml plus optional handlers/*.yaml (for oversized handlers)
+      // Load handlers.yaml plus optional handlers/*.yaml (split by resource/domain)
       const handlersPath = path.join(compDir, "handlers.yaml");
       const rawHandlers = cache.readYaml<HandlersFile>(handlersPath);
       if (rawHandlers) {
@@ -263,24 +284,93 @@ function loadSystemsDir(
           problems.push({ severity: "error", code: "invalid_handlers_yaml", file: handlersPath, message: res.errors.join("; ") });
         }
       }
-      const mergedHandlers: HandlersFile = {
-        procedures: [...(rawHandlers?.procedures ?? [])],
-        handlers: [...(rawHandlers?.handlers ?? [])],
+      const mergedHandlers: { procedures: import("@groundwork/schema").ProcedureDef[]; handlers: import("@groundwork/schema").HandlerDef[] } = {
+        procedures: (rawHandlers?.procedures ?? []).map((p) => ({ ...p, source_file: "handlers.yaml" })),
+        handlers: (rawHandlers?.handlers ?? []).map((h) => ({ ...h, source_file: "handlers.yaml" })),
       };
       const splitHandlersDir = path.join(compDir, "handlers");
       for (const hf of listYamlFiles(splitHandlersDir)) {
         const hPath = path.join(splitHandlersDir, hf);
+        const relSource = `handlers/${hf}`;
         const splitRaw = cache.readYaml<HandlersFile>(hPath);
         if (splitRaw) {
           const res = validateHandlersFile(splitRaw);
           if (!res.valid) {
             problems.push({ severity: "error", code: "invalid_handlers_yaml", file: hPath, message: res.errors.join("; ") });
           }
-          (mergedHandlers.procedures as unknown[]).push(...(splitRaw.procedures ?? []));
-          (mergedHandlers.handlers as unknown[]).push(...(splitRaw.handlers ?? []));
+          mergedHandlers.procedures.push(...(splitRaw.procedures ?? []).map((p) => ({ ...p, source_file: relSource })));
+          mergedHandlers.handlers.push(...(splitRaw.handlers ?? []).map((h) => ({ ...h, source_file: relSource })));
         }
       }
       const handlers = qualifyHandlers(mergedHandlers, canonicalSlug);
+
+      // Integrity checks across merged handlers.yaml + handlers/*.yaml
+      const seenHandlerIds = new Set<string>();
+      const seenTriggerOns = new Set<string>();
+      for (const h of handlers.handlers) {
+        const hFile = h.source_file ? path.join(compDir, h.source_file) : handlersPath;
+        if (seenHandlerIds.has(h.id)) {
+          problems.push({
+            severity: "error",
+            code: "duplicate_handler_id",
+            file: hFile,
+            entity_id: h.id,
+            message: `Duplicate handler id '${h.id}' in ${h.source_file ?? "handlers.yaml"}`,
+          });
+        } else {
+          seenHandlerIds.add(h.id);
+        }
+        if (seenTriggerOns.has(h.on)) {
+          problems.push({
+            severity: "error",
+            code: "duplicate_handler_trigger",
+            file: hFile,
+            entity_id: h.id,
+            message: `Multiple handlers bound to trigger '${h.on}' (duplicate in ${h.source_file ?? "handlers.yaml"})`,
+          });
+        } else {
+          seenTriggerOns.add(h.on);
+        }
+        const seenSteps = new Set<string>();
+        const dupSteps = new Set<string>();
+        collectStepIds(h.steps, seenSteps, dupSteps);
+        for (const sid of dupSteps) {
+          problems.push({
+            severity: "error",
+            code: "duplicate_step_id",
+            file: hFile,
+            entity_id: `${h.id}#${sid}`,
+            message: `Duplicate step id '#${sid}' inside ${h.id} (${h.source_file ?? "handlers.yaml"})`,
+          });
+        }
+      }
+      const seenProcIds = new Set<string>();
+      for (const p of handlers.procedures ?? []) {
+        const pFile = p.source_file ? path.join(compDir, p.source_file) : handlersPath;
+        if (seenProcIds.has(p.id)) {
+          problems.push({
+            severity: "error",
+            code: "duplicate_procedure_id",
+            file: pFile,
+            entity_id: p.id,
+            message: `Duplicate procedure id '${p.id}' in ${p.source_file ?? "handlers.yaml"}`,
+          });
+        } else {
+          seenProcIds.add(p.id);
+        }
+        const seenSteps = new Set<string>();
+        const dupSteps = new Set<string>();
+        collectStepIds(p.steps, seenSteps, dupSteps);
+        for (const sid of dupSteps) {
+          problems.push({
+            severity: "error",
+            code: "duplicate_step_id",
+            file: pFile,
+            entity_id: `${p.id}#${sid}`,
+            message: `Duplicate step id '#${sid}' inside ${p.id} (${p.source_file ?? "handlers.yaml"})`,
+          });
+        }
+      }
 
       const orientationPath = path.join(compDir, "orientation.yaml");
       const rawOrientation = cache.readYaml<OrientationFile>(orientationPath);

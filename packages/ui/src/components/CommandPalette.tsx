@@ -50,7 +50,27 @@ export function CommandPalette({ open, space, onClose, onSelect }: Props) {
             name: `${ep.method} ${ep.path}`,
             subtitle: `${comp.component.name} · ${ep.group}${ep.title && ep.title !== `${ep.method} ${ep.path}` ? ` — ${ep.title}` : ""}`,
             targetNodeId: comp.id,
-            navOptions: { tab: "api", endpoint: ep.key },
+            navOptions: { tab: "entrypoints", endpoint: ep.key },
+          });
+        }
+        for (const h of comp.handlers.handlers) {
+          out.push({
+            id: h.id,
+            kind: "handler",
+            name: h.id.replace(/^handler:[^/]+\//, ""),
+            subtitle: `${comp.component.name} · ${h.on ?? ""} — ${h.summary}`,
+            targetNodeId: comp.id,
+            navOptions: { tab: "entrypoints", handler: h.id },
+          });
+        }
+        for (const p of comp.handlers.procedures ?? []) {
+          out.push({
+            id: p.id,
+            kind: "procedure",
+            name: p.id.replace(/^procedure:[^/]+\//, ""),
+            subtitle: `${comp.component.name} — ${p.summary}`,
+            targetNodeId: comp.id,
+            navOptions: { tab: "entrypoints", handler: p.id },
           });
         }
       }
@@ -89,7 +109,7 @@ export function CommandPalette({ open, space, onClose, onSelect }: Props) {
     if (!q) {
       // Show top-level entities first when query is empty (systems, services, databases, plans)
       return items
-        .filter((i) => !i.kind.startsWith("api ·") && i.kind !== "table")
+        .filter((i) => !i.kind.startsWith("api ·") && i.kind !== "table" && i.kind !== "handler" && i.kind !== "procedure")
         .slice(0, 20);
     }
     return items

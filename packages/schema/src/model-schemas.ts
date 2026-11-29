@@ -254,6 +254,7 @@ export const contractsFileSchema: AnySchema = {
           version: { type: "string" },
           base_path: { type: "string" },
           auth: { type: "string" },
+          pipeline: { type: "array", items: { type: "string", minLength: 1 } },
           entries: {
             type: "array",
             items: {
@@ -357,6 +358,7 @@ export const screensFileSchema: AnySchema = {
           kind: { enum: ["page", "modal", "sheet", "print", "email"] },
           device: { type: "string" },
           route: { type: "string" },
+          surface: { type: "string" },
           regions: {
             type: "array",
             items: {
@@ -372,24 +374,122 @@ export const screensFileSchema: AnySchema = {
   },
 };
 
+const handlerFailureSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["id", "when"],
+  properties: {
+    id: { type: "string", minLength: 1 },
+    when: { type: "string", minLength: 1 },
+    return: { anyOf: [{ type: "string" }, { type: "number" }] },
+    cites: { type: "array", items: citeSchema },
+  },
+};
+
 export const handlersFileSchema: AnySchema = {
   $id: "https://groundwork.local/schema/v1/handlers.schema.json",
   type: "object",
   additionalProperties: false,
-  required: ["handlers"],
+  anyOf: [{ required: ["handlers"] }, { required: ["procedures"] }],
+  $defs: {
+    step: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id"],
+      properties: {
+        id: { type: "string", minLength: 1 },
+        say: { type: "string" },
+        does: { type: "string" },
+        when: { type: "string" },
+        async: { type: "boolean" },
+        causes: { type: "string" },
+        cites: { type: "array", items: citeSchema },
+        read: { type: "string", minLength: 1 },
+        from: { type: "string", minLength: 1 },
+        write: { type: "string", minLength: 1 },
+        to: { type: "string", minLength: 1 },
+        call: { type: "string", minLength: 1 },
+        unresolved_call: {
+          type: "object",
+          additionalProperties: false,
+          required: ["target_hint", "gap_id"],
+          properties: {
+            target_hint: { type: "string", minLength: 1 },
+            gap_id: { type: "string", minLength: 1 },
+          },
+        },
+        publish: { type: "string", minLength: 1 },
+        run: { type: "string", minLength: 1 },
+        wait: { type: "string", minLength: 1 },
+        return: { anyOf: [{ type: "string" }, { type: "number" }] },
+        if: { type: "string", minLength: 1 },
+        then: { type: "array", items: { $ref: "#/$defs/step" } },
+        else: { type: "array", items: { $ref: "#/$defs/step" } },
+        dispatch: {
+          type: "object",
+          additionalProperties: false,
+          required: ["on", "cases"],
+          properties: {
+            on: { type: "string", minLength: 1 },
+            cases: {
+              type: "array",
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["match", "run"],
+                properties: {
+                  match: { type: "string", minLength: 1 },
+                  run: { type: "string", minLength: 1 },
+                },
+              },
+            },
+          },
+        },
+        each: { type: "string", minLength: 1 },
+        steps: { type: "array", items: { $ref: "#/$defs/step" } },
+        parallel: {
+          type: "array",
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["steps"],
+            properties: {
+              lane: { type: "string" },
+              steps: { type: "array", items: { $ref: "#/$defs/step" } },
+            },
+          },
+        },
+        try: { type: "array", items: { $ref: "#/$defs/step" } },
+        catch: { type: "array", items: { $ref: "#/$defs/step" } },
+        finally: { type: "array", items: { $ref: "#/$defs/step" } },
+        transaction: { type: "boolean" },
+        retry: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            until: { type: "string" },
+            description: { type: "string" },
+            times: { type: "number" },
+            exhausted: { type: "array", items: { $ref: "#/$defs/step" } },
+          },
+        },
+      },
+    },
+  },
   properties: {
     procedures: {
       type: "array",
       items: {
         type: "object",
+        additionalProperties: false,
         required: ["id", "summary", "steps"],
         properties: {
           id: { type: "string", minLength: 1 },
           summary: { type: "string", minLength: 1 },
           cite_base: { type: "string" },
           cites: { type: "array", items: citeSchema },
-          steps: { type: "array" },
-          failures: { type: "array" },
+          steps: { type: "array", items: { $ref: "#/$defs/step" } },
+          failures: { type: "array", items: handlerFailureSchema },
         },
       },
     },
@@ -397,6 +497,7 @@ export const handlersFileSchema: AnySchema = {
       type: "array",
       items: {
         type: "object",
+        additionalProperties: false,
         required: ["id", "on", "summary", "steps"],
         properties: {
           id: { type: "string", minLength: 1 },
@@ -404,8 +505,8 @@ export const handlersFileSchema: AnySchema = {
           summary: { type: "string", minLength: 1 },
           cite_base: { type: "string" },
           cites: { type: "array", items: citeSchema },
-          steps: { type: "array" },
-          failures: { type: "array" },
+          steps: { type: "array", items: { $ref: "#/$defs/step" } },
+          failures: { type: "array", items: handlerFailureSchema },
         },
       },
     },

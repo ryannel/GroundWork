@@ -1,6 +1,6 @@
 import { ArrowUpRight, Check, Copy, ExternalLink, Eye, EyeOff, Lock, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { InterfaceDef, ScannedSurface, SchemaDef } from "../../types";
+import type { HandlerDef, InterfaceDef, ScannedSurface, SchemaDef } from "../../types";
 import type { TriageRuleRef } from "./ContractCatalog";
 
 export interface ApiParamSpec {
@@ -179,6 +179,21 @@ export function buildRichEndpoints(
   const list: RichEndpointSpec[] = [];
   const seenMethodPath = new Set<string>();
 
+  const normalizeRoutePath = (p: string): string =>
+    p
+      .replace(/\/+$/, "")
+      .replace(/\{[^}]+\}/g, "{}")
+      .replace(/:[a-zA-Z0-9_]+/g, "{}")
+      .toLowerCase() || "/";
+
+  const normalizeWsPath = (raw: string): string | undefined => {
+    const clean = raw.replace(/^ws:/, "").trim();
+    if (!clean || clean.includes("#L") || /\.[a-z0-9]+$/i.test(clean)) return undefined;
+    return normalizeRoutePath(clean.startsWith("/") ? clean : `/${clean}`);
+  };
+
+  const hasAuthoredWs = interfaces.some((i) => i.kind === "websocket");
+
   // Prefer declarative_spec (e.g. OpenAPI) before source_heuristic when deduplicating or enriching authored stubs
   const orderedScanned = [...scannedRoutes]
     .filter((s) => s.kind === "route" || s.kind === "ws_channel")
@@ -191,17 +206,26 @@ export function buildRichEndpoints(
   const scannedByMethodPath = new Map<string, ScannedSurface>();
   for (const s of orderedScanned) {
     const method = s.kind === "ws_channel" ? "WS" : String(s.details?.method ?? "ANY").toUpperCase();
-    const routePath = String(s.details?.path ?? s.details?.channel ?? s.surface_id);
-    const key = `${method} ${routePath}`;
+    const rawPath = String(s.details?.path ?? s.details?.channel ?? s.surface_id);
+    if (s.kind === "ws_channel") {
+      const wsPath = normalizeWsPath(rawPath);
+      if (!wsPath) continue;
+      const key = `WS ${wsPath}`;
+      if (!scannedByMethodPath.has(key)) scannedByMethodPath.set(key, s);
+      continue;
+    }
+    const key = `${method} ${normalizeRoutePath(rawPath)}`;
     if (!scannedByMethodPath.has(key)) scannedByMethodPath.set(key, s);
   }
 
   for (const iface of interfaces) {
     for (const ep of iface.entries) {
-      const method = (ep.method ?? (iface.kind === "websocket" ? "WS" : "RPC")).toUpperCase();
+      const isWs = iface.kind === "websocket" || ep.method?.toUpperCase() === "WS";
+      const method = (isWs ? "WS" : ep.method ?? "RPC").toUpperCase();
       const fullPath = `${iface.base_path ?? ""}${ep.path ?? ""}` || ep.id;
-      const dedupeKey = `${method} ${fullPath}`;
+      const dedupeKey = `${method} ${normalizeRoutePath(fullPath)}`;
       seenMethodPath.add(dedupeKey);
+      if (isWs) seenMethodPath.add(`ANY ${normalizeRoutePath(fullPath)}`);
 
       const scannedMatch = scannedByMethodPath.get(dedupeKey);
       const scannedParsed = scannedMatch ? parseScannedRoute(scannedMatch, triageRules) : undefined;
@@ -323,7 +347,18 @@ export function buildRichEndpoints(
 
   for (const s of orderedScanned) {
     const parsed = parseScannedRoute(s, triageRules);
-    const dedupeKey = `${parsed.method} ${parsed.routePath}`;
+    let dedupeKey: string;
+    if (s.kind === "ws_channel") {
+      const wsPath = normalizeWsPath(parsed.routePath);
+      if (!wsPath) {
+        if (hasAuthoredWs) continue;
+        dedupeKey = `WS ${s.surface_id}`;
+      } else {
+        dedupeKey = `WS ${wsPath}`;
+      }
+    } else {
+      dedupeKey = `${parsed.method} ${normalizeRoutePath(parsed.routePath)}`;
+    }
     if (seenMethodPath.has(dedupeKey)) continue;
     seenMethodPath.add(dedupeKey);
 
@@ -581,6 +616,8 @@ interface Props {
   schemas?: readonly SchemaDef[];
   scannedRoutes?: readonly ScannedSurface[];
   triageRules?: readonly TriageRuleRef[];
+  handlers?: readonly HandlerDef[];
+  onOpenHandler?: (handlerId: string) => void;
   diffByEntity?: ReadonlyMap<string, "added" | "modified" | "removed">;
   selectedEndpointKey?: string;
   onSelectEndpoint?: (endpointKey: string) => void;
@@ -597,12 +634,21 @@ export function ApiReferenceView({
   schemas = [],
   scannedRoutes = [],
   triageRules = [],
+  handlers = [],
+  onOpenHandler,
   diffByEntity,
   selectedEndpointKey,
   onSelectEndpoint,
 }: Props) {
   const [query, setQuery] = useState("");
   const [methodFilter, setMethodFilter] = useState("ALL");
+  const handlerByTrigger = useMemo(() => {
+    const m = new Map<string, HandlerDef>();
+    for (const h of handlers) {
+      if (h.on) m.set(h.on, h);
+    }
+    return m;
+  }, [handlers]);
   const [showTriaged, setShowTriaged] = useState(false);
   const [localSelectedKey, setLocalSelectedKey] = useState<string | undefined>(selectedEndpointKey);
   const [respTab, setRespTab] = useState(0);
@@ -851,6 +897,20 @@ export function ApiReferenceView({
                 {activeEndpoint.triageDisposition && (
                   <span className="badge amber">{activeEndpoint.triageDisposition}</span>
                 )}
+                {(() => {
+                  const matchedHandler = handlerByTrigger.get(activeEndpoint.id);
+                  if (!matchedHandler || !onOpenHandler) return null;
+                  return (
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      style={{ fontSize: 11.5, padding: "3px 9px", marginLeft: "auto" }}
+                      onClick={() => onOpenHandler(matchedHandler.id)}
+                    >
+                      Inspect Logic ({matchedHandler.steps.length} steps) →
+                    </button>
+                  );
+                })()}
                 {activeEndpoint.docUrl && (
                   <a href={activeEndpoint.docUrl} target="_blank" rel="noreferrer" className="entity-link neutral">
                     External Docs <ExternalLink size={11} />

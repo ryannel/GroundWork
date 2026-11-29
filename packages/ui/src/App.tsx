@@ -142,24 +142,24 @@ export function App() {
           if (comp.id === base) return { entityId: comp.id };
           if (base.startsWith(`screen:${comp.slug}/`)) return { entityId: comp.id };
           for (const iface of comp.contracts.interfaces ?? []) {
-            if (iface.id === base) return { entityId: comp.id, tab: "api" };
+            if (iface.id === base) return { entityId: comp.id, tab: "entrypoints" };
             const ep = iface.entries.find((e) => e.id === base);
-            if (ep) return { entityId: comp.id, tab: "api", endpoint: ep.id };
+            if (ep) return { entityId: comp.id, tab: "entrypoints", endpoint: ep.id };
           }
           if ((comp.contracts.schemas ?? []).some((s) => s.id === base)) {
             const refEp = (comp.contracts.interfaces ?? [])
               .flatMap((i) => i.entries)
               .find((e) => e.request === base || e.response === base);
-            return { entityId: comp.id, tab: "api", ...(refEp ? { endpoint: refEp.id } : {}) };
+            return { entityId: comp.id, tab: "entrypoints", ...(refEp ? { endpoint: refEp.id } : {}) };
           }
           if (comp.handlers.handlers.some((h) => h.id === base) || (comp.handlers.procedures ?? []).some((p) => p.id === base)) {
-            return { entityId: comp.id, tab: "logic" };
+            return { entityId: comp.id, tab: "entrypoints", handler: base };
           }
-          // Match scanned route / ws_channel surface IDs (e.g. from observed edges)
+          // Match scanned route / ws_channel surface IDs
           if (base.startsWith("route:") || base.startsWith("ws:")) {
             const matchedSurfaces = space.component_code_info?.[comp.id]?.matched_surfaces ?? [];
             if (matchedSurfaces.some((s) => s.surface_id === base)) {
-              return { entityId: comp.id, tab: "api", endpoint: base };
+              return { entityId: comp.id, tab: "entrypoints", endpoint: base };
             }
           }
         }
@@ -428,6 +428,7 @@ export function App() {
               entityId={route.entityId}
               initialTab={route.tab}
               initialEndpoint={route.endpoint}
+              initialHandler={route.handler}
               initialTable={route.table}
               initialDbView={route.dbview}
               fromPlan={originPlan}
@@ -447,7 +448,6 @@ export function App() {
                           ws: route.ws,
                           ...(route.project ? { project: route.project } : {}),
                           plan: originPlan.slug,
-                          tab: "walkthrough",
                         });
                       }
                     }
@@ -523,16 +523,22 @@ export function App() {
                 initialStep={route.step}
                 initialMode={route.mode}
                 onRouteSync={(patch, push = false) => {
+                  const nextTab = patch.tab ?? route.tab ?? "overview";
+                  const keepWalkthrough = nextTab === "walkthrough";
                   navigate(
                     {
                       kind: "plans",
                       ws: route.ws,
                       ...(route.project ? { project: route.project } : {}),
                       plan: activePlan.slug,
-                      tab: patch.tab ?? route.tab ?? "walkthrough",
-                      op: patch.op ?? route.op,
-                      step: patch.step ?? route.step,
-                      mode: patch.mode ?? route.mode,
+                      tab: nextTab,
+                      ...(keepWalkthrough
+                        ? {
+                            op: patch.op ?? route.op,
+                            step: patch.step ?? route.step,
+                            mode: patch.mode ?? route.mode,
+                          }
+                        : {}),
                     },
                     !push,
                   );

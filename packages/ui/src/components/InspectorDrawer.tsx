@@ -6,7 +6,7 @@ import { getComponentRichEndpoints, getStoreTables } from "../utils/spaceLookup"
 import { buildRichEndpoints } from "./shared/ApiReferenceView";
 import { DrawerEndpointExplorer, DrawerTableExplorer } from "./shared/DrawerExplorers";
 import { EntityLink } from "./shared/EntityLink";
-import { StepTreeView } from "./shared/StepTreeView";
+import { EntrypointsDrawerPanel } from "./shared/entrypoints/EntrypointsDrawerPanel";
 
 interface Props {
   space: SpacePayload;
@@ -18,7 +18,6 @@ interface Props {
 
 export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFullView }: Props) {
   const [tab, setTab] = useState<"overview" | "contracts" | "flows">("overview");
-  const [activeHandlerId, setActiveHandlerId] = useState<string | null>(null);
 
   const sys = useMemo(() => space.systems.find((s) => s.id === selectedId), [space, selectedId]);
   const compMatch = useMemo(() => {
@@ -68,28 +67,36 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
   );
 
   const hasContractsTab = Boolean((endpointSummary && endpointSummary.all.length > 0) || store || topic);
+  const triggerCount = useMemo(() => {
+    if (!comp) return 0;
+    const eps = (comp.contracts.interfaces ?? []).reduce((n, i) => n + i.entries.length, 0);
+    const subs = comp.contracts.subscriptions?.length ?? 0;
+    const jobs = comp.contracts.jobs?.length ?? 0;
+    const scrs = comp.screens.screens?.length ?? 0;
+    return eps + subs + jobs + scrs;
+  }, [comp]);
+  const hasLogicTab = Boolean(comp && (allFlows.length > 0 || triggerCount > 0));
 
   useEffect(() => {
-    setActiveHandlerId(null);
     if (tab === "contracts" && !hasContractsTab) setTab("overview");
-    if (tab === "flows" && allFlows.length === 0) setTab("overview");
-  }, [selectedId, hasContractsTab, allFlows.length, tab]);
+    if (tab === "flows" && !hasLogicTab) setTab("overview");
+  }, [selectedId, hasContractsTab, hasLogicTab, tab]);
 
   if (!selectedId) return null;
 
   // Dedicated Edge Inspector when clicking any arrow or `( N )` count pill on the System Map!
   if (selectedId.startsWith("edge:")) {
     const [fromId = "", toId = "", kind = "call"] = selectedId.slice(5).split("|");
-    const isCallLike = kind === "call" || kind === "observed";
     const matchingEdges = space.edges.filter(
       (e) =>
-        (isCallLike ? e.kind === "call" || e.kind === "observed" : e.kind === kind) &&
+        e.kind === kind &&
         (e.from === fromId || e.from_system === fromId) &&
         (e.to === toId || e.to_system === toId),
     );
-    const modeledEdges = matchingEdges.filter((e) => e.kind !== "observed");
-    const observedEdges = matchingEdges.filter((e) => e.kind === "observed");
     const callerScannerGaps = space.gaps.filter((g) => g.kind === "scanner_gap" && g.entity_id === fromId);
+    const unmodeledGaps = space.gaps.filter(
+      (g) => g.kind === "unmodeled_connection" && g.entity_id === fromId && g.detail.includes(`-> ${toId}:`),
+    );
 
     const findTargetComp = () => {
       for (const s of space.systems) {
@@ -109,8 +116,8 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4, flexWrap: "wrap" }}>
               <span className="badge indigo">{kind}</span>
-              {modeledEdges.length > 0 && <span className="badge">{modeledEdges.length} modeled</span>}
-              {observedEdges.length > 0 && <span className="badge amber">{observedEdges.length} scanned</span>}
+              {matchingEdges.length > 0 && <span className="badge">{matchingEdges.length} modeled</span>}
+              {unmodeledGaps.length > 0 && <span className="badge rose">{unmodeledGaps.length} unmodeled</span>}
             </div>
             <div style={{ fontWeight: 700, fontSize: 15 }}>Connection Details</div>
           </div>
@@ -134,11 +141,11 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
             </div>
           </div>
 
-          {modeledEdges.length > 0 && (
+          {matchingEdges.length > 0 && (
             <div className="section-card">
-              <div className="section-title">Modeled {kind === "observed" ? "Calls" : `${kind}s`} ({modeledEdges.length})</div>
+              <div className="section-title">Modeled {kind}s ({matchingEdges.length})</div>
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                {modeledEdges.map((e, idx) => (
+                {matchingEdges.map((e, idx) => (
                   <div
                     key={`m:${e.via}:${idx}`}
                     style={{
@@ -158,44 +165,26 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
                       )}
                     </div>
                     <EntityLink id={e.via} onOpen={(id) => onOpenFullView(id)} />
+                    {e.source_handler && (
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11, color: "var(--text-faint)" }}>
+                        <span>from</span>
+                        <EntityLink id={e.source_handler} variant="neutral" onOpen={(id) => onOpenFullView(id)} />
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
             </div>
           )}
 
-          {observedEdges.length > 0 && (
-            <div className="section-card">
-              <div className="section-title">Scanned Outbound Calls ({observedEdges.length})</div>
+          {unmodeledGaps.length > 0 && (
+            <div className="section-card" style={{ borderColor: "var(--amber-border)", background: "var(--amber-soft)" }}>
+              <div className="section-title" style={{ color: "var(--amber)" }}>Unmodeled Connections ({unmodeledGaps.length})</div>
               <div style={{ display: "flex", flexDirection: "column", gap: 6, maxHeight: 340, overflowY: "auto" }}>
-                {observedEdges.map((e, idx) => (
-                  <button
-                    key={`o:${e.via}:${idx}`}
-                    type="button"
-                    onClick={() =>
-                      targetCompMatch
-                        ? onOpenFullView(targetCompMatch.comp.id, { tab: "api", endpoint: e.via })
-                        : onOpenFullView(e.via)
-                    }
-                    style={{
-                      textAlign: "left",
-                      padding: "7px 10px",
-                      border: "1px solid var(--border)",
-                      borderRadius: 7,
-                      background: "var(--bg)",
-                      cursor: "pointer",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      gap: 8,
-                    }}
-                    title={`Open ${e.label ?? e.via} in API Reference`}
-                  >
-                    <span className="mono" style={{ fontSize: 11.5, fontWeight: 600, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {e.label ?? e.via}
-                    </span>
-                    <ArrowUpRight size={12} color="var(--accent)" style={{ flexShrink: 0 }} />
-                  </button>
+                {unmodeledGaps.map((g, idx) => (
+                  <div key={`ug:${idx}`} style={{ fontSize: 11.5, color: "var(--amber-ink)", lineHeight: 1.45 }}>
+                    {g.detail}
+                  </div>
                 ))}
               </div>
             </div>
@@ -212,12 +201,11 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
             </div>
           )}
 
-          {targetCompMatch && targetEpSummary && targetEpSummary.displayCount > matchingEdges.length && isCallLike && (
+          {targetCompMatch && targetEpSummary && targetEpSummary.displayCount > matchingEdges.length && kind === "call" && (
             <div className="section-card" style={{ borderLeft: "3px solid var(--accent)" }}>
               <div className="section-title">API Surface Coverage</div>
               <p style={{ margin: "0 0 10px 0", fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.5 }}>
-                Showing <strong style={{ color: "var(--text)" }}>{modeledEdges.length} modeled</strong> and{" "}
-                <strong style={{ color: "var(--text)" }}>{observedEdges.length} statically scanned</strong> calls from{" "}
+                Showing <strong style={{ color: "var(--text)" }}>{matchingEdges.length} modeled</strong> calls from{" "}
                 <code className="mono">{fromId}</code>.{" "}
                 <strong style={{ color: "var(--text)" }}>{targetCompMatch.comp.component.name}</strong> exposes{" "}
                 <strong style={{ color: "var(--text)" }}>{targetEpSummary.displayCount} total API endpoints</strong>.
@@ -285,8 +273,6 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
   const entityGaps = space.gaps.filter((g) => g.entity_id === selectedId || g.entity_id.startsWith(`${selectedId}/`));
   const compComplete = space.completeness.components.find((c) => c.component_id === selectedId);
 
-  const selectedFlow = allFlows.find((f) => f.id === activeHandlerId) ?? allFlows[0];
-
   return (
     <aside className="inspector">
       <div className="inspector-header">
@@ -324,7 +310,7 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
         <button className={`icon-btn ${tab === "overview" ? "active" : ""}`} onClick={() => setTab("overview")}>
           Overview
         </button>
-        {hasContractsTab && (
+        {!comp && hasContractsTab && (
           <button className={`icon-btn ${tab === "contracts" ? "active" : ""}`} onClick={() => setTab("contracts")}>
             {store
               ? `Tables (${storeTables.length})`
@@ -333,9 +319,9 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
                 : `Contracts (${endpointSummary?.displayCount ?? 0})`}
           </button>
         )}
-        {allFlows.length > 0 && (
+        {comp && (hasLogicTab || hasContractsTab) && (
           <button className={`icon-btn ${tab === "flows" ? "active" : ""}`} onClick={() => setTab("flows")}>
-            <GitBranch size={13} /> Logic ({allFlows.length})
+            <GitBranch size={13} /> Entrypoints ({Math.max(endpointSummary?.displayCount ?? 0, triggerCount)})
           </button>
         )}
       </div>
@@ -618,40 +604,15 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
           </>
         )}
 
-        {tab === "flows" && selectedFlow && (
-          <>
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-              {allFlows.map((f) => (
-                <button
-                  key={f.id}
-                  className={`icon-btn mono ${selectedFlow.id === f.id ? "active" : ""}`}
-                  style={{ border: "1px solid var(--border)" }}
-                  onClick={() => setActiveHandlerId(f.id)}
-                >
-                  {f.id.replace(/^(handler|procedure):/, "")}
-                </button>
-              ))}
-            </div>
-            <div className="section-card">
-              <div className="mono" style={{ color: "var(--accent)", marginBottom: 4 }}>{selectedFlow.id}</div>
-              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 10 }}>{selectedFlow.summary}</div>
-              <StepTreeView
-                steps={selectedFlow.steps}
-                citeBase={selectedFlow.cite_base}
-                onNavigate={(id) => onOpenFullView(id)}
-              />
-              {selectedFlow.failures && selectedFlow.failures.length > 0 && (
-                <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid var(--border)" }}>
-                  <div className="section-title" style={{ color: "var(--rose)" }}>Failures</div>
-                  {selectedFlow.failures.map((fail) => (
-                    <div key={fail.id} style={{ fontSize: 12, color: "var(--rose)", marginBottom: 4 }}>
-                      <span className="mono">#!{fail.id}</span> — {fail.when} (returns {fail.return})
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </>
+        {tab === "flows" && comp && (
+          <EntrypointsDrawerPanel
+            comp={comp}
+            space={space}
+            onNavigate={(id, opts) => onOpenFullView(id, opts)}
+            onOpenFullExplorer={(entryKey) =>
+              onOpenFullView(comp.id, { tab: "entrypoints", ...(entryKey ? { endpoint: entryKey } : {}) })
+            }
+          />
         )}
       </div>
     </aside>

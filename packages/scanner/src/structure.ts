@@ -41,6 +41,7 @@ const SKIP_TOP_NAMES = new Set([
   "target",
   "dist",
   "build",
+  "out",
   ".next",
   "vendor",
   "__pycache__",

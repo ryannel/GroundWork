@@ -204,13 +204,12 @@ export function PlanStudio({
   onOpenEntity,
 }: Props) {
   const [tab, setTab] = useState<PlanTab>(
-    initialTab && VALID_TABS.has(initialTab) ? (initialTab as PlanTab) : "walkthrough",
+    initialTab && VALID_TABS.has(initialTab) ? (initialTab as PlanTab) : "overview",
   );
 
   useEffect(() => {
-    if (initialTab && VALID_TABS.has(initialTab) && initialTab !== tab) {
-      setTab(initialTab as PlanTab);
-    }
+    const nextTab: PlanTab = initialTab && VALID_TABS.has(initialTab) ? (initialTab as PlanTab) : "overview";
+    setTab((prev) => (prev === nextTab ? prev : nextTab));
   }, [initialTab]);
 
   const [selectedWiId, setSelectedWiId] = useState<string | null>(null);
@@ -240,10 +239,12 @@ export function PlanStudio({
     for (const d of plan.diff) {
       const base = d.entity_id.split("#")[0]!;
       m.set(base, d.kind);
-      if (base.startsWith("handler:") || base.startsWith("schema:")) {
+      if (base.startsWith("handler:") || base.startsWith("procedure:") || base.startsWith("schema:")) {
         const compSlug = base.split(":")[1]?.split("/")[0];
         if (compSlug) {
           m.set(`service:${compSlug}`, "modified");
+          m.set(`app:${compSlug}`, "modified");
+          m.set(`module:${compSlug}`, "modified");
           m.set(`store:${compSlug}`, "modified");
         }
       }

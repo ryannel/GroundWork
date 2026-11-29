@@ -10,6 +10,7 @@ import {
   computeBaseLock,
   computeCompleteness,
   discoverWorkspaces,
+  evaluateComponentHandlers,
   evaluateComponentOrientation,
   evaluatePlanGates,
   IncrementalFileCache,
@@ -19,6 +20,8 @@ import {
   reconcilePlanAgainstSpace,
   resolveComponentEvidence,
   resolveSpaceDir,
+  scaffoldComponentHandlers,
+  syncSpaceFromEvidence,
 } from "../src/index.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
@@ -201,5 +204,500 @@ describe("packages/core", () => {
 
     const renderBrief = buildOrientBrief(thrumSpace, thrumIndex, "module:thrum-render");
     expect(renderBrief?.workspace_harnesses.length).toBeGreaterThan(0);
+  });
+
+  it("errors on unmodeled outbound calls instead of emitting observed edges, and clears via call step or non-deferred triage", () => {
+    const baseSpace = loadSpace(path.join(REPO_ROOT, "examples/acme-org"));
+    const ordersSys = baseSpace.systems.find((s) => s.id === "system:orders")!;
+    const ordersComp = ordersSys.components.find((c) => c.id === "service:orders-api")!;
+    const makeSpace = (opts: { modelCall?: boolean; triageDisposition?: "dead_code" | "deferred" }) => {
+      const targetComp = {
+        ...ordersComp,
+        id: "service:billing-api",
+        slug: "billing-api",
+        component: { ...ordersComp.component, id: "service:billing-api", name: "Billing API", home: "billing", depth: "contract-only" as const },
+        contracts: {
+          interfaces: [
+            {
+              kind: "rest" as const,
+              id: "billing-rest",
+              known_from: "implementation" as const,
+              base_path: "/v1",
+              entries: [{ id: "endpoint:billing-api/charge", method: "POST", path: "/charge", summary: "Charge" }],
+            },
+          ],
+        },
+        handlers: { handlers: [] },
+      };
+      const callerComp = {
+        ...ordersComp,
+        component: {
+          ...ordersComp.component,
+          home: "orders",
+          depth: "contract-only" as const,
+          triage: opts.triageDisposition
+            ? [{ surface: "outbound:POST:/v1/charge", disposition: opts.triageDisposition, reason: "Approved test exemption" }]
+            : [],
+        },
+        handlers: {
+          handlers: opts.modelCall
+            ? [
+                {
+                  id: "handler:orders-api/bill",
+                  on: "endpoint:orders-api/create-order",
+                  summary: "Bill customer on order creation",
+                  steps: [{ id: "charge-step", call: "endpoint:billing-api/charge" }],
+                },
+              ]
+            : [],
+        },
+      };
+      return {
+        ...baseSpace,
+        systems: [
+          {
+            ...ordersSys,
+            system: {
+              ...ordersSys.system,
+              homes: {
+                orders: { repo: "orders-repo", path: "." },
+                billing: { repo: "billing-repo", path: "." },
+              },
+            },
+            components: [callerComp, targetComp],
+          },
+        ],
+        evidence: {
+          "orders-repo": {
+            repository: {
+              schema_version: 1 as const,
+              repo_name: "orders-repo",
+              commit: "abc",
+              branch: "main",
+              dirty: false,
+              scanned_at: "2026-01-01T00:00:00Z",
+              package_roots: [{ path: ".", language: "typescript" as const, frameworks: [] }],
+              capabilities: {},
+            },
+            inventory: {
+              schema_version: 1 as const,
+              scanned_at: "2026-01-01T00:00:00Z",
+              commit: "abc",
+              surfaces: [
+                {
+                  surface_id: "outbound:POST:/v1/charge@src/client.ts#L10",
+                  kind: "outbound_call" as const,
+                  facet: "outbound_calls" as const,
+                  package_root: ".",
+                  denominator: "source_heuristic" as const,
+                  file: "src/client.ts",
+                  line: 10,
+                  details: { method: "POST", path: "/v1/charge" },
+                },
+              ],
+              cross_checks: [],
+              summary: { total_surfaces: 1, by_kind: { outbound_call: 1 }, by_facet: { outbound_calls: 1 } },
+            },
+          },
+        },
+      };
+    };
+
+    // 1. Unmodeled: emits error, no observed edge
+    const unmodeledIdx = buildIndex(makeSpace({}));
+    expect(unmodeledIdx.edges.filter((e) => e.from === "service:orders-api" && e.to === "service:billing-api")).toHaveLength(0);
+    expect(unmodeledIdx.problems.some((p) => p.severity === "error" && p.code === "unmodeled_connection")).toBe(true);
+
+    // 2. Modeled via handlers.yaml call step: 0 errors, 1 call edge, bound in completeness
+    const modeledSpace = makeSpace({ modelCall: true });
+    const modeledIdx = buildIndex(modeledSpace);
+    expect(modeledIdx.problems).toEqual([]);
+    expect(modeledIdx.edges.some((e) => e.kind === "call" && e.to === "service:billing-api")).toBe(true);
+    const modeledComp = computeCompleteness(modeledSpace).components.find((c) => c.component_id === "service:orders-api")!;
+    const outboundFacet = modeledComp.facets.find((f) => f.facet === "outbound_calls")!;
+    expect(outboundFacet.bound).toBe(1);
+    expect(outboundFacet.unaccounted).toEqual([]);
+
+    // 3. Deferred triage still errors; non-deferred triage exempts
+    expect(buildIndex(makeSpace({ triageDisposition: "deferred" })).problems).toHaveLength(1);
+    expect(buildIndex(makeSpace({ triageDisposition: "dead_code" })).problems).toEqual([]);
+  });
+
+  it("enforces scanned trigger closure (unmodeled_trigger), screen missing_handler, WS dedupe, and promotes via scaffold --write", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-trigger-closure-"));
+    const compDir = path.join(tmpDir, "systems/core/components/api");
+    fs.mkdirSync(path.join(compDir, "handlers"), { recursive: true });
+
+    // Write minimal workspace on disk so we can test scaffold --write + reload end-to-end
+    fs.writeFileSync(
+      path.join(tmpDir, "workspace.yaml"),
+      `schema_version: 1\nid: workspace:test-triggers\nname: Test Triggers\nrepos:\n  app: { path: "." }\n`,
+    );
+    fs.mkdirSync(path.join(tmpDir, "systems/core"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "systems/core/system.yaml"),
+      `id: core\nname: Core\npurpose: Test\nmapped: true\nhomes:\n  main: { repo: app }\n`,
+    );
+    fs.writeFileSync(
+      path.join(compDir, "component.yaml"),
+      `id: api\nname: API\nkind: service\nhome: main\ndepth: full\ndoes: Test API\n`,
+    );
+    fs.writeFileSync(
+      path.join(compDir, "contracts.yaml"),
+      `interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: declared-spec
+    entries:
+      - id: list-items
+        method: GET
+        path: /items
+  - id: ws
+    kind: websocket
+    known_from: implementation
+    entries:
+      - id: ws-hub
+        method: ANY
+        path: /ws
+`,
+    );
+    fs.writeFileSync(
+      path.join(compDir, "screens.yaml"),
+      `screens:
+  - id: dashboard
+    name: Dashboard
+    kind: page
+    route: /dashboard
+    surface: screen:/dashboard
+`,
+    );
+    fs.writeFileSync(
+      path.join(compDir, "handlers.yaml"),
+      `handlers:
+  - id: list-items
+    on: endpoint:api/list-items
+    summary: Lists items
+    steps:
+      - { id: ret, say: Return 200, return: 200 }
+  - id: ws-hub
+    on: endpoint:api/ws-hub
+    summary: Handles WS connections
+    steps:
+      - { id: exec, say: Handle frames }
+`,
+    );
+
+    // Evidence with:
+    // - 1 declared route (GET /items)
+    // - 1 undeclared route present in both OpenAPI + source heuristic (GET /me)
+    // - 3 WS surfaces for already-modeled /ws (ws:/ws, ws:ws, heuristic ws:src/ws.go#L12) -> must NOT error!
+    // - 1 outbound client OpenAPI spec under provider/ -> must be ignored!
+    // - 1 undeclared screen (screen:/settings)
+    const evDir = path.join(tmpDir, "evidence/app");
+    fs.mkdirSync(evDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(evDir, "repository.json"),
+      JSON.stringify({
+        schema_version: 1,
+        repo_key: "app",
+        root: ".",
+        commit: "abc123",
+        scanned_at: "2026-01-01T00:00:00Z",
+        package_roots: [{ path: ".", name: "api", language: "go", frameworks: [] }],
+        submodules: [],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(evDir, "inventory.json"),
+      JSON.stringify({
+        schema_version: 1,
+        repo_key: "app",
+        scanned_at: "2026-01-01T00:00:00Z",
+        surfaces: [
+          {
+            surface_id: "route:GET:/items",
+            kind: "route",
+            facet: "interfaces",
+            denominator: "declarative_spec",
+            extractor: "openapi",
+            package_root: ".",
+            file: "openapi.json",
+            details: { method: "GET", path: "/items" },
+          },
+          {
+            surface_id: "route:GET:/me",
+            kind: "route",
+            facet: "interfaces",
+            denominator: "declarative_spec",
+            extractor: "openapi",
+            package_root: ".",
+            file: "openapi.json",
+            details: { method: "GET", path: "/me", summary: "Current user profile" },
+          },
+          {
+            surface_id: "route:GET:/me",
+            kind: "route",
+            facet: "interfaces",
+            denominator: "source_heuristic",
+            extractor: "go-router",
+            package_root: ".",
+            file: "src/user.go",
+            lines: [42, 42],
+            symbol: "getMe",
+            details: { method: "GET", path: "/me" },
+          },
+          {
+            surface_id: "ws:/ws",
+            kind: "ws_channel",
+            facet: "interfaces",
+            denominator: "declarative_spec",
+            extractor: "asyncapi",
+            package_root: ".",
+            file: "asyncapi.yaml",
+          },
+          {
+            surface_id: "ws:ws",
+            kind: "ws_channel",
+            facet: "interfaces",
+            denominator: "declarative_spec",
+            extractor: "asyncapi",
+            package_root: ".",
+            file: "asyncapi-v1.yaml",
+          },
+          {
+            surface_id: "ws:src/ws.go#L12",
+            kind: "ws_channel",
+            facet: "interfaces",
+            denominator: "source_heuristic",
+            extractor: "go-ws",
+            package_root: ".",
+            file: "src/ws.go",
+            lines: [12, 12],
+          },
+          {
+            surface_id: "route:POST:/internal/ml",
+            kind: "route",
+            facet: "interfaces",
+            denominator: "declarative_spec",
+            extractor: "openapi",
+            package_root: ".",
+            file: "internal/provider/ml/openapi.json",
+            details: { method: "POST", path: "/internal/ml" },
+          },
+          {
+            surface_id: "screen:/settings",
+            kind: "screen",
+            facet: "screens",
+            denominator: "source_heuristic",
+            extractor: "nextjs",
+            package_root: ".",
+            file: "app/settings/page.tsx",
+            lines: [1, 1],
+            details: { route: "/settings" },
+          },
+        ],
+        cross_checks: [],
+        summary: { total_surfaces: 8, by_kind: {}, by_facet: {} },
+      }),
+    );
+
+    const before = loadSpace(tmpDir);
+    const beforeIdx = buildIndex(before);
+    const errors = beforeIdx.problems.filter((p) => p.severity === "error");
+
+    // Expect: 1 missing_handler (screen:api/dashboard) + 2 unmodeled_trigger (GET /me deduped once + screen:/settings)
+    // Must NOT flag ws:/ws, ws:ws, ws:src/ws.go#L12, or internal/provider/ml/openapi.json
+    expect(errors.filter((e) => e.code === "missing_handler").map((e) => e.entity_id)).toEqual(["screen:api/dashboard"]);
+    expect(errors.filter((e) => e.code === "unmodeled_trigger")).toHaveLength(2);
+
+    const checkBefore = evaluateComponentHandlers(before, before.systems[0]!, before.systems[0]!.components[0]!);
+    expect(checkBefore.handled_triggers).toBe(2);
+    expect(checkBefore.total_triggers).toBe(5);
+    expect(checkBefore.missing_triggers).toBe(3);
+    expect(checkBefore.coverage_pct).toBe(40);
+
+    // Completeness ignores provider/ml/openapi.json and binds /ws
+    const compBefore = computeCompleteness(before).components[0]!;
+    const ifaceFacet = compBefore.facets.find((f) => f.facet === "interfaces")!;
+    expect(ifaceFacet.found).toBe(3); // GET /items, GET /me, ws:/ws
+    expect(ifaceFacet.bound).toBe(2); // GET /items, ws:/ws
+    expect(ifaceFacet.unaccounted).toEqual(["route:GET:/me"]);
+
+    // Now run deterministic scaffold --write -> promotes GET /me & /settings and scaffolds all 3 missing handlers
+    const scaffolded = scaffoldComponentHandlers(before, "service:api", { write: true })!;
+    expect(scaffolded.promoted_contracts).toBe(1);
+    expect(scaffolded.promoted_screens).toBe(1);
+    expect(scaffolded.created_count).toBe(3);
+
+    // Reload and verify 0 errors and 100% trigger coverage!
+    const after = loadSpace(tmpDir);
+    const afterIdx = buildIndex(after);
+    expect(afterIdx.problems.filter((p) => p.severity === "error")).toEqual([]);
+    const checkAfter = evaluateComponentHandlers(after, after.systems[0]!, after.systems[0]!.components[0]!);
+    expect(checkAfter.handled_triggers).toBe(5);
+    expect(checkAfter.total_triggers).toBe(5);
+    expect(checkAfter.missing_triggers).toBe(0);
+    expect(checkAfter.coverage_pct).toBe(100);
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it("enforces full 7-facet closure (stores, topics, subscription refs, external HTTP & WS outbound calls) and clears deterministic gaps via syncSpaceFromEvidence", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-7facet-"));
+    const compDir = path.join(tmpDir, "systems/core/components/orders");
+    fs.mkdirSync(compDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(tmpDir, "workspace.yaml"),
+      `schema_version: 1\nid: workspace:test-7facet\nname: Test 7-Facet\nrepos:\n  orders: { path: "." }\n`,
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "systems/core/system.yaml"),
+      `id: core\nname: Core\npurpose: Orders\nmapped: true\nhomes:\n  main: { repo: orders }\n`,
+    );
+    fs.writeFileSync(
+      path.join(compDir, "component.yaml"),
+      `id: orders\nname: Orders Service\nkind: service\nhome: main\ndepth: full\ndoes: Manages orders\n`,
+    );
+
+    const evDir = path.join(tmpDir, "evidence/orders");
+    fs.mkdirSync(evDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(evDir, "repository.json"),
+      JSON.stringify({
+        schema_version: 1,
+        repo_key: "orders",
+        root: ".",
+        commit: "abc123",
+        scanned_at: "2026-01-01T00:00:00Z",
+        package_roots: [{ path: ".", name: "orders", language: "go", frameworks: [] }],
+        submodules: [],
+      }),
+    );
+    fs.writeFileSync(
+      path.join(evDir, "inventory.json"),
+      JSON.stringify({
+        schema_version: 1,
+        repo_key: "orders",
+        scanned_at: "2026-01-01T00:00:00Z",
+        surfaces: [
+          {
+            surface_id: "route:POST:/orders",
+            kind: "route",
+            facet: "interfaces",
+            denominator: "declarative_spec",
+            extractor: "openapi",
+            package_root: ".",
+            file: "openapi.json",
+            details: { method: "POST", path: "/orders" },
+          },
+          {
+            surface_id: "table:orders",
+            kind: "table",
+            facet: "stores",
+            denominator: "declarative_spec",
+            extractor: "sql-ddl",
+            package_root: ".",
+            file: "db/schema.sql",
+            details: {
+              table: "orders",
+              column_defs: [{ name: "id", type: "UUID", required: true, primary_key: true }],
+            },
+          },
+          {
+            surface_id: "topic:orders.created.v1",
+            kind: "topic",
+            facet: "messages_published",
+            denominator: "declarative_spec",
+            extractor: "asyncapi",
+            package_root: ".",
+            file: "asyncapi.yaml",
+            details: { channel: "orders.created.v1" },
+          },
+          {
+            surface_id: "subscription:orders.created.v1",
+            kind: "subscription",
+            facet: "messages_consumed",
+            denominator: "declarative_spec",
+            extractor: "asyncapi",
+            package_root: ".",
+            file: "asyncapi.yaml",
+            details: { channel: "orders.created.v1" },
+          },
+          {
+            surface_id: "outbound:POST:/v1/metrics@src/otel.go#L12",
+            kind: "outbound_call",
+            facet: "outbound_calls",
+            denominator: "source_heuristic",
+            extractor: "go-http",
+            package_root: ".",
+            file: "src/otel.go",
+            lines: [12, 12],
+            details: { method: "POST", path: "/v1/metrics" },
+          },
+          {
+            surface_id: "outbound:ws:src/live.go#L20",
+            kind: "outbound_call",
+            facet: "outbound_calls",
+            denominator: "source_heuristic",
+            extractor: "go-ws",
+            package_root: ".",
+            file: "src/live.go",
+            lines: [20, 20],
+            details: {},
+          },
+        ],
+        cross_checks: [],
+        summary: { total_surfaces: 6, by_kind: {}, by_facet: {} },
+      }),
+    );
+
+    // 1. Before sync: every single facet fires a hard error!
+    const before = loadSpace(tmpDir);
+    const beforeErrors = buildIndex(before).problems.filter((p) => p.severity === "error");
+    const beforeCodes = new Set(beforeErrors.map((e) => e.code));
+    expect(beforeCodes.has("unmodeled_trigger")).toBe(true);
+    expect(beforeCodes.has("unmodeled_store_table")).toBe(true);
+    expect(beforeCodes.has("unmodeled_topic_message")).toBe(true);
+    expect(beforeCodes.has("unmodeled_connection")).toBe(true);
+    expect(beforeErrors.filter((e) => e.code === "unmodeled_connection")).toHaveLength(2); // external HTTP + WS
+
+    // 2. Deterministic sync clears tables, topics, triggers, subscription links, and handlers with zero LLM!
+    const syncRes = syncSpaceFromEvidence(before, { write: true });
+    expect(syncRes).toHaveLength(1);
+    expect(syncRes[0]!.tables_added).toEqual(["orders"]);
+    expect(syncRes[0]!.topic_messages_added).toEqual(["orders-created-v1"]);
+    expect(syncRes[0]!.promoted_contracts).toBe(2); // route + subscription
+    expect(syncRes[0]!.subscriptions_linked).toBe(1);
+    expect(syncRes[0]!.handlers_created).toBe(2);
+
+    // 3. After deterministic sync: ONLY the 2 outbound_call connections remain for the LLM to wire!
+    const mid = loadSpace(tmpDir);
+    const midErrors = buildIndex(mid).problems.filter((p) => p.severity === "error");
+    expect(midErrors.map((e) => e.code)).toEqual(["unmodeled_connection", "unmodeled_connection"]);
+
+    // 4. Wire the external OTLP API + call step & triage the WS client -> 0 errors!
+    fs.mkdirSync(path.join(tmpDir, "externals/otel"), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, "externals/otel/external.yaml"),
+      `id: otel\nname: OTLP\nsummary: Telemetry collector\n`,
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, "externals/otel/contracts.yaml"),
+      `interfaces:\n  - id: otlp\n    kind: rest\n    known_from: vendor-doc\n    entries:\n      - { id: ingest-metrics, method: POST, path: /v1/metrics }\n`,
+    );
+    fs.writeFileSync(
+      path.join(compDir, "handlers/orders.yaml"),
+      `handlers:\n  - id: post-orders\n    on: endpoint:orders/post-orders\n    summary: Creates order\n    steps:\n      - { id: write-orders, say: Insert order, write: schema:orders-db/orders, to: store:orders-db }\n      - { id: emit-metric, say: Emit OTLP metric, call: endpoint:otel/ingest-metrics }\n      - { id: respond, say: Return 201, return: 201 }\n`,
+    );
+    fs.writeFileSync(
+      path.join(compDir, "component.yaml"),
+      `id: orders\nname: Orders Service\nkind: service\nhome: main\ndepth: full\ndoes: Manages orders\ntriage:\n  - { surface: "outbound:ws:*", disposition: operational, reason: "Dev live-reload socket" }\n`,
+    );
+
+    const after = loadSpace(tmpDir);
+    expect(buildIndex(after).problems.filter((p) => p.severity === "error")).toEqual([]);
+
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 });

@@ -1,6 +1,7 @@
 export interface EntityNavOptions {
   readonly tab?: string;
   readonly endpoint?: string;
+  readonly handler?: string;
   readonly table?: string;
   readonly dbview?: "tables" | "er";
   readonly plan?: string;
@@ -41,6 +42,7 @@ export type AppRoute =
       readonly entityId: string;
       readonly tab?: string;
       readonly endpoint?: string;
+      readonly handler?: string;
       readonly table?: string;
       readonly dbview?: "tables" | "er";
       readonly plan?: string;
@@ -70,7 +72,7 @@ export function buildHref(route: AppRoute): string {
 
   if (route.kind === "plans") {
     const path = route.plan ? `${prefix}/plans/${encodeURIComponent(route.plan)}` : `${prefix}/plans`;
-    if (route.tab) qs.set("tab", route.tab);
+    if (route.tab && route.tab !== "overview") qs.set("tab", route.tab);
     if (route.op) qs.set("op", route.op);
     if (route.step !== undefined && route.step >= 0) qs.set("step", String(route.step));
     if (route.mode && route.mode !== "architecture") qs.set("mode", route.mode);
@@ -82,6 +84,7 @@ export function buildHref(route: AppRoute): string {
   const path = `${prefix}/entity/${encodeURIComponent(route.entityId)}`;
   if (route.tab && route.tab !== "overview") qs.set("tab", route.tab);
   if (route.endpoint) qs.set("endpoint", route.endpoint);
+  if (route.handler) qs.set("handler", route.handler);
   if (route.table) qs.set("table", route.table);
   if (route.dbview && route.dbview !== "tables") qs.set("dbview", route.dbview);
   if (route.plan) qs.set("plan", route.plan);
@@ -162,6 +165,7 @@ export function parseRoute(pathname: string, search: string): AppRoute {
       entityId,
       ...(qs.get("tab") ? { tab: qs.get("tab")! } : {}),
       ...(qs.get("endpoint") ? { endpoint: qs.get("endpoint")! } : {}),
+      ...(qs.get("handler") ? { handler: qs.get("handler")! } : {}),
       ...(qs.get("table") ? { table: qs.get("table")! } : {}),
       ...(dbviewRaw === "er" ? { dbview: "er" } : {}),
       ...(qs.get("plan") ? { plan: qs.get("plan")! } : {}),

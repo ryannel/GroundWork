@@ -31,6 +31,8 @@ export interface DerivedEdge {
   readonly kind: string;
   readonly via: string;
   readonly label?: string;
+  readonly source_handler?: string;
+  readonly source_step?: string;
 }
 
 export interface ModelGap {
@@ -60,6 +62,9 @@ export interface HandlerStep {
   readonly steps?: readonly HandlerStep[];
   readonly try?: readonly HandlerStep[];
   readonly catch?: readonly HandlerStep[];
+  readonly finally?: readonly HandlerStep[];
+  readonly parallel?: readonly { readonly lane?: string; readonly steps: readonly HandlerStep[] }[];
+  readonly retry?: { readonly until?: string; readonly description?: string; readonly times?: number; readonly exhausted?: readonly HandlerStep[] };
   readonly cites?: readonly unknown[];
 }
 
@@ -68,6 +73,8 @@ export interface HandlerDef {
   readonly on?: string;
   readonly summary: string;
   readonly cite_base?: string;
+  readonly cites?: readonly unknown[];
+  readonly source_file?: string;
   readonly steps: readonly HandlerStep[];
   readonly failures?: readonly { readonly id: string; readonly when: string; readonly return?: string | number }[];
 }

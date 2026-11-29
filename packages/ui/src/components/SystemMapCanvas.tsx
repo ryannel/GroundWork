@@ -77,7 +77,6 @@ function edgeColor(kind: string): { stroke: string; dash?: string } {
     case "write":
       return { stroke: "#0d9488" };
     case "unresolved_call":
-    case "observed":
       return { stroke: "#d97706", dash: "3 4" };
     default:
       return { stroke: "#64748b" };
@@ -574,7 +573,7 @@ export function SystemMapCanvas({
           )}
           <span className="legend-item"><span className="legend-line" style={{ borderTop: "2px dashed #7c3aed" }} /> Async Event</span>
           <span className="legend-item"><span className="legend-line" style={{ background: "#0d9488" }} /> Data Access</span>
-          <span className="legend-item"><span className="legend-line" style={{ borderTop: "2px dotted #d97706" }} /> Unresolved / Observed</span>
+          <span className="legend-item"><span className="legend-line" style={{ borderTop: "2px dotted #d97706" }} /> Unresolved Call</span>
         </>
       }
     >
@@ -657,7 +656,7 @@ export function SystemMapCanvas({
               ? "url(#arrow-event)"
               : edge.kind === "read" || edge.kind === "write"
                 ? "url(#arrow-data)"
-                : edge.kind === "unresolved_call" || edge.kind === "observed"
+                : edge.kind === "unresolved_call"
                   ? "url(#arrow-warn)"
                   : "url(#arrow-call)";
         const d = edge.points.map((p, idx) => `${idx === 0 ? "M" : "L"} ${p.x} ${p.y}`).join(" ");
@@ -689,29 +688,33 @@ export function SystemMapCanvas({
               opacity={dimmed ? 0.14 : isIncident ? 1 : 0.8}
               markerEnd={marker}
             />
-            {showCountBadge && !dimmed && (
-              <g transform={`translate(${midX}, ${midY})`}>
-                <rect
-                  x={-16}
-                  y={-9}
-                  width={32}
-                  height={18}
-                  rx={9}
-                  fill={isEdgeSelected ? style.stroke : "var(--surface)"}
-                  stroke={style.stroke}
-                  strokeWidth={isEdgeSelected ? 2 : 1.25}
-                />
-                <text
-                  textAnchor="middle"
-                  dominantBaseline="central"
-                  fontSize={10}
-                  fontWeight={700}
-                  fill={isEdgeSelected ? "#ffffff" : style.stroke}
-                >
-                  {edge.count}
-                </text>
-              </g>
-            )}
+            {showCountBadge && !dimmed && (() => {
+              const countStr = String(edge.count);
+              const badgeW = Math.max(32, countStr.length * 8 + 14);
+              return (
+                <g transform={`translate(${midX}, ${midY})`}>
+                  <rect
+                    x={-badgeW / 2}
+                    y={-9}
+                    width={badgeW}
+                    height={18}
+                    rx={9}
+                    fill={isEdgeSelected ? style.stroke : "var(--surface)"}
+                    stroke={style.stroke}
+                    strokeWidth={isEdgeSelected ? 2 : 1.25}
+                  />
+                  <text
+                    textAnchor="middle"
+                    dominantBaseline="central"
+                    fontSize={10}
+                    fontWeight={700}
+                    fill={isEdgeSelected ? "#ffffff" : style.stroke}
+                  >
+                    {edge.count}
+                  </text>
+                </g>
+              );
+            })()}
           </g>
         );
       })}

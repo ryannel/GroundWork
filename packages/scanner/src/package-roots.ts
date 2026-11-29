@@ -8,6 +8,7 @@ const SKIP_DIRS = new Set([
   "node_modules",
   "dist",
   "build",
+  "out",
   ".next",
   ".venv",
   "venv",

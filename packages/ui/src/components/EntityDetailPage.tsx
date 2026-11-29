@@ -19,23 +19,23 @@ import { useEffect, useMemo, useState } from "react";
 import type { EntityNavOptions } from "../router";
 import type { LoadedPlanPayload, SpacePayload } from "../types";
 import { getAllScannedSurfaces, getComponentRichEndpoints, getComponentScannedSurfaces, getStoreTables, isServedApiSurface } from "../utils/spaceLookup";
-import { ApiReferenceView } from "./shared/ApiReferenceView";
 import { buildGitHubUrl, CodebaseGuideView, roleStyle } from "./shared/CodebaseGuideView";
 import { DatabaseSchemaView } from "./shared/DatabaseSchemaView";
 import { EntityLink } from "./shared/EntityLink";
+import { EntrypointsExplorer } from "./shared/entrypoints/EntrypointsExplorer";
 import { schemaDefToRows, SchemaTableView } from "./shared/SchemaTableView";
-import { StepTreeView } from "./shared/StepTreeView";
 
 interface Props {
   space: SpacePayload;
   entityId: string;
   initialTab?: string;
   initialEndpoint?: string;
+  initialHandler?: string;
   initialTable?: string;
   initialDbView?: "tables" | "er";
   fromPlan?: LoadedPlanPayload;
   stateMode?: "proposed" | "as-is";
-  onRoutePatch?: (patch: { tab?: string; endpoint?: string; table?: string; dbview?: "tables" | "er"; state?: "proposed" | "as-is" }) => void;
+  onRoutePatch?: (patch: { tab?: string; endpoint?: string; handler?: string; table?: string; dbview?: "tables" | "er"; state?: "proposed" | "as-is" }) => void;
   onBack: () => void;
   onBackToPlan?: () => void;
   onOpenEntity: (entityId: string, opts?: string | EntityNavOptions) => void;
@@ -44,13 +44,14 @@ interface Props {
 
 /**
  * Cohesive Full-Page Entity View for Services, Apps, Modules, Databases, Queues, Externals, and Systems.
- * Reuses ContractCatalog, SchemaTableView, StepTreeView, and EntityLink across the entire app.
+ * Reuses ContractCatalog, SchemaTableView, TriggerLogicExplorer, and EntityLink across the entire app.
  */
 export function EntityDetailPage({
   space,
   entityId,
   initialTab,
   initialEndpoint,
+  initialHandler,
   initialTable,
   initialDbView,
   fromPlan,
@@ -61,19 +62,25 @@ export function EntityDetailPage({
   onOpenEntity,
   onOpenMap,
 }: Props) {
-  const [tab, setTab] = useState(initialTab ?? "overview");
+  const normalizeTab = (t?: string) => (t === "api" || t === "logic" ? "entrypoints" : t ?? "overview");
+  const [tab, setTab] = useState(normalizeTab(initialTab));
   const [selectedEndpoint, setSelectedEndpoint] = useState<string | undefined>(initialEndpoint);
+  const [selectedHandler, setSelectedHandler] = useState<string | undefined>(initialHandler);
   const [selectedTableName, setSelectedTableName] = useState<string | undefined>(initialTable);
   const [dbView, setDbView] = useState<"tables" | "er">(initialDbView ?? "tables");
   const [viewState, setViewState] = useState<"proposed" | "as-is">(stateMode);
 
   useEffect(() => {
-    setTab(initialTab ?? "overview");
+    setTab(normalizeTab(initialTab));
   }, [entityId, initialTab]);
 
   useEffect(() => {
     setSelectedEndpoint(initialEndpoint);
   }, [entityId, initialEndpoint]);
+
+  useEffect(() => {
+    setSelectedHandler(initialHandler);
+  }, [entityId, initialHandler]);
 
   useEffect(() => {
     setSelectedTableName(initialTable);
@@ -317,14 +324,9 @@ export function EntityDetailPage({
                   <Compass size={14} /> Codebase Guide {zones.length > 0 ? `(${zones.length} zones)` : ""}
                 </button>
               )}
-              {showApiTab && (
-                <button className={`subtab ${tab === "api" ? "active" : ""}`} onClick={() => changeTab("api")}>
-                  <Zap size={14} /> API &amp; Contracts ({totalApis})
-                </button>
-              )}
-              {showLogicTab && (
-                <button className={`subtab ${tab === "logic" ? "active" : ""}`} onClick={() => changeTab("logic")}>
-                  <GitBranch size={14} /> Logic &amp; Procedures ({totalHandlers})
+              {(showApiTab || showLogicTab) && (
+                <button className={`subtab ${tab === "entrypoints" ? "active" : ""}`} onClick={() => changeTab("entrypoints")}>
+                  <Zap size={14} /> Entrypoints ({Math.max(totalApis, totalHandlers)})
                 </button>
               )}
               {showDataTab && (
@@ -346,20 +348,11 @@ export function EntityDetailPage({
             {tab === "overview" && (
               <>
                 <div className="stat-strip">
-                  {showApiTab && (
-                    <button className="stat-card" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => changeTab("api")}>
-                      <div className="stat-label">APIs &amp; Routes</div>
+                  {(showApiTab || showLogicTab) && (
+                    <button className="stat-card" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => changeTab("entrypoints")}>
+                      <div className="stat-label">Entrypoints &amp; Logic</div>
                       <div className="stat-value" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                        <span>{totalApis}</span>
-                        <ArrowRight size={15} color="var(--text-faint)" />
-                      </div>
-                    </button>
-                  )}
-                  {showLogicTab && (
-                    <button className="stat-card" style={{ textAlign: "left", cursor: "pointer" }} onClick={() => changeTab("logic")}>
-                      <div className="stat-label">Handlers &amp; Procedures</div>
-                      <div className="stat-value" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                        <span>{totalHandlers}</span>
+                        <span>{Math.max(totalApis, totalHandlers)}</span>
                         <ArrowRight size={15} color="var(--text-faint)" />
                       </div>
                     </button>
@@ -430,7 +423,7 @@ export function EntityDetailPage({
                       <div className="section-title" style={{ margin: 0 }}>
                         API Resource Groups ({endpointSummary.displayCount} endpoints)
                       </div>
-                      <button className="secondary-btn" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => changeTab("api")}>
+                      <button className="secondary-btn" style={{ padding: "4px 10px", fontSize: 12 }} onClick={() => changeTab("entrypoints")}>
                         Open API Reference <ArrowRight size={12} />
                       </button>
                     </div>
@@ -544,67 +537,19 @@ export function EntityDetailPage({
               </>
             )}
 
-            {tab === "api" && (
-              <ApiReferenceView
-                interfaces={comp.contracts.interfaces ?? []}
-                schemas={comp.contracts.schemas ?? []}
-                scannedRoutes={scannedRoutes}
-                triageRules={comp.component.triage ?? []}
-                diffByEntity={diffMap}
-                selectedEndpointKey={selectedEndpoint}
-                onSelectEndpoint={(key) => {
+            {tab === "entrypoints" && (
+              <EntrypointsExplorer
+                comp={comp}
+                space={space}
+                selectedEntryKey={selectedHandler ?? selectedEndpoint}
+                onSelectEntry={(key) => {
                   setSelectedEndpoint(key);
+                  setSelectedHandler(key);
                   onRoutePatch?.({ endpoint: key });
                 }}
+                onNavigate={(id, opts) => onOpenEntity(id, opts)}
+                diffByEntity={diffMap}
               />
-            )}
-
-            {tab === "logic" && (
-              <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                {(comp.handlers.procedures?.length ?? 0) > 0 && (
-                  <div>
-                    <div className="section-title">Reusable Procedures ({comp.handlers.procedures!.length})</div>
-                    <div className="grid-2">
-                      {comp.handlers.procedures!.map((proc) => (
-                        <div key={proc.id} className="section-card">
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 }}>
-                            <span className="mono" style={{ fontWeight: 700, color: "var(--accent)" }}>{proc.id}</span>
-                            <span className="badge indigo">procedure</span>
-                          </div>
-                          <p style={{ margin: "0 0 10px 0", fontSize: 13, color: "var(--text-muted)" }}>{proc.summary}</p>
-                          <StepTreeView steps={proc.steps} citeBase={proc.cite_base} onNavigate={(id) => onOpenEntity(id)} />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                <div>
-                  <div className="section-title">Entry Handlers ({comp.handlers.handlers.length})</div>
-                  {comp.handlers.handlers.length === 0 ? (
-                    <div className="section-card" style={{ color: "var(--text-faint)", fontSize: 13 }}>
-                      No handlers authored yet (modeling depth: {comp.component.depth ?? "contract-only"}).
-                    </div>
-                  ) : (
-                    comp.handlers.handlers.map((h) => {
-                      const stepDiffs = new Map<string, "added" | "modified" | "removed">();
-                      for (const [k, v] of diffMap.entries()) {
-                        if (k.startsWith(`${h.id}#`)) stepDiffs.set(k.split("#")[1]!, v);
-                      }
-                      return (
-                        <div key={h.id} className="section-card" style={{ marginBottom: 12 }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6, flexWrap: "wrap", gap: 8 }}>
-                            <span className="mono" style={{ fontWeight: 700 }}>{h.id}</span>
-                            {h.on && <EntityLink id={h.on} label={`on: ${h.on}`} onOpen={(id) => onOpenEntity(id)} />}
-                          </div>
-                          <p style={{ margin: "0 0 12px 0", fontSize: 13, color: "var(--text-muted)" }}>{h.summary}</p>
-                          <StepTreeView steps={h.steps} citeBase={h.cite_base} onNavigate={(id) => onOpenEntity(id)} diffByStepId={stepDiffs} />
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </div>
             )}
 
             {tab === "data" && (
@@ -1090,15 +1035,16 @@ export function EntityDetailPage({
             {interfaces.length > 0 && (
               <div>
                 <div className="section-title">Known API Contracts</div>
-                <ApiReferenceView
+                <EntrypointsExplorer
                   interfaces={interfaces}
                   schemas={[]}
                   diffByEntity={diffMap}
-                  selectedEndpointKey={selectedEndpoint}
-                  onSelectEndpoint={(key) => {
+                  selectedEntryKey={selectedEndpoint}
+                  onSelectEntry={(key) => {
                     setSelectedEndpoint(key);
                     onRoutePatch?.({ endpoint: key });
                   }}
+                  onNavigate={(id, opts) => onOpenEntity(id, opts)}
                 />
               </div>
             )}

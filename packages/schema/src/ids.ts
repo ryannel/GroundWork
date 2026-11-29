@@ -24,7 +24,6 @@ export const ENTITY_PREFIXES = [
   "team",
   "actor",
   "organisation",
-  "area",
   "evidence",
   "plan",
   "change",

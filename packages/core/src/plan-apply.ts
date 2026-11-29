@@ -248,6 +248,42 @@ function applySingleOp(
       else diff.push({ entity_id: target, change_id: changeId, kind: "removed" });
       return nextSystems;
     }
+    if (target.startsWith("handler:") || target.startsWith("procedure:")) {
+      let found = false;
+      const nextSystems = systems.map((sys) => {
+        let sysChanged = false;
+        const nextComps = sys.components.map((comp) => {
+          if (target.startsWith("handler:")) {
+            const exists = comp.handlers.handlers.some((h) => h.id === target);
+            if (!exists) return comp;
+            found = true;
+            sysChanged = true;
+            return {
+              ...comp,
+              handlers: {
+                ...comp.handlers,
+                handlers: comp.handlers.handlers.filter((h) => h.id !== target),
+              },
+            };
+          }
+          const exists = (comp.handlers.procedures ?? []).some((p) => p.id === target);
+          if (!exists) return comp;
+          found = true;
+          sysChanged = true;
+          return {
+            ...comp,
+            handlers: {
+              ...comp.handlers,
+              procedures: (comp.handlers.procedures ?? []).filter((p) => p.id !== target),
+            },
+          };
+        });
+        return sysChanged ? { ...sys, components: nextComps } : sys;
+      });
+      if (!found) errors.push(`remove target not found: ${target}`);
+      else diff.push({ entity_id: target, change_id: changeId, kind: "removed" });
+      return nextSystems;
+    }
     diff.push({ entity_id: target, change_id: changeId, kind: "removed" });
     return [...systems];
   }
@@ -414,18 +450,37 @@ export function applyPlan(space: SpaceModel, planId: string): PlanApplyResult {
   return { before: beforeModel, after: afterModel, diff, errors };
 }
 
+const VOLATILE_LOCK_KEYS = new Set(["cites", "cite_base", "source_file"]);
+
+function stripVolatileMeta(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(stripVolatileMeta);
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (VOLATILE_LOCK_KEYS.has(k)) continue;
+      out[k] = stripVolatileMeta(v);
+    }
+    return out;
+  }
+  return value;
+}
+
 function resolveTargetSnapshot(index: SpaceIndex, targetId: string): unknown | undefined {
+  let raw: unknown | undefined;
   if (targetId.includes("#")) {
     const [baseId, childId] = targetId.split("#");
     const base = index.get(baseId!);
     if (!base) return undefined;
     if (base.kind === "handler" || base.kind === "procedure") {
       const flow = base.data as HandlerDef | ProcedureDef;
-      return findStepById(flow.steps, childId!);
+      raw = findStepById(flow.steps, childId!);
+    } else {
+      raw = base.data;
     }
-    return base.data;
+  } else {
+    raw = index.get(targetId)?.data;
   }
-  return index.get(targetId)?.data;
+  return raw === undefined ? undefined : stripVolatileMeta(raw);
 }
 
 export function computeBaseLock(plan: LoadedPlan, beforeModel: SpaceModel): PlanBaseLockFile {

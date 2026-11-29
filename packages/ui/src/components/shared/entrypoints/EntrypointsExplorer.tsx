@@ -1,0 +1,692 @@
+import {
+  ArrowUpRight,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Database,
+  ExternalLink,
+  GitBranch,
+  Layers,
+  ListTree,
+  Lock,
+  Search,
+  Send,
+  Workflow,
+  Zap,
+} from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { EntityNavOptions } from "../../../router";
+import type { InterfaceDef, LoadedComponent, SchemaDef, SpacePayload } from "../../../types";
+import { RequestSignatureCard, ResponsesSection } from "./ContractSections";
+import {
+  EntrypointEffectIcons,
+  EntrypointFilterBar,
+  type EntrypointEffectFilter,
+  type EntrypointTypeFilter,
+  matchesEffectFilter,
+  matchesTypeFilter,
+} from "./EffectBadges";
+import { ExecutionSpine } from "./ExecutionSpine";
+import {
+  buildExternalEntrypoints,
+  buildUnifiedEntrypoints,
+  type EntrypointItem,
+  verbClass,
+} from "./model";
+import { SequenceDiagram } from "./SequenceDiagram";
+import { WireRail } from "./WireRail";
+
+interface Props {
+  /** Component mode (Services, Apps) */
+  comp?: LoadedComponent;
+  space?: SpacePayload;
+  /** External / Stub mode (interfaces only, no handlers) */
+  interfaces?: readonly InterfaceDef[];
+  schemas?: readonly SchemaDef[];
+  selectedEntryKey?: string;
+  onSelectEntry?: (key: string) => void;
+  onNavigate: (id: string, opts?: EntityNavOptions) => void;
+  diffByEntity?: ReadonlyMap<string, "added" | "modified" | "removed">;
+}
+
+export function EntrypointsExplorer({
+  comp,
+  space,
+  interfaces = [],
+  schemas = [],
+  selectedEntryKey,
+  onSelectEntry,
+  onNavigate,
+  diffByEntity,
+}: Props) {
+  const [query, setQuery] = useState("");
+  const [typeFilter, setTypeFilter] = useState<EntrypointTypeFilter>("all");
+  const [effectFilter, setEffectFilter] = useState<EntrypointEffectFilter>("all");
+  const [showTriaged, setShowTriaged] = useState(false);
+  const [showProcedures, setShowProcedures] = useState(false);
+  const [activeKey, setActiveKey] = useState<string | null>(selectedEntryKey ?? null);
+  const [viewMode, setViewMode] = useState<"timeline" | "sequence">("timeline");
+  const [highlightOwner, setHighlightOwner] = useState<string | null>(null);
+  const [pinnedOwner, setPinnedOwner] = useState<string | null>(null);
+  const [activeStatus, setActiveStatus] = useState<string>("");
+  const [highlightStatus, setHighlightStatus] = useState<string | null>(null);
+  const [copiedSig, setCopiedSig] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState(false);
+
+  const searchRef = useRef<HTMLInputElement>(null);
+  const railScrollRef = useRef<HTMLDivElement>(null);
+  const itemRefs = useRef(new Map<string, HTMLButtonElement>());
+
+  const data = useMemo(
+    () =>
+      comp
+        ? buildUnifiedEntrypoints(comp, space, diffByEntity)
+        : buildExternalEntrypoints(interfaces, schemas, diffByEntity),
+    [comp, space, interfaces, schemas, diffByEntity],
+  );
+
+  // Sync deep-linked entry key (supports endpoint ID, handler ID, procedure ID, or route key)
+  useEffect(() => {
+    if (!selectedEntryKey) return;
+    const hit = data.items.find(
+      (i) =>
+        i.key === selectedEntryKey ||
+        i.triggerId === selectedEntryKey ||
+        i.handler?.id === selectedEntryKey ||
+        i.richEndpoint?.key === selectedEntryKey,
+    );
+    if (hit) {
+      setActiveKey(hit.key);
+      if (hit.triageDisposition) setShowTriaged(true);
+      if (hit.isProcedure) setShowProcedures(true);
+    }
+  }, [selectedEntryKey, data.items]);
+
+  // Split main entrypoints vs callable procedures
+  const mainItems = useMemo(() => data.items.filter((i) => !i.isProcedure), [data.items]);
+  const procItems = useMemo(() => data.items.filter((i) => i.isProcedure), [data.items]);
+
+  const visibleMain = useMemo(
+    () => mainItems.filter((it) => showTriaged || !it.triageDisposition || data.triggerCount === 0),
+    [mainItems, showTriaged, data.triggerCount],
+  );
+
+  const filteredMain = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return visibleMain.filter((it) => {
+      if (!matchesTypeFilter(it, typeFilter)) return false;
+      if (!matchesEffectFilter(it, effectFilter)) return false;
+      if (!q) return true;
+      return (
+        it.signature.toLowerCase().includes(q) ||
+        it.title.toLowerCase().includes(q) ||
+        it.group.toLowerCase().includes(q) ||
+        (it.summary?.toLowerCase().includes(q) ?? false) ||
+        (it.handler?.id.toLowerCase().includes(q) ?? false) ||
+        it.touches.some((t) => t.owner.toLowerCase().includes(q))
+      );
+    });
+  }, [visibleMain, query, typeFilter, effectFilter]);
+
+  const filteredProcs = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return procItems;
+    return procItems.filter(
+      (p) =>
+        p.title.toLowerCase().includes(q) ||
+        (p.summary?.toLowerCase().includes(q) ?? false) ||
+        p.touches.some((t) => t.owner.toLowerCase().includes(q)),
+    );
+  }, [procItems, query]);
+
+  // Group main items in fixed kind order: realtime -> events -> jobs -> screens -> http (by resource)
+  const groupedSections = useMemo(() => {
+    const order: Record<string, number> = { realtime: 0, events: 1, jobs: 2, screens: 3, http: 4 };
+    const byGroup = new Map<string, { section: string; items: EntrypointItem[] }>();
+    for (const it of filteredMain) {
+      const gKey = `${it.section}:${it.group}`;
+      const existing = byGroup.get(gKey);
+      if (existing) existing.items.push(it);
+      else byGroup.set(gKey, { section: it.section, items: [it] });
+    }
+    return [...byGroup.entries()]
+      .sort(([, a], [, b]) => {
+        const diff = (order[a.section] ?? 9) - (order[b.section] ?? 9);
+        if (diff !== 0) return diff;
+        return (a.items[0]?.group ?? "").localeCompare(b.items[0]?.group ?? "");
+      })
+      .map(([, val]) => ({ group: val.items[0]!.group, section: val.section, items: val.items }));
+  }, [filteredMain]);
+
+  const flatSelectable = useMemo(
+    () => [...groupedSections.flatMap((g) => g.items), ...(showProcedures ? filteredProcs : [])],
+    [groupedSections, showProcedures, filteredProcs],
+  );
+
+  const activeItem =
+    data.items.find((i) => i.key === activeKey) ??
+    flatSelectable[0] ??
+    data.items[0] ??
+    null;
+
+  // Reset per-item ephemeral state on switch
+  useEffect(() => {
+    setHighlightOwner(null);
+    setPinnedOwner(null);
+    setHighlightStatus(null);
+    setActiveStatus(activeItem?.richEndpoint?.responses[0]?.status ?? "");
+  }, [activeItem?.key]);
+
+  const selectEntry = (key: string) => {
+    const target = data.items.find((i) => i.key === key || i.handler?.id === key || i.triggerId === key);
+    if (!target) return;
+    setActiveKey(target.key);
+    if (target.isProcedure) setShowProcedures(true);
+    onSelectEntry?.(target.key);
+    const el = itemRefs.current.get(target.key);
+    const container = railScrollRef.current;
+    if (el && container) {
+      const elTop = el.offsetTop;
+      const elBottom = elTop + el.offsetHeight;
+      if (elTop < container.scrollTop) container.scrollTop = Math.max(0, elTop - 12);
+      else if (elBottom > container.scrollTop + container.clientHeight) {
+        container.scrollTop = elBottom - container.clientHeight + 12;
+      }
+    }
+  };
+
+  // Keyboard shortcuts: j/k or ↑/↓ navigate triggers, / focuses search, Esc clears, s toggles sequence, c copies cURL
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const inInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+      if (e.key === "Escape") {
+        if (inInput) {
+          (e.target as HTMLElement).blur();
+        } else if (pinnedOwner) {
+          setPinnedOwner(null);
+          setHighlightOwner(null);
+        } else if (highlightStatus) {
+          setHighlightStatus(null);
+        } else if (query) {
+          setQuery("");
+        }
+        return;
+      }
+      if (inInput || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (e.key === "/") {
+        e.preventDefault();
+        searchRef.current?.focus();
+        return;
+      }
+      if (e.key === "s" && activeItem?.handler) {
+        e.preventDefault();
+        setViewMode((m) => (m === "timeline" ? "sequence" : "timeline"));
+        return;
+      }
+      if (e.key === "c" && activeItem?.richEndpoint?.curlExample) {
+        e.preventDefault();
+        navigator.clipboard?.writeText(activeItem.richEndpoint.curlExample).catch(() => {});
+        return;
+      }
+      if (e.key === "j" || e.key === "ArrowDown" || e.key === "k" || e.key === "ArrowUp") {
+        if (flatSelectable.length === 0) return;
+        e.preventDefault();
+        const idx = flatSelectable.findIndex((i) => i.key === activeItem?.key);
+        const delta = e.key === "j" || e.key === "ArrowDown" ? 1 : -1;
+        const nextIdx = idx === -1 ? 0 : (idx + delta + flatSelectable.length) % flatSelectable.length;
+        selectEntry(flatSelectable[nextIdx]!.key);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [flatSelectable, activeItem, pinnedOwner, highlightStatus, query]);
+
+  const activeStepDiff = useMemo(() => {
+    const map = new Map<string, "added" | "modified" | "removed">();
+    if (!diffByEntity || !activeItem?.handler) return map;
+    for (const [k, v] of diffByEntity.entries()) {
+      if (k.startsWith(`${activeItem.handler.id}#`)) map.set(k.split("#")[1]!, v);
+    }
+    return map;
+  }, [diffByEntity, activeItem]);
+
+  if (data.items.length === 0) {
+    return (
+      <div className="ep-card">
+        <div className="section-title">Entrypoints</div>
+        <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
+          No HTTP endpoints, WebSocket channels, subscriptions, jobs, or screens declared yet.
+        </p>
+      </div>
+    );
+  }
+
+  const effectiveHighlightOwner = pinnedOwner ?? highlightOwner;
+
+  const isSequenceWide = viewMode === "sequence" && Boolean(activeItem?.handler);
+  const gridClass = `ep-grid ${data.items.length === 1 ? "single-item" : ""} ${isSequenceWide ? "two-pane" : ""}`;
+
+  return (
+    <div className="ep-explorer">
+      <div className={gridClass}>
+        {/* Pane 1: Unified Trigger Sidebar */}
+        {data.items.length > 1 && (
+          <aside className="ep-rail">
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
+              <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text)", fontVariantNumeric: "tabular-nums" }}>
+                Entrypoints ({data.triggerCount})
+              </span>
+              {comp && (
+                <span className={`badge ${data.modeledTriggerCount === data.triggerCount ? "emerald" : "indigo"}`} style={{ fontSize: 10, fontVariantNumeric: "tabular-nums" }}>
+                  {data.modeledTriggerCount}/{data.triggerCount} logic
+                </span>
+              )}
+            </div>
+
+            <div style={{ position: "relative" }}>
+              <Search size={13} style={{ position: "absolute", left: 9, top: "50%", transform: "translateY(-50%)", color: "var(--text-faint)" }} />
+              <input
+                ref={searchRef}
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Filter… (press /)"
+                className="search-input"
+                style={{ width: "100%", height: 30, paddingLeft: 28, fontSize: 12 }}
+              />
+            </div>
+
+            <EntrypointFilterBar
+              items={visibleMain}
+              filteredCount={filteredMain.length}
+              typeFilter={typeFilter}
+              effectFilter={effectFilter}
+              onTypeChange={setTypeFilter}
+              onEffectChange={setEffectFilter}
+              hasSearchQuery={query.trim().length > 0}
+              onResetAll={() => {
+                setTypeFilter("all");
+                setEffectFilter("all");
+                setQuery("");
+              }}
+              showEffects={Boolean(comp)}
+            />
+
+            {data.triagedCount > 0 && (
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ fontSize: 10.5, padding: "2px 6px", justifyContent: "space-between", color: "var(--text-faint)" }}
+                onClick={() => setShowTriaged((v) => !v)}
+              >
+                <span>{showTriaged ? "Hide triaged routes" : `Show ${data.triagedCount} triaged`}</span>
+              </button>
+            )}
+
+            <div ref={railScrollRef} className="ep-rail-scroll">
+              {groupedSections.length === 0 && (
+                <div style={{ fontSize: 12, color: "var(--text-faint)", padding: "8px 4px" }}>
+                  No matching entrypoints.
+                </div>
+              )}
+              {groupedSections.map((g) => (
+                <div key={`${g.section}:${g.group}`} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                  <div className="ep-rail-group-hdr">
+                    <span>{g.group}</span>
+                    <span>{g.items.length}</span>
+                  </div>
+                  {g.items.map((it) => {
+                    const isActive = activeItem?.key === it.key;
+                    return (
+                      <button
+                        key={it.key}
+                        ref={(el) => {
+                          if (el) itemRefs.current.set(it.key, el);
+                          else itemRefs.current.delete(it.key);
+                        }}
+                        type="button"
+                        className={`ep-rail-item ${isActive ? "active" : ""}`}
+                        onClick={() => selectEntry(it.key)}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0, flex: 1 }}>
+                          <span className={`ep-verb ${verbClass(it.verb, it.kind)}`}>{it.verb}</span>
+                          <span
+                            className="mono"
+                            style={{
+                              fontSize: 11.5,
+                              fontWeight: isActive ? 700 : 500,
+                              color: isActive ? "var(--text)" : "var(--text-muted)",
+                              overflow: "hidden",
+                              textOverflow: "ellipsis",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {it.pathOrName}
+                          </span>
+                        </div>
+                        <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                          <EntrypointEffectIcons item={it} showUnmodeled={Boolean(comp)} showDiff />
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+
+              {/* Collapsed Callable Procedures Footer */}
+              {filteredProcs.length > 0 && (
+                <div style={{ borderTop: "1px solid var(--border)", paddingTop: 8, marginTop: 4 }}>
+                  <button
+                    type="button"
+                    onClick={() => setShowProcedures((v) => !v)}
+                    style={{
+                      width: "100%",
+                      background: "none",
+                      border: "none",
+                      padding: "2px 4px",
+                      cursor: "pointer",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      fontSize: 10.5,
+                      fontWeight: 700,
+                      textTransform: "uppercase",
+                      letterSpacing: "0.05em",
+                      color: "var(--text-faint)",
+                    }}
+                  >
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      {showProcedures ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                      Procedures (callable)
+                    </span>
+                    <span>{filteredProcs.length}</span>
+                  </button>
+                  {showProcedures && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2, marginTop: 4 }}>
+                      {filteredProcs.map((p) => {
+                        const isActive = activeItem?.key === p.key;
+                        return (
+                          <button
+                            key={p.key}
+                            type="button"
+                            className={`ep-rail-item ${isActive ? "active" : ""}`}
+                            onClick={() => selectEntry(p.key)}
+                          >
+                            <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0 }}>
+                              <span className="ep-verb verb-proc">PROC</span>
+                              <span className="mono" style={{ fontSize: 11.5, color: isActive ? "var(--text)" : "var(--text-muted)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                {p.pathOrName}
+                              </span>
+                            </div>
+                            <span style={{ fontSize: 10, color: "var(--text-faint)" }}>{p.calledBy.length}×</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </aside>
+        )}
+
+        {/* Pane 2: Center Cause-and-Effect Canvas (Header -> Request -> Execution -> Responses) */}
+        {activeItem && (
+          <div className="ep-center">
+            {/* Unified Header Card */}
+            <div className="ep-card">
+              <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap", marginBottom: 8 }}>
+                <span className="badge">{activeItem.group}</span>
+                {activeItem.richEndpoint?.auth && (
+                  <span className="badge indigo"><Lock size={10} /> {activeItem.richEndpoint.auth}</span>
+                )}
+                {activeItem.richEndpoint?.knownFrom && (
+                  <span className="badge">{activeItem.richEndpoint.knownFrom}</span>
+                )}
+                {activeItem.triageDisposition && (
+                  <span className="badge amber">{activeItem.triageDisposition}</span>
+                )}
+                {activeItem.richEndpoint?.docUrl && (
+                  <a href={activeItem.richEndpoint.docUrl} target="_blank" rel="noreferrer" className="entity-link neutral" style={{ fontSize: 11 }}>
+                    Docs <ExternalLink size={10} />
+                  </a>
+                )}
+                {activeItem.handler && (
+                  <div className="pill-group" style={{ marginLeft: "auto", display: "inline-flex" }}>
+                    <button
+                      type="button"
+                      className={`icon-btn ${viewMode === "timeline" ? "active" : ""}`}
+                      style={{ fontSize: 11, padding: "3px 9px" }}
+                      onClick={() => setViewMode("timeline")}
+                      title="Execution Spine (press s)"
+                    >
+                      <ListTree size={12} /> Timeline
+                    </button>
+                    <button
+                      type="button"
+                      className={`icon-btn ${viewMode === "sequence" ? "active" : ""}`}
+                      style={{ fontSize: 11, padding: "3px 9px" }}
+                      onClick={() => setViewMode("sequence")}
+                      title="Swimlane Sequence Diagram (press s)"
+                    >
+                      <Workflow size={12} /> Sequence
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <h2 style={{ margin: "0 0 6px 0", fontSize: 19, fontWeight: 800, letterSpacing: "-0.02em", color: "var(--text)" }}>
+                {activeItem.title}
+              </h2>
+
+              {/* Copyable Signature Bar */}
+              <div className="ep-header-bar">
+                <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0, flex: 1 }}>
+                  <span className={`ep-verb ${verbClass(activeItem.verb, activeItem.kind)}`}>{activeItem.verb}</span>
+                  <span className="mono" style={{ fontSize: 13, fontWeight: 600, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    {activeItem.pathOrName}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ fontSize: 11, padding: "2px 7px", flexShrink: 0 }}
+                  onClick={() => {
+                    navigator.clipboard?.writeText(activeItem.signature).catch(() => {});
+                    setCopiedSig(true);
+                    setTimeout(() => setCopiedSig(false), 1200);
+                  }}
+                >
+                  {copiedSig ? <Check size={11} color="var(--emerald)" /> : <Copy size={11} />}
+                  {copiedSig ? "Copied" : "Copy"}
+                </button>
+              </div>
+
+              {activeItem.summary && (
+                <p style={{ margin: "10px 0 0 0", fontSize: 13, lineHeight: 1.55, color: "var(--text-muted)" }}>
+                  {activeItem.summary}
+                </p>
+              )}
+
+              {/* Interactive "Touches" Blast-Radius Strip */}
+              {activeItem.touches.length > 0 && (
+                <div className="ep-touches">
+                  <span style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--text-faint)" }}>
+                    Touches
+                  </span>
+                  {activeItem.touches.map((t) => {
+                    const isPinned = pinnedOwner === t.owner;
+                    const countText =
+                      t.kind === "data"
+                        ? `${t.reads ? `R${t.reads}` : ""}${t.reads && t.writes ? " " : ""}${t.writes ? `W${t.writes}` : ""}`
+                        : String(t.count);
+                    return (
+                      <span key={`${t.kind}:${t.owner}`} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                        <button
+                          type="button"
+                          className={`ep-touch-pill kind-${t.kind} ${isPinned ? "active" : ""}`}
+                          onMouseEnter={() => !pinnedOwner && setHighlightOwner(t.owner)}
+                          onMouseLeave={() => !pinnedOwner && setHighlightOwner(null)}
+                          onClick={() => {
+                            setPinnedOwner((cur) => {
+                              const next = cur === t.owner ? null : t.owner;
+                              setHighlightOwner(next);
+                              return next;
+                            });
+                          }}
+                          title={`Click to pin ${t.owner} steps in spine`}
+                        >
+                          {t.kind === "call" ? (
+                            <Zap size={10} color="var(--step-call)" />
+                          ) : t.kind === "data" ? (
+                            <Database size={10} color="var(--step-write)" />
+                          ) : (
+                            <Send size={10} color="var(--step-publish)" />
+                          )}
+                          <span>{t.owner}</span>
+                          <span style={{ color: "var(--text-faint)", fontWeight: 500 }}>{countText}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          style={{ padding: 2 }}
+                          onClick={() => onNavigate(t.targetId)}
+                          title={`Open ${t.owner}`}
+                        >
+                          <ArrowUpRight size={11} />
+                        </button>
+                      </span>
+                    );
+                  })}
+                  {pinnedOwner && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      style={{ fontSize: 10.5, padding: "2px 6px", color: "var(--text-faint)" }}
+                      onClick={() => {
+                        setPinnedOwner(null);
+                        setHighlightOwner(null);
+                      }}
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {activeItem.handler?.cite_base && (
+                <div className="mono" style={{ marginTop: 8, fontSize: 11, color: "var(--text-faint)" }}>
+                  {activeItem.handler.cite_base}
+                  {activeItem.handler.cites?.[0] && typeof activeItem.handler.cites[0] === "string"
+                    ? activeItem.handler.cites[0]
+                    : ""}
+                  {activeItem.handler.source_file ? ` · ${activeItem.handler.source_file}` : ""}
+                </div>
+              )}
+            </div>
+
+            {/* 1. Request Signature (expands in place) */}
+            {activeItem.richEndpoint && <RequestSignatureCard ep={activeItem.richEndpoint} />}
+
+            {/* 2. Execution Logic (Hero Content — Timeline Spine or Sequence Diagram) */}
+            {comp && (
+              activeItem.handler ? (
+                <div className="ep-card">
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
+                    <div className="section-title" style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <GitBranch size={12} />
+                      {viewMode === "sequence" ? "Sequence Flow" : "Execution Flow"}
+                    </div>
+                    <span style={{ fontSize: 11, color: "var(--text-faint)" }}>
+                      {viewMode === "sequence" ? "Click any arrow to jump to target" : "Hover a step to copy #id"}
+                    </span>
+                  </div>
+
+                  {viewMode === "sequence" ? (
+                    <SequenceDiagram
+                      compName={comp.slug}
+                      triggerLabel={activeItem.signature}
+                      triggerKind={activeItem.kind}
+                      steps={activeItem.handler.steps}
+                      proceduresById={data.proceduresById}
+                      resolveTarget={data.resolveTarget}
+                      onNavigate={(id) => onNavigate(id)}
+                    />
+                  ) : (
+                    <ExecutionSpine
+                      steps={activeItem.handler.steps}
+                      citeBase={activeItem.handler.cite_base}
+                      onNavigate={(id) => onNavigate(id)}
+                      diffByStepId={activeStepDiff}
+                      resolveTarget={data.resolveTarget}
+                      proceduresById={data.proceduresById}
+                      highlightTargetOwner={effectiveHighlightOwner}
+                      highlightStatus={highlightStatus}
+                      onSelectStatus={(st) => {
+                        setActiveStatus(st);
+                        setHighlightStatus((cur) => (cur === st ? null : st));
+                      }}
+                    />
+                  )}
+                </div>
+              ) : (
+                <div
+                  className="ep-card"
+                  style={{ borderStyle: "dashed", borderColor: "var(--border-strong)", background: "var(--bg)" }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
+                    <div>
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text)", marginBottom: 3 }}>
+                        No execution logic modeled yet
+                      </div>
+                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
+                        Contract known from <code className="mono">{activeItem.richEndpoint?.knownFrom ?? "source"}</code>. Scaffold deterministically with:
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      style={{ fontSize: 11.5 }}
+                      onClick={() => {
+                        const cmd = `npm run groundwork -- handlers scaffold ${comp.id} --write`;
+                        navigator.clipboard?.writeText(cmd).catch(() => {});
+                        setCopiedCmd(true);
+                        setTimeout(() => setCopiedCmd(false), 1200);
+                      }}
+                    >
+                      {copiedCmd ? <Check size={12} color="var(--emerald)" /> : <Copy size={12} />}
+                      {copiedCmd ? "Copied command" : "Copy scaffold cmd"}
+                    </button>
+                  </div>
+                </div>
+              )
+            )}
+
+            {/* 3. Responses & Failure Modes (synced with WireRail & Spine) */}
+            <ResponsesSection
+              item={activeItem}
+              activeStatus={activeStatus}
+              onSelectStatus={(st) => {
+                setActiveStatus(st);
+                setHighlightStatus((cur) => (cur === st ? null : st));
+              }}
+            />
+          </div>
+        )}
+
+        {/* Pane 3: Contextual Right Wire Rail (hidden when Sequence widens to 2-pane) */}
+        {activeItem && !isSequenceWide && (
+          <WireRail
+            item={activeItem}
+            space={space}
+            activeStatus={activeStatus}
+            onNavigate={(id) => onNavigate(id)}
+            onSelectEntryKey={(k) => selectEntry(k)}
+          />
+        )}
+      </div>
+    </div>
+  );
+}

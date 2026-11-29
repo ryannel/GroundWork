@@ -8,6 +8,7 @@ import {
   computeCompleteness,
   deriveSurfaceCountsByModule,
   discoverWorkspaces,
+  evaluateComponentHandlers,
   evaluatePlanGates,
   loadSpace,
   reconcilePlanAgainstSpace,
@@ -106,6 +107,7 @@ function serializeSpace(groundworkRoot: string, wsId: string, projectId?: string
         workspace_harnesses: resolved.workspace_harnesses,
         surface_counts_by_module: Object.fromEntries(surfaceCounts.entries()),
         matched_surfaces: resolved.surfaces,
+        handlers_coverage: evaluateComponentHandlers(space, sys, comp),
       };
     }
   }
@@ -126,7 +128,7 @@ function serializeSpace(groundworkRoot: string, wsId: string, projectId?: string
     completeness,
     evidence: space.evidence,
     component_code_info,
-    problems: space.problems,
+    problems: [...space.problems, ...index.problems],
     plans,
   };
 }

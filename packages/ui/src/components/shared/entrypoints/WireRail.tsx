@@ -1,0 +1,255 @@
+import { Check, Clock, Copy, Database, Layers, MessageSquare, Monitor, Radio, Send, Zap } from "lucide-react";
+import { useState } from "react";
+import type { SpacePayload } from "../../../types";
+import { EntityLink } from "../EntityLink";
+import type { EntrypointItem } from "./model";
+
+function CopyBtn({ text, label = "Copy" }: { text: string; label?: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        navigator.clipboard?.writeText(text).catch(() => {});
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1200);
+      }}
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 4,
+        background: "transparent",
+        border: "1px solid var(--code-border)",
+        borderRadius: 5,
+        padding: "2px 7px",
+        color: copied ? "var(--emerald)" : "var(--code-text)",
+        fontSize: 10.5,
+        cursor: "pointer",
+      }}
+    >
+      {copied ? <Check size={11} /> : <Copy size={11} />}
+      {copied ? "Copied" : label}
+    </button>
+  );
+}
+
+/**
+ * Contextual Right Rail (340px sticky) — adapts per trigger kind so there is never empty dead space:
+ * - HTTP: Copyable cURL + synced Response JSON + Request JSON (using theme --code-bg tokens)
+ * - WebSocket: Handshake / wscat snippet + Downstream Touches
+ * - Subscription: Event envelope, consumer group, and Publishers
+ * - Job: Schedule & policy + Downstream Touches
+ * - Screen: Route + API Calls Triggered
+ * - Procedure: Called By handlers + Downstream Touches
+ */
+export function WireRail({
+  item,
+  space,
+  activeStatus,
+  onNavigate,
+  onSelectEntryKey,
+}: {
+  item: EntrypointItem;
+  space?: SpacePayload;
+  activeStatus: string;
+  onNavigate: (id: string) => void;
+  onSelectEntryKey?: (key: string) => void;
+}) {
+  // 1. HTTP: cURL + Request JSON + Response JSON (synced to activeStatus)
+  if (item.kind === "http" && item.richEndpoint) {
+    const ep = item.richEndpoint;
+    const activeResp = ep.responses.find((r) => r.status === activeStatus) ?? ep.responses[0];
+    const reqJson = ep.requestBody?.example ? JSON.stringify(ep.requestBody.example, null, 2) : null;
+    const respJson = activeResp?.example ? JSON.stringify(activeResp.example, null, 2) : null;
+
+    return (
+      <div className="ep-wire-rail">
+        <div className="ep-code-card">
+          <div className="ep-code-hdr">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              cURL Request
+              <span className="ep-inferred-tag">inferred host</span>
+            </span>
+            <CopyBtn text={ep.curlExample} />
+          </div>
+          <pre className="ep-code-pre">{ep.curlExample}</pre>
+        </div>
+
+        {reqJson && (
+          <div className="ep-code-card">
+            <div className="ep-code-hdr">
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                Request Body {ep.requestBody?.schemaName ? `· ${ep.requestBody.schemaName}` : ""}
+                <span className="ep-inferred-tag">sample</span>
+              </span>
+              <CopyBtn text={reqJson} />
+            </div>
+            <pre className="ep-code-pre">{reqJson}</pre>
+          </div>
+        )}
+
+        {respJson && activeResp && (
+          <div className="ep-code-card">
+            <div className="ep-code-hdr">
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                Response {activeResp.status}
+                <span className="ep-inferred-tag">sample</span>
+              </span>
+              <CopyBtn text={respJson} />
+            </div>
+            <pre className="ep-code-pre">{respJson}</pre>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // 2. WebSocket: handshake snippet + touches
+  if (item.kind === "websocket") {
+    const wsSnippet = `wscat -c "wss://api.example.com${item.pathOrName.split(" ")[0]}" \\\n  -H "Authorization: Bearer <TOKEN>"`;
+    return (
+      <div className="ep-wire-rail">
+        <div className="ep-code-card">
+          <div className="ep-code-hdr">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <Radio size={12} /> WebSocket Handshake
+              <span className="ep-inferred-tag">sample</span>
+            </span>
+            <CopyBtn text={wsSnippet} />
+          </div>
+          <pre className="ep-code-pre">{wsSnippet}</pre>
+        </div>
+        <DownstreamLinksCard item={item} onNavigate={onNavigate} />
+      </div>
+    );
+  }
+
+  // 3. Subscription: Event details + Publishers
+  if (item.kind === "subscription") {
+    const publishers = (space?.edges ?? []).filter(
+      (e) => e.kind === "publish" && (e.via === item.topicMessage || e.to === item.topicMessage),
+    );
+    return (
+      <div className="ep-wire-rail">
+        <div className="ep-card">
+          <div className="section-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <MessageSquare size={12} /> Event Subscription
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 8, fontSize: 12.5 }}>
+            {item.topicMessage && (
+              <div>
+                <div style={{ fontSize: 10.5, color: "var(--text-faint)", marginBottom: 3 }}>Message</div>
+                <EntityLink id={item.topicMessage} onOpen={onNavigate} />
+              </div>
+            )}
+            {item.consumerGroup && (
+              <div>
+                <div style={{ fontSize: 10.5, color: "var(--text-faint)", marginBottom: 2 }}>Consumer Group</div>
+                <span className="mono">{item.consumerGroup}</span>
+              </div>
+            )}
+            {publishers.length > 0 && (
+              <div>
+                <div style={{ fontSize: 10.5, color: "var(--text-faint)", marginBottom: 4 }}>Published By</div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  {[...new Set(publishers.map((p) => p.from))].map((fromId) => (
+                    <EntityLink key={fromId} id={fromId} variant="neutral" onOpen={onNavigate} />
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+        <DownstreamLinksCard item={item} onNavigate={onNavigate} />
+      </div>
+    );
+  }
+
+  // 4. Job: Schedule & policy
+  if (item.kind === "job") {
+    return (
+      <div className="ep-wire-rail">
+        <div className="ep-card">
+          <div className="section-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <Clock size={12} /> Schedule &amp; Trigger
+          </div>
+          <div className="mono" style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text)" }}>
+            {item.schedule ?? item.title}
+          </div>
+        </div>
+        <DownstreamLinksCard item={item} onNavigate={onNavigate} />
+      </div>
+    );
+  }
+
+  // 5. Procedure: Called By + Downstream Touches
+  if (item.kind === "procedure") {
+    return (
+      <div className="ep-wire-rail">
+        <div className="ep-card">
+          <div className="section-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+            <Layers size={12} /> Called By ({item.calledBy.length})
+          </div>
+          {item.calledBy.length === 0 ? (
+            <div style={{ fontSize: 12, color: "var(--text-faint)" }}>
+              Not currently invoked by any handler.
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {item.calledBy.map((c) => (
+                <button
+                  key={c.handlerId}
+                  type="button"
+                  className="entity-link"
+                  style={{ justifyContent: "space-between", width: "100%" }}
+                  onClick={() => (onSelectEntryKey ? onSelectEntryKey(c.handlerId) : onNavigate(c.handlerId))}
+                >
+                  <span>{c.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <DownstreamLinksCard item={item} onNavigate={onNavigate} />
+      </div>
+    );
+  }
+
+  // 6. Screen / Interaction
+  return (
+    <div className="ep-wire-rail">
+      <div className="ep-card">
+        <div className="section-title" style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          <Monitor size={12} /> Screen Trigger
+        </div>
+        <div className="mono" style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text)" }}>
+          {item.screenRoute ?? item.pathOrName}
+        </div>
+      </div>
+      <DownstreamLinksCard item={item} onNavigate={onNavigate} />
+    </div>
+  );
+}
+
+function DownstreamLinksCard({ item, onNavigate }: { item: EntrypointItem; onNavigate: (id: string) => void }) {
+  if (item.touches.length === 0) return null;
+  return (
+    <div className="ep-card">
+      <div className="section-title">Downstream Targets ({item.touches.length})</div>
+      <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+        {item.touches.map((t) => (
+          <div key={`${t.kind}:${t.owner}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <EntityLink id={t.targetId} label={t.owner} variant="neutral" onOpen={onNavigate} />
+            <span className="mono" style={{ fontSize: 11, color: "var(--text-faint)", fontVariantNumeric: "tabular-nums" }}>
+              {t.kind === "data"
+                ? `${t.reads ? `R${t.reads}` : ""}${t.reads && t.writes ? " " : ""}${t.writes ? `W${t.writes}` : ""}`
+                : t.kind === "call"
+                  ? `${t.count} call${t.count === 1 ? "" : "s"}`
+                  : `${t.count} pub`}
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

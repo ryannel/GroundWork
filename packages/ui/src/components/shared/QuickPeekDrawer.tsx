@@ -6,6 +6,7 @@ import { getComponentRichEndpoints, getComponentScannedSurfaces, getStoreTables 
 import { buildRichEndpoints, EndpointSpecCard } from "./ApiReferenceView";
 import { DrawerEndpointExplorer, DrawerTableExplorer } from "./DrawerExplorers";
 import { EntityLink } from "./EntityLink";
+import { EntrypointsDrawerPanel } from "./entrypoints/EntrypointsDrawerPanel";
 import { schemaDefToRows, SchemaTableView } from "./SchemaTableView";
 import { StepTreeView } from "./StepTreeView";
 
@@ -390,11 +391,8 @@ export function QuickPeekDrawer({ space, plan, targetId, onClose, onPeek, onOpen
         </div>
 
         <div className="inspector-tabs">
-          <button className={`icon-btn ${compTab === "api" ? "active" : ""}`} onClick={() => setCompTab("api")}>
-            APIs ({endpointSummary.displayCount})
-          </button>
-          <button className={`icon-btn ${compTab === "logic" ? "active" : ""}`} onClick={() => setCompTab("logic")}>
-            Logic ({allFlows.length})
+          <button className={`icon-btn ${compTab === "api" || compTab === "logic" ? "active" : ""}`} onClick={() => setCompTab("api")}>
+            Entrypoints ({Math.max(endpointSummary.displayCount, allFlows.length)})
           </button>
           <button className={`icon-btn ${compTab === "data" ? "active" : ""}`} onClick={() => setCompTab("data")}>
             Data ({relatedStores.length + relatedTopics.length})
@@ -405,35 +403,15 @@ export function QuickPeekDrawer({ space, plan, targetId, onClose, onPeek, onOpen
         </div>
 
         <div className="inspector-body">
-          {compTab === "api" && (
-            <DrawerEndpointExplorer
-              summary={endpointSummary}
-              onOpenEndpoint={(endpointKey) => onOpenFullView(comp.id, { tab: "api", endpoint: endpointKey })}
+          {(compTab === "api" || compTab === "logic") && (
+            <EntrypointsDrawerPanel
+              comp={comp}
+              space={space}
+              onNavigate={(id, opts) => (opts ? onOpenFullView(id, opts) : onPeek(id))}
+              onOpenFullExplorer={(entryKey) =>
+                onOpenFullView(comp.id, { tab: "entrypoints", ...(entryKey ? { endpoint: entryKey } : {}) })
+              }
             />
-          )}
-
-          {compTab === "logic" && (
-            <>
-              {allFlows.length === 0 ? (
-                <div className="section-card" style={{ fontSize: 12.5, color: "var(--text-faint)" }}>
-                  No handlers or procedures recorded yet.
-                </div>
-              ) : (
-                allFlows.map((f) => {
-                  const stepDiffs = new Map<string, "added" | "modified" | "removed">();
-                  for (const d of plan?.diff ?? []) {
-                    if (d.entity_id.startsWith(`${f.id}#`)) stepDiffs.set(d.entity_id.split("#")[1]!, d.kind);
-                  }
-                  return (
-                    <div key={f.id} className="section-card">
-                      <div className="mono" style={{ fontWeight: 700, fontSize: 12, color: "var(--accent)", marginBottom: 4 }}>{f.id}</div>
-                      <div style={{ fontSize: 12, color: "var(--text-muted)", marginBottom: 8 }}>{f.summary}</div>
-                      <StepTreeView steps={f.steps} citeBase={f.cite_base} onNavigate={onPeek} diffByStepId={stepDiffs} />
-                    </div>
-                  );
-                })
-              )}
-            </>
           )}
 
           {compTab === "data" && (

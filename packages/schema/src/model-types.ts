@@ -238,6 +238,7 @@ export interface InterfaceDef {
   readonly version?: string;
   readonly base_path?: string;
   readonly auth?: string;
+  readonly pipeline?: readonly string[]; // shared middleware procedures e.g. ["procedure:wordloop-core/auth"]
   readonly entries: readonly EndpointDef[];
 }
 
@@ -323,6 +324,7 @@ export interface ScreenDef {
   readonly kind: "page" | "modal" | "sheet" | "print" | "email";
   readonly device?: string;
   readonly route?: string;
+  readonly surface?: string;
   readonly regions?: readonly ScreenRegion[];
   readonly cites?: readonly Cite[];
 }
@@ -411,16 +413,20 @@ export interface ProcedureDef {
   readonly cites?: readonly Cite[];
   readonly steps: readonly HandlerStep[];
   readonly failures?: readonly HandlerFailure[];
+  /** Relative source file path populated by loader for diagnostics (not authored in YAML). */
+  readonly source_file?: string;
 }
 
 export interface HandlerDef {
   readonly id: string;
-  readonly on: string; // canonical endpoint: | subscription: | job: | interaction:
+  readonly on: string; // canonical endpoint: | subscription: | job: | interaction: | screen:
   readonly summary: string;
   readonly cite_base?: string;
   readonly cites?: readonly Cite[];
   readonly steps: readonly HandlerStep[];
   readonly failures?: readonly HandlerFailure[];
+  /** Relative source file path populated by loader for diagnostics (not authored in YAML). */
+  readonly source_file?: string;
 }
 
 export interface HandlersFile {

@@ -2,17 +2,22 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   applyPlan,
+  buildHandlersBrief,
   buildIndex,
   buildOrientBrief,
   checkPlanDrift,
   computeBaseLock,
   computeCompleteness,
   discoverWorkspaces,
+  evaluateComponentHandlers,
   evaluatePlanGates,
   loadSpace,
   moveId,
   reconcilePlanAgainstSpace,
   resolveSpaceDir,
+  scaffoldComponentHandlers,
+  syncComponentFromEvidence,
+  syncSpaceFromEvidence,
 } from "@groundwork/core";
 import type { PlanGate } from "@groundwork/schema";
 import { scanRepository } from "@groundwork/scanner";
@@ -29,6 +34,7 @@ Usage:
   groundwork workspace check <ws> [--project <id>] [--json]
 
   groundwork scan <repo-path> [--out <dir>] [--json]
+  groundwork sync <component-id | --all> --workspace <ws> [--project <id>] [--write] [--json]
 
   groundwork map find <query> --workspace <ws> [--project <id>] [--json]
   groundwork map show <id> --workspace <ws> [--project <id>] [--json]
@@ -39,6 +45,10 @@ Usage:
 
   groundwork orient list --workspace <ws> [--project <id>] [--missing] [--json]
   groundwork orient brief <component-id> --workspace <ws> [--project <id>] [--json]
+
+  groundwork handlers list --workspace <ws> [--project <id>] [--missing] [--json]
+  groundwork handlers brief <component-id> --workspace <ws> [--project <id>] [--json]
+  groundwork handlers scaffold <component-id> --workspace <ws> [--project <id>] [--write] [--json]
 
   groundwork plan check <plan-id> --workspace <ws> [--project <id>] [--gate draft|ready] [--json]
   groundwork plan diff <plan-id> --workspace <ws> [--project <id>] [--json]
@@ -178,7 +188,7 @@ function main(): void {
         const index = buildIndex(space);
         const completeness = computeCompleteness(space);
         const orientationProblems = completeness.components.flatMap((c) => c.orientation?.problems ?? []);
-        const allProblems = [...space.problems, ...orientationProblems];
+        const allProblems = [...space.problems, ...index.problems, ...orientationProblems];
         const planReports = space.plans.map((p) => evaluatePlanGates(space, p, p.manifest.status));
         const output = {
           space_id: space.config.id,
@@ -252,6 +262,123 @@ function main(): void {
           console.log(`  - ${m.path} [${m.visibility}] ${m.source_files} files, ${m.loc} LOC${m.assigned_zone ? ` -> zone:${m.assigned_zone}` : " (unassigned)"}`);
         }
         if (brief.flags.length > 0) console.log(`Flags: ${brief.flags.join(", ")}`);
+        return;
+      }
+    }
+
+    if (cmd === "sync") {
+      const targetArg = args[1];
+      const all = hasFlag(args, "--all") || !targetArg || targetArg.startsWith("--");
+      const write = hasFlag(args, "--write");
+      const { space } = resolveSpaceFromArgs(args);
+
+      const results = all
+        ? syncSpaceFromEvidence(space, { write })
+        : (() => {
+            const single = syncComponentFromEvidence(space, targetArg!, { write });
+            if (!single) throw new Error(`Component not found: ${targetArg}`);
+            return [single];
+          })();
+
+      if (asJson) {
+        console.log(JSON.stringify(results, null, 2));
+        return;
+      }
+
+      console.log(`${write ? "Synced" : "Dry-run sync for"} ${results.length} component(s) in ${space.config.id}:`);
+      for (const r of results) {
+        const parts: string[] = [];
+        if (r.tables_added.length > 0) parts.push(`+${r.tables_added.length} tables (${r.store_file})`);
+        if (r.topic_messages_added.length > 0) parts.push(`+${r.topic_messages_added.length} topic msgs (${r.topic_file})`);
+        if (r.promoted_contracts > 0) parts.push(`+${r.promoted_contracts} contracts`);
+        if (r.promoted_screens > 0) parts.push(`+${r.promoted_screens} screens`);
+        if (r.subscriptions_linked > 0) parts.push(`${r.subscriptions_linked} subs linked`);
+        if (r.handlers_created > 0) parts.push(`+${r.handlers_created} handlers`);
+        console.log(`  - ${r.component_id}: ${parts.length > 0 ? parts.join(" · ") : "up to date"}`);
+      }
+      if (!write && results.some((r) => r.tables_added.length + r.topic_messages_added.length + r.promoted_contracts + r.promoted_screens + r.handlers_created + r.subscriptions_linked > 0)) {
+        console.log(`Re-run with --write to apply these deterministic updates (merge-only; existing entries are never overwritten).`);
+      }
+      return;
+    }
+
+    if (cmd === "handlers") {
+      const sub = args[1];
+      const { space } = resolveSpaceFromArgs(args);
+      const index = buildIndex(space);
+
+      if (sub === "list") {
+        const onlyMissing = hasFlag(args, "--missing");
+        const rows = space.systems
+          .flatMap((sys) => sys.components.map((comp) => evaluateComponentHandlers(space, sys, comp)))
+          .filter((r) => (!onlyMissing ? true : r.missing_triggers > 0 || r.unmodeled_scanned_triggers.length > 0));
+        if (asJson) {
+          console.log(JSON.stringify(rows, null, 2));
+          return;
+        }
+        console.log(`Handler trigger coverage for ${space.config.id} (${rows.length} components):`);
+        for (const r of rows) {
+          const extra =
+            r.unmodeled_scanned_triggers.length > 0
+              ? ` · ${r.unmodeled_scanned_triggers.length} scanned triggers not in contracts/screens`
+              : "";
+          console.log(
+            `  - ${r.component_id} [depth=${r.depth}] ${r.handled_triggers}/${r.total_triggers - r.triaged_triggers} triggers (${r.coverage_pct}%)${r.missing_triggers > 0 ? ` · ${r.missing_triggers} missing` : ""}${extra}`,
+          );
+        }
+        return;
+      }
+
+      if (sub === "brief") {
+        const compId = args[2];
+        if (!compId) throw new Error("Missing <component-id>");
+        const brief = buildHandlersBrief(space, index, compId);
+        if (!brief) throw new Error(`Component not found: ${compId}`);
+        if (asJson) {
+          console.log(JSON.stringify(brief, null, 2));
+          return;
+        }
+        console.log(`=== Handlers Brief: ${brief.component_id} (depth=${brief.depth}) ===`);
+        console.log(`Trigger coverage: ${brief.handled_triggers}/${brief.total_triggers} (${brief.coverage_pct}%), missing=${brief.missing_triggers}`);
+        for (const g of brief.groups) {
+          console.log(`  [${g.group}] -> ${g.suggested_file} (${g.handled}/${g.total} handled, ${g.missing} missing)`);
+          for (const t of g.triggers.slice(0, 10)) {
+            const loc = t.file ? ` (${t.file}${t.lines ? `#L${t.lines[0]}` : ""}${t.symbol ? ` · ${t.symbol}` : ""})` : "";
+            const mark = t.handled ? "✓" : t.triaged ? "–" : "✗";
+            console.log(`    ${mark} ${t.label} [${t.id}]${loc}`);
+          }
+          if (g.triggers.length > 10) console.log(`    ... +${g.triggers.length - 10} more`);
+        }
+        if (brief.unmodeled_scanned_triggers.length > 0) {
+          console.log(`Scanned triggers not yet in contracts/screens (${brief.unmodeled_scanned_triggers.length}):`);
+          for (const u of brief.unmodeled_scanned_triggers.slice(0, 15)) {
+            console.log(`  - ${u.surface_id} (${u.file}${u.symbol ? ` · ${u.symbol}` : ""})`);
+          }
+        }
+        return;
+      }
+
+      if (sub === "scaffold") {
+        const compId = args[2];
+        if (!compId) throw new Error("Missing <component-id>");
+        const write = hasFlag(args, "--write");
+        const result = scaffoldComponentHandlers(space, compId, { write });
+        if (!result) throw new Error(`Component not found: ${compId}`);
+        if (asJson) {
+          console.log(JSON.stringify(result, null, 2));
+          return;
+        }
+        const promoParts: string[] = [];
+        if (result.promoted_contracts > 0) promoParts.push(`${result.promoted_contracts} contracts`);
+        if (result.promoted_screens > 0) promoParts.push(`${result.promoted_screens} screens`);
+        const promoSuffix = promoParts.length > 0 ? ` (promoted ${promoParts.join(" + ")} from evidence)` : "";
+        console.log(`${write ? "Scaffolded" : "Dry-run scaffold for"} ${result.component_id}: ${result.created_count} handlers across ${result.files.length} files${promoSuffix}`);
+        for (const f of result.files) {
+          console.log(`  - ${f.file}: +${f.handlers_added.length} (${f.handlers_added.join(", ")})`);
+        }
+        if (!write && (result.created_count > 0 || result.promoted_contracts > 0 || result.promoted_screens > 0)) {
+          console.log(`Re-run with --write to promote and create/merge these files (existing contracts/screens/handlers are never overwritten).`);
+        }
         return;
       }
     }

@@ -58,7 +58,7 @@ flowchart LR
   end
 ```
 
-- **Enterprise primitives included natively (all optional):** `organisations` with `direct | product | indirect` relationships, partner `teams` (`organisation:` + `contacts:`), `language.yaml` (ubiquitous glossary anchored to IDs), `landscape.yaml` (curated views separate from ownership), `graphs/<graph>.yaml` (federated GraphQL), `flows/` & `journeys/`, and `programmes/`.
+- **Enterprise primitives included natively (all optional):** `organisations` with `direct | product | indirect` relationships, partner `teams` (`organisation:` + `contacts:`), `language.yaml` (ubiquitous glossary anchored to IDs), `graphs/<graph>.yaml` (federated GraphQL), `flows/` & `journeys/`, and `programmes/`.
 
 ---
 
@@ -88,7 +88,6 @@ One layout for every Space — `domain:` is a field in `system.yaml` (not a nest
   workspace.yaml (or project.yaml)
   domains.yaml                   # optional domain definitions (id, name, purpose)
   language.yaml                  # optional business glossary
-  landscape.yaml                 # optional curated area / value-flow views
   externals/
     stripe/
       external.yaml              # vendor identity, organisation, doc root
@@ -195,7 +194,7 @@ plans/<plan>/
 Served via `groundwork serve` (Node incremental server-side index + file-watcher/SSE + React/Vite SPA):
 
 - **`Cmd+K` Command Palette:** Instant fuzzy jump across services, endpoints, messages, schemas, flows, teams, partners, terms, and code file paths.
-- **System Map Canvas:** `elkjs`-powered orthogonal layout with zoom/pan, progressive disclosure (Domains/Landscape → Systems → Components → Contracts → Entry Flow Canvas with `procedure:` drill-in), **1–2 hop Ego-Graph / Blast-Radius** isolation, **3-Axis Completeness & Per-Fact Freshness** overlays.
+- **System Map Canvas:** `elkjs`-powered orthogonal layout with zoom/pan, progressive disclosure (Domains → Systems → Components → Contracts → Entry Flow Canvas with `procedure:` drill-in), **1–2 hop Ego-Graph / Blast-Radius** isolation, **3-Axis Completeness & Per-Fact Freshness** overlays.
 - **Plan Studio (Overview + 4 Pillar Tabs):**
   - **Overview:** Problem, risks, open questions/decisions, maturity gate checklist + per-pillar human sign-off status, blast radius.
   - **Architecture:** `Before` / `After` / `Diff` System Map + Data Movement (`flow:` & handler diffs), APIs, Data at Rest, Async Messages.

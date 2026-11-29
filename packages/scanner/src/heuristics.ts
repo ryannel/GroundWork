@@ -134,10 +134,16 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
       continue;
     }
 
+    const extractGoHandlerSymbol = (l: string): string | undefined => {
+      const mSym = l.match(/,\s*([a-zA-Z_][a-zA-Z0-9_.]*)\s*\)\s*$/);
+      return mSym?.[1];
+    };
+
     const m122 = line.match(go122Mux);
     if (m122) {
       const method = m122[1]!.toUpperCase();
       const routePath = m122[2]!;
+      const sym = extractGoHandlerSymbol(line);
       surfaces.push({
         surface_id: `route:${method}:${routePath}`,
         kind: "route",
@@ -147,6 +153,7 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
         extractor: "go-http",
         file: relFile,
         lines: [i + 1, i + 1],
+        ...(sym ? { symbol: sym } : {}),
         details: { method, path: routePath },
       });
       continue;
@@ -156,6 +163,7 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
     if (mRouter) {
       const method = mRouter[1]!.toUpperCase();
       const routePath = mRouter[2]!;
+      const sym = extractGoHandlerSymbol(line);
       surfaces.push({
         surface_id: `route:${method}:${routePath}`,
         kind: "route",
@@ -165,6 +173,7 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
         extractor: "go-router",
         file: relFile,
         lines: [i + 1, i + 1],
+        ...(sym ? { symbol: sym } : {}),
         details: { method, path: routePath },
       });
       continue;
@@ -173,6 +182,7 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
     const mClassic = line.match(classicMux);
     if (mClassic) {
       const routePath = mClassic[1]!;
+      const sym = extractGoHandlerSymbol(line);
       surfaces.push({
         surface_id: `route:ANY:${routePath}`,
         kind: "route",
@@ -182,7 +192,38 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
         extractor: "go-http",
         file: relFile,
         lines: [i + 1, i + 1],
+        ...(sym ? { symbol: sym } : {}),
         details: { method: "ANY", path: routePath },
+      });
+    }
+
+    const mGoWs = line.match(/\b(?:websocket\.Accept|upgrader\.Upgrade)\s*\(/);
+    if (mGoWs) {
+      surfaces.push({
+        surface_id: `ws:${relFile}#L${i + 1}`,
+        kind: "ws_channel",
+        facet: "interfaces",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "go-websocket",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: relFile },
+      });
+    }
+
+    const mGoCron = line.match(/\.(?:AddFunc|AddJob)\(\s*["']([^"']+)["']/);
+    if (mGoCron) {
+      surfaces.push({
+        surface_id: `job:cron:${mGoCron[1]!}@${relFile}#L${i + 1}`,
+        kind: "job",
+        facet: "jobs",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "go-cron",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { cron: mGoCron[1]! },
       });
     }
 
@@ -490,6 +531,30 @@ function extractTsJsSurfaces(
     }
   }
 
+  // Next.js App Router pages: app/**/page.tsx -> screen:<route>
+  const nextPageMatch = normRel.match(/(?:^|\/)app(\/.*)?\/page\.(?:tsx|jsx|ts|js)$/);
+  if (nextPageMatch) {
+    const rawSegs = (nextPageMatch[1] ?? "")
+      .split("/")
+      .filter((seg) => seg.length > 0 && !(seg.startsWith("(") && seg.endsWith(")")));
+    const route =
+      "/" +
+      rawSegs
+        .map((seg) => seg.replace(/\[\[\.\.\.([^\]]+)\]\]/g, "{...$1}").replace(/\[\.\.\.([^\]]+)\]/g, "{...$1}").replace(/\[([^\]]+)\]/g, "{$1}"))
+        .join("/");
+    surfaces.push({
+      surface_id: `screen:${route}`,
+      kind: "screen",
+      facet: "screens",
+      package_root: pkgRoot,
+      denominator: "source_heuristic",
+      extractor: "nextjs-app-router",
+      file: relFile,
+      lines: [1, 1],
+      details: { route },
+    });
+  }
+
   // NestJS @Controller("prefix") + @Get/@Post...
   const ctrlMatch = content.match(/@Controller\(\s*["']([^"']*)["']\s*\)/);
   const nestPrefix = ctrlMatch?.[1] ? (ctrlMatch[1].startsWith("/") ? ctrlMatch[1] : `/${ctrlMatch[1]}`) : "";
@@ -557,6 +622,21 @@ function extractTsJsSurfaces(
         file: relFile,
         lines: [i + 1, i + 1],
         details: { route: mRoute[1]! },
+      });
+    }
+
+    const mTsJob = line.match(/\b(?:new\s+Worker|cron\.schedule)\(\s*["']([^"']+)["']/);
+    if (mTsJob) {
+      surfaces.push({
+        surface_id: `job:${mTsJob[1]!}@${relFile}#L${i + 1}`,
+        kind: "job",
+        facet: "jobs",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "ts-worker-cron",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { trigger: mTsJob[1]! },
       });
     }
 
@@ -942,6 +1022,55 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
   return surfaces;
 }
 
+function extractGoOapiCodegenOps(absFile: string, relFile: string, pkgRoot: string): GeneratedClientOp[] {
+  const text = fs.readFileSync(absFile, "utf8");
+  const head = text.slice(0, 600);
+  if (!/oapi-codegen/i.test(head)) return [];
+
+  const lines = text.split(/\r?\n/);
+  const opsByName = new Map<string, GeneratedClientOp>();
+  const funcRx = /^func\s+New([A-Z][A-Za-z0-9_]+)Request(?:WithBody)?\s*\(/;
+  const reqRx = /http\.NewRequest(?:WithContext)?\(\s*(?:[^,]+,\s*)?(?:http\.Method(Get|Post|Put|Patch|Delete|Head|Options)|"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)")/;
+
+  for (let i = 0; i < lines.length; i++) {
+    const mFn = lines[i]!.match(funcRx);
+    if (!mFn) continue;
+    const opName = mFn[1]!;
+    if (opsByName.has(opName)) continue;
+
+    let resolvedPath: string | undefined;
+    let method: string | undefined;
+    let reqLine = i + 1;
+    for (let j = i + 1; j < Math.min(lines.length, i + 40); j++) {
+      const l = lines[j]!;
+      if (/^func\s/.test(l)) break;
+      if (!resolvedPath) {
+        const mOp = l.match(/(?:operationPath|path|endpoint|url)\s*:?=\s*(?:fmt\.Sprintf\(\s*)?"([^"]+)"/);
+        if (mOp) {
+          resolvedPath = normalizeRouteTarget(mOp[1]!);
+        }
+      }
+      const mReq = l.match(reqRx);
+      if (mReq) {
+        method = (mReq[1] ?? mReq[2] ?? "ANY").toUpperCase();
+        reqLine = j + 1;
+        break;
+      }
+    }
+    if (resolvedPath && method) {
+      opsByName.set(opName, {
+        fnName: opName,
+        method,
+        path: resolvedPath,
+        file: relFile,
+        line: reqLine,
+        pkgRoot,
+      });
+    }
+  }
+  return [...opsByName.values()];
+}
+
 // ── Main Entrypoint ──────────────────────────────────────────────────────────
 
 export function extractHeuristicSurfaces(
@@ -952,10 +1081,13 @@ export function extractHeuristicSurfaces(
   const surfaces: SurfaceRecord[] = [];
   const pkgByPath = new Map(packageRoots.map((p) => [p.path, p]));
 
-  // Pre-pass: detect Orval / OpenAPI generated TS clients and trace real call-site usage across the same package!
+  // Pre-pass: detect Orval / OpenAPI generated TS clients and Go oapi-codegen clients,
+  // and trace real call-site usage across the same package!
   const generatedClientOps: GeneratedClientOp[] = [];
+  const generatedGoOps: GeneratedClientOp[] = [];
   const generatedFileSet = new Set<string>();
   const tsFilesByPkg = new Map<string, Array<{ abs: string; rel: string }>>();
+  const goFilesByPkg = new Map<string, Array<{ abs: string; rel: string }>>();
 
   for (const absFile of allFiles) {
     const relFile = path.relative(repoDir, absFile);
@@ -974,10 +1106,23 @@ export function extractHeuristicSurfaces(
           generatedClientOps.push(...ops);
         }
       }
+    } else if (ext === ".go") {
+      const pkgRoot = resolvePackageRoot(relFile, packageRoots);
+      const arr = goFilesByPkg.get(pkgRoot) ?? [];
+      arr.push({ abs: absFile, rel: relFile });
+      goFilesByPkg.set(pkgRoot, arr);
+
+      if (/(?:_gen|\.gen)\.go$/i.test(relFile)) {
+        const ops = extractGoOapiCodegenOps(absFile, relFile, pkgRoot);
+        if (ops.length > 0) {
+          generatedFileSet.add(relFile);
+          generatedGoOps.push(...ops);
+        }
+      }
     }
   }
 
-  // Trace which generated client functions are actually imported/called in non-generated package files!
+  // Trace which generated TS client functions are actually imported/called in non-generated package files!
   if (generatedClientOps.length > 0) {
     const opsByPkg = new Map<string, GeneratedClientOp[]>();
     for (const op of generatedClientOps) {
@@ -1019,6 +1164,48 @@ export function extractHeuristicSurfaces(
     }
   }
 
+  // Trace which generated Go oapi-codegen client methods are actually invoked in non-generated package files!
+  if (generatedGoOps.length > 0) {
+    const opsByPkg = new Map<string, GeneratedClientOp[]>();
+    for (const op of generatedGoOps) {
+      const arr = opsByPkg.get(op.pkgRoot) ?? [];
+      arr.push(op);
+      opsByPkg.set(op.pkgRoot, arr);
+    }
+
+    for (const [pkgRoot, ops] of opsByPkg.entries()) {
+      const pkgFiles = (goFilesByPkg.get(pkgRoot) ?? []).filter((f) => !generatedFileSet.has(f.rel));
+      const fileContents = pkgFiles.map((f) => ({ rel: f.rel, text: fs.readFileSync(f.abs, "utf8") }));
+
+      for (const op of ops) {
+        const callRx = new RegExp(`\\b(?:New)?${op.fnName}(?:WithBody|WithResponse|WithBodyWithResponse|Request|RequestWithBody)?\\b`);
+        const usedIn: string[] = [];
+        for (const fc of fileContents) {
+          if (callRx.test(fc.text)) usedIn.push(fc.rel);
+        }
+        surfaces.push({
+          surface_id: `outbound:${op.method}:${op.path}`,
+          kind: "outbound_call",
+          facet: "outbound_calls",
+          package_root: op.pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "go-oapi-codegen",
+          file: op.file,
+          lines: [op.line, op.line],
+          symbol: op.fnName,
+          details: {
+            method: op.method,
+            path: op.path,
+            function: op.fnName,
+            client_kind: "openapi-codegen",
+            usage_count: usedIn.length,
+            used_in_files: usedIn.slice(0, 10),
+          },
+        });
+      }
+    }
+  }
+
   for (const absFile of allFiles) {
     const relFile = path.relative(repoDir, absFile);
     if (isTestFile(relFile)) continue;
@@ -1027,7 +1214,9 @@ export function extractHeuristicSurfaces(
     const pkgRoot = resolvePackageRoot(relFile, packageRoots);
 
     if (ext === ".go") {
-      surfaces.push(...extractGoSurfaces(absFile, relFile, pkgRoot));
+      if (!generatedFileSet.has(relFile)) {
+        surfaces.push(...extractGoSurfaces(absFile, relFile, pkgRoot));
+      }
     } else if (ext === ".py") {
       surfaces.push(...extractPythonSurfaces(absFile, relFile, pkgRoot));
     } else if (ext === ".ts" || ext === ".tsx" || ext === ".js" || ext === ".jsx") {
