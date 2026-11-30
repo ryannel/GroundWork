@@ -431,7 +431,7 @@ function sampleValueForField(name: string, type: string): unknown {
   return "string";
 }
 
-function buildSampleJson(fields: readonly ApiFieldSpec[]): string {
+export function buildSampleJson(fields: readonly ApiFieldSpec[]): string {
   if (fields.length === 0) return "{}";
   const obj: Record<string, unknown> = {};
   for (const f of fields) {
@@ -440,7 +440,7 @@ function buildSampleJson(fields: readonly ApiFieldSpec[]): string {
   return JSON.stringify(obj, null, 2);
 }
 
-function buildCurlExample(ep: RichEndpointSpec): string {
+export function buildCurlExample(ep: RichEndpointSpec): string {
   const lines: string[] = [`curl -X ${ep.method} "https://api.example.com${ep.path}" \\`];
   for (const p of ep.parameters.filter((x) => x.in === "header")) {
     const val = p.name.toLowerCase() === "authorization" ? "Bearer <TOKEN>" : "<VALUE>";

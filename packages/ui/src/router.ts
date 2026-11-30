@@ -14,6 +14,7 @@ export type AppRoute =
       readonly ws: string;
       readonly project?: string;
       readonly select?: string;
+      readonly focus?: string;
     }
   | {
       readonly kind: "flows";
@@ -62,6 +63,7 @@ export function buildHref(route: AppRoute): string {
   const qs = new URLSearchParams();
 
   if (route.kind === "map") {
+    if (route.focus) qs.set("focus", route.focus);
     if (route.select) qs.set("select", route.select);
     const q = qs.toString();
     return q ? `${prefix}?${q}` : prefix;
@@ -124,6 +126,7 @@ export function parseRoute(pathname: string, search: string): AppRoute {
       kind: "map",
       ws,
       ...(project ? { project } : {}),
+      ...(qs.get("focus") ? { focus: qs.get("focus")! } : {}),
       ...(qs.get("select") ? { select: qs.get("select")! } : {}),
     };
   }

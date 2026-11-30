@@ -18,6 +18,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { EntityNavOptions } from "../../../router";
 import type { InterfaceDef, LoadedComponent, SchemaDef, SpacePayload } from "../../../types";
+import { buildCurlExample } from "../ApiReferenceView";
 import { RequestSignatureCard, ResponsesSection } from "./ContractSections";
 import {
   EntrypointEffectIcons,
@@ -225,9 +226,9 @@ export function EntrypointsExplorer({
         setViewMode((m) => (m === "timeline" ? "sequence" : "timeline"));
         return;
       }
-      if (e.key === "c" && activeItem?.richEndpoint?.curlExample) {
+      if (e.key === "c" && activeItem?.richEndpoint) {
         e.preventDefault();
-        navigator.clipboard?.writeText(activeItem.richEndpoint.curlExample).catch(() => {});
+        navigator.clipboard?.writeText(buildCurlExample(activeItem.richEndpoint)).catch(() => {});
         return;
       }
       if (e.key === "j" || e.key === "ArrowDown" || e.key === "k" || e.key === "ArrowUp") {

@@ -735,6 +735,86 @@ export function scaffoldComponentHandlers(
     const missing = [...check.triggers.filter((t) => !t.handled && !t.triaged), ...promotedTriggers];
     const byGroup = new Map<string, HandlerDef[]>();
 
+    // Collect deterministically matched outbound calls keyed by their source file so `sync --write`
+    // only auto-wires a call onto a handler when call-site evidence exists in that handler's file.
+    const autoCallsByFile = new Map<string, Array<{ stepId: string; endpointId: string; say: string }>>();
+    if (resolved) {
+      const targetEndpointsByRoute = new Map<string, { componentId: string; endpointId: string; label: string }>();
+      const normPath = (p: string) =>
+        p
+          .replace(/\/v\{[^}]+\}/gi, "/v*")
+          .replace(/\/v\d+(?=\/|$)/gi, "/v*")
+          .replace(/\{[^}]+\}/g, ":param")
+          .replace(/:[A-Za-z0-9_]+/g, ":param")
+          .replace(/\/+$/, "") || "/";
+
+      for (const s2 of model.systems) {
+        for (const c2 of s2.components) {
+          if (c2.id === comp.id || c2.component.kind === "module") continue;
+          for (const iface of c2.contracts.interfaces ?? []) {
+            for (const ep of iface.entries) {
+              if (ep.method && ep.path) {
+                const key = `${ep.method.toUpperCase()} ${normPath(`${iface.base_path ?? ""}${ep.path}`)}`;
+                if (!targetEndpointsByRoute.has(key)) {
+                  targetEndpointsByRoute.set(key, {
+                    componentId: c2.id,
+                    endpointId: ep.id,
+                    label: `${c2.component.name} (${ep.method.toUpperCase()} ${ep.path})`,
+                  });
+                }
+              }
+            }
+          }
+        }
+      }
+      for (const ext of model.externals) {
+        for (const iface of ext.contracts.interfaces ?? []) {
+          for (const ep of iface.entries) {
+            if (ep.method && ep.path) {
+              const key = `${ep.method.toUpperCase()} ${normPath(`${iface.base_path ?? ""}${ep.path}`)}`;
+              if (!targetEndpointsByRoute.has(key)) {
+                targetEndpointsByRoute.set(key, {
+                  componentId: ext.id,
+                  endpointId: ep.id,
+                  label: `${ext.external.name} (${ep.method.toUpperCase()} ${ep.path})`,
+                });
+              }
+            }
+          }
+        }
+      }
+
+      for (const s of resolved.surfaces) {
+        if (s.kind !== "outbound_call") continue;
+        const d = (s.details ?? {}) as Record<string, unknown>;
+        if (d.dynamic === true) continue;
+        if (d.client_kind === "openapi-codegen" && typeof d.usage_count === "number" && d.usage_count === 0) continue;
+        if (typeof d.path !== "string") continue;
+
+        const m = String(d.method ?? "ANY").toUpperCase();
+        const np = normPath(d.path);
+        const stripped = np.replace(/^\/[^/]+(?=\/api\/)/, "");
+        const matched = targetEndpointsByRoute.get(`${m} ${np}`) ?? targetEndpointsByRoute.get(`${m} ${stripped}`);
+        if (!matched) continue;
+
+        const callFiles = Array.isArray(d.used_in_files) && d.used_in_files.length > 0
+          ? (d.used_in_files as string[])
+          : [s.file];
+        const targetSlug = matched.componentId.replace(/^[a-z]+:/, "");
+        for (const cf of callFiles) {
+          const arr = autoCallsByFile.get(cf) ?? [];
+          if (!arr.some((x) => x.endpointId === matched.endpointId)) {
+            arr.push({
+              stepId: `call-${targetSlug}-${arr.length + 1}`,
+              endpointId: matched.endpointId,
+              say: `Call ${matched.label}`,
+            });
+            autoCallsByFile.set(cf, arr);
+          }
+        }
+      }
+    }
+
     for (const t of missing) {
       const meta = triggerMeta.get(t.id);
       const slug = meta?.slug ?? t.id.replace(/[^a-z0-9-]+/gi, "-").toLowerCase();
@@ -764,6 +844,17 @@ export function scaffoldComponentHandlers(
           id: "execute",
           say: meta?.summary ?? `Execute ${t.label}`,
         });
+      }
+
+      const fileAutoCalls = t.file ? autoCallsByFile.get(t.file) : undefined;
+      if (fileAutoCalls && fileAutoCalls.length > 0) {
+        for (const ac of fileAutoCalls) {
+          steps.push({
+            id: ac.stepId,
+            say: ac.say,
+            call: ac.endpointId,
+          });
+        }
       }
 
       if (t.kind === "http") {

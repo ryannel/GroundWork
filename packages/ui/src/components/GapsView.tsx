@@ -16,6 +16,32 @@ interface Props {
 export function GapsView({ space, onOpenEntity }: Props) {
   const [kindFilter, setKindFilter] = useState("ALL");
   const [query, setQuery] = useState("");
+  const [ledgerQuery, setLedgerQuery] = useState("");
+  const [depthFilter, setDepthFilter] = useState("ALL");
+  const [ledgerExpanded, setLedgerExpanded] = useState(false);
+
+  const depthCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const c of space.completeness.components) {
+      counts.set(c.depth, (counts.get(c.depth) ?? 0) + 1);
+    }
+    return counts;
+  }, [space.completeness.components]);
+
+  const filteredComponents = useMemo(() => {
+    const q = ledgerQuery.trim().toLowerCase();
+    return space.completeness.components.filter((c) => {
+      if (depthFilter !== "ALL" && c.depth !== depthFilter) return false;
+      if (!q) return true;
+      return c.component_id.toLowerCase().includes(q) || c.depth.toLowerCase().includes(q);
+    });
+  }, [space.completeness.components, ledgerQuery, depthFilter]);
+
+  const DEFAULT_LEDGER_LIMIT = 12;
+  const visibleComponents =
+    ledgerExpanded || ledgerQuery.trim().length > 0 || depthFilter !== "ALL"
+      ? filteredComponents
+      : filteredComponents.slice(0, DEFAULT_LEDGER_LIMIT);
 
   const kinds = useMemo(() => {
     const counts = new Map<string, number>();
@@ -81,6 +107,9 @@ export function GapsView({ space, onOpenEntity }: Props) {
             <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
               <span className="badge emerald">Full: {space.completeness.summary.full_depth}</span>
               <span className="badge indigo">Contract: {space.completeness.summary.contract_only_depth}</span>
+              {(depthCounts.get("module-boundary") ?? 0) > 0 && (
+                <span className="badge teal">Module: {depthCounts.get("module-boundary")}</span>
+              )}
               <span className="badge amber">Stubs: {space.completeness.summary.stub_systems}</span>
             </div>
           </div>
@@ -108,44 +137,114 @@ export function GapsView({ space, onOpenEntity }: Props) {
 
         {/* Component Coverage Ledger */}
         <div className="section-card">
-          <div className="section-title">Component Accounting Ledger ({space.completeness.components.length})</div>
-          {space.completeness.components.length === 0 ? (
-            <div style={{ fontSize: 13, color: "var(--text-faint)" }}>No components registered in this space yet.</div>
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 10,
+              flexWrap: "wrap",
+              marginBottom: 12,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <div className="section-title" style={{ margin: 0 }}>
+                Component Accounting Ledger ({filteredComponents.length}
+                {filteredComponents.length !== space.completeness.components.length
+                  ? ` of ${space.completeness.components.length}`
+                  : ""})
+              </div>
+              {depthCounts.size > 1 && (
+                <div className="pill-group" style={{ boxShadow: "none" }}>
+                  <button
+                    className={`icon-btn ${depthFilter === "ALL" ? "active" : ""}`}
+                    onClick={() => setDepthFilter("ALL")}
+                  >
+                    All ({space.completeness.components.length})
+                  </button>
+                  {[...depthCounts.entries()].map(([depth, cnt]) => (
+                    <button
+                      key={depth}
+                      className={`icon-btn ${depthFilter === depth ? "active" : ""}`}
+                      onClick={() => setDepthFilter(depth)}
+                    >
+                      {depth} ({cnt})
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {space.completeness.components.length > DEFAULT_LEDGER_LIMIT && (
+              <div style={{ position: "relative", minWidth: 200 }}>
+                <Search size={13} style={{ position: "absolute", left: 9, top: 10, color: "var(--text-faint)" }} />
+                <input
+                  className="search-input"
+                  style={{ width: "100%", paddingLeft: 28, height: 32 }}
+                  placeholder="Filter components…"
+                  value={ledgerQuery}
+                  onChange={(e) => setLedgerQuery(e.target.value)}
+                />
+              </div>
+            )}
+          </div>
+
+          {visibleComponents.length === 0 ? (
+            <div style={{ fontSize: 13, color: "var(--text-faint)" }}>
+              {space.completeness.components.length === 0
+                ? "No components registered in this space yet."
+                : "No components match the current filter."}
+            </div>
           ) : (
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 10 }}>
-              {space.completeness.components.map((c) => (
-                <div
-                  key={c.component_id}
-                  style={{
-                    padding: "10px 12px",
-                    border: "1px solid var(--border)",
-                    borderRadius: 8,
-                    background: "var(--bg)",
-                    display: "flex",
-                    flexDirection: "column",
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                    <EntityLink id={c.component_id} onOpen={(id) => onOpenEntity(id)} />
-                    <div style={{ display: "flex", gap: 5 }}>
-                      <span className="badge indigo">{c.depth}</span>
-                      <span className={`badge ${c.accounted_pct === 100 ? "emerald" : "amber"}`}>{c.accounted_pct}%</span>
+            <>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 10 }}>
+                {visibleComponents.map((c) => (
+                  <div
+                    key={c.component_id}
+                    style={{
+                      padding: "10px 12px",
+                      border: "1px solid var(--border)",
+                      borderRadius: 8,
+                      background: "var(--bg)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+                      <EntityLink id={c.component_id} onOpen={(id) => onOpenEntity(id)} />
+                      <div style={{ display: "flex", gap: 5 }}>
+                        <span className="badge indigo">{c.depth}</span>
+                        <span className={`badge ${c.accounted_pct === 100 ? "emerald" : "amber"}`}>{c.accounted_pct}%</span>
+                      </div>
+                    </div>
+                    <div style={{ height: 5, borderRadius: 99, background: "var(--surface-muted)", overflow: "hidden" }}>
+                      <div
+                        style={{
+                          width: `${c.accounted_pct}%`,
+                          height: "100%",
+                          background: c.accounted_pct === 100 ? "#10b981" : "#f59e0b",
+                          borderRadius: 99,
+                        }}
+                      />
                     </div>
                   </div>
-                  <div style={{ height: 5, borderRadius: 99, background: "var(--surface-muted)", overflow: "hidden" }}>
-                    <div
-                      style={{
-                        width: `${c.accounted_pct}%`,
-                        height: "100%",
-                        background: c.accounted_pct === 100 ? "#10b981" : "#f59e0b",
-                        borderRadius: 99,
-                      }}
-                    />
-                  </div>
+                ))}
+              </div>
+              {filteredComponents.length > DEFAULT_LEDGER_LIMIT && !ledgerQuery.trim() && depthFilter === "ALL" && (
+                <div style={{ marginTop: 12, display: "flex", justifyContent: "center" }}>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => setLedgerExpanded((v) => !v)}
+                  >
+                    {ledgerExpanded
+                      ? `Show fewer (${DEFAULT_LEDGER_LIMIT})`
+                      : `Show all ${filteredComponents.length} components`}
+                  </button>
                 </div>
-              ))}
-            </div>
+              )}
+            </>
           )}
         </div>
 

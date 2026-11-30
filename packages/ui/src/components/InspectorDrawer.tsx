@@ -340,7 +340,7 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
                 {compComplete && <span className="badge emerald">accounted: {compComplete.accounted_pct}%</span>}
                 {sys?.system.team && <span className="badge">{sys.system.team}</span>}
                 {sys && !sys.system.mapped && <span className="badge amber">mapped: false (stub)</span>}
-                {store && <span className="badge teal">{storeTables.length} tables</span>}
+                {store && <span className="badge teal">{storeTables.length} {storeTables.length === 1 ? "table" : "tables"}</span>}
                 {store && store.owner === "unknown" && <span className="badge amber">owner: unknown</span>}
                 {store && store.owner !== "unknown" && (
                   <EntityLink id={store.owner} label={`owner: ${store.owner}`} variant="neutral" onOpen={(id) => onOpenFullView(id)} />

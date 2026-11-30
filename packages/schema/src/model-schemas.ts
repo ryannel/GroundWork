@@ -169,6 +169,7 @@ export const componentFileSchema: AnySchema = {
     home: { type: "string" },
     depth: { enum: ["stub", "contract-only", "module-boundary", "full"] },
     infrastructure: { type: "boolean" },
+    group: { type: "string", minLength: 1 },
     uses: { type: "array", items: { type: "string", minLength: 1 } },
     depends_on: { type: "array", items: { type: "string", minLength: 1 } },
     public_modules: {

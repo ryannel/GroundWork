@@ -172,11 +172,33 @@ export function resolveComponentEvidence(
     }
   }
 
-  // Filter surfaces belonging strictly to this component's package root / submodule
+  // Filter surfaces belonging strictly to this component's package root / submodule.
+  // When a component claims the entire repo (no homePath or homePath === ".") and no other
+  // component in the space claims a subpath of the same repo (e.g. multi-project .NET solutions),
+  // include surfaces from all non-test package roots of that repo.
+  const isWholeRepoClaim =
+    Boolean(homeRepo) &&
+    (!homePath || homePath === ".") &&
+    Boolean(evidence) &&
+    !model.systems.some((otherSys) =>
+      otherSys.components.some((otherComp) => {
+        if (otherComp.id === comp.id) return false;
+        const otherHomes = otherSys.system.homes ?? {};
+        const otherKey = otherComp.component.home ?? Object.keys(otherHomes)[0];
+        const otherHome = otherKey ? otherHomes[otherKey] : undefined;
+        return Boolean(otherHome && otherHome.repo === homeRepo && otherHome.path && toPosix(otherHome.path) !== ".");
+      }),
+    );
+  const isTestPkgRoot = (pkg: string): boolean =>
+    /(?:^|\/)(?:[^/]*\.tests?|testcommon|testproducer|[^/]*\.testapp)$/i.test(pkg);
+
   const pkgPathNorm = packageRoot ? toPosix(packageRoot.path) : homePath;
   const rawSurfaces = evidence?.inventory?.surfaces ?? [];
   const surfaces = rawSurfaces.filter((s) => {
     const sPkg = toPosix(s.package_root);
+    if (isWholeRepoClaim) {
+      return !isTestPkgRoot(sPkg);
+    }
     if (pkgPathNorm && pkgPathNorm !== ".") {
       if (sPkg === pkgPathNorm) return true;
       // Repo-level declarative specs named after the service (e.g. specs/core-openapi.json -> wordloop-core)

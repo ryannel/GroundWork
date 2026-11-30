@@ -120,7 +120,7 @@ export function App() {
   }, []);
 
   const resolveNavTarget = useCallback(
-    (rawId: string): { entityId: string; tab?: string; endpoint?: string; table?: string } => {
+    (rawId: string): { entityId: string; tab?: string; endpoint?: string; table?: string; handler?: string } => {
       const base = rawId.split("#")[0]!;
       if (!space) return { entityId: base };
 
@@ -475,6 +475,18 @@ export function App() {
                 componentCodeInfo={space.component_code_info}
                 selectedId={selectedMapId}
                 onSelect={(id) => navigate({ ...route, select: id }, false)}
+                focusedSystemId={route.focus ?? null}
+                onFocusSystem={(sysId) =>
+                  navigate(
+                    {
+                      kind: "map",
+                      ws: route.ws,
+                      ...(route.project ? { project: route.project } : {}),
+                      ...(sysId ? { focus: sysId } : {}),
+                    },
+                    false,
+                  )
+                }
                 onOpenFullView={(id) => openEntity(id)}
                 expandedSystems={expandedSystems}
                 onToggleExpand={(sysId) =>
@@ -499,7 +511,17 @@ export function App() {
               <InspectorDrawer
                 space={space}
                 selectedId={selectedMapId}
-                onClose={() => navigate({ kind: "map", ws: route.ws, ...(route.project ? { project: route.project } : {}) }, true)}
+                onClose={() =>
+                  navigate(
+                    {
+                      kind: "map",
+                      ws: route.ws,
+                      ...(route.project ? { project: route.project } : {}),
+                      ...(route.focus ? { focus: route.focus } : {}),
+                    },
+                    true,
+                  )
+                }
                 onSelect={(id) => {
                   navigate({ ...route, select: id }, false);
                   const parentSys = space.systems.find(

@@ -1,6 +1,7 @@
 import { Check, Clock, Copy, Database, Layers, MessageSquare, Monitor, Radio, Send, Zap } from "lucide-react";
 import { useState } from "react";
 import type { SpacePayload } from "../../../types";
+import { buildCurlExample, buildSampleJson } from "../ApiReferenceView";
 import { EntityLink } from "../EntityLink";
 import type { EntrypointItem } from "./model";
 
@@ -59,8 +60,9 @@ export function WireRail({
   if (item.kind === "http" && item.richEndpoint) {
     const ep = item.richEndpoint;
     const activeResp = ep.responses.find((r) => r.status === activeStatus) ?? ep.responses[0];
-    const reqJson = ep.requestBody?.example ? JSON.stringify(ep.requestBody.example, null, 2) : null;
-    const respJson = activeResp?.example ? JSON.stringify(activeResp.example, null, 2) : null;
+    const curlExample = buildCurlExample(ep);
+    const reqJson = ep.requestBody && ep.requestBody.fields.length > 0 ? buildSampleJson(ep.requestBody.fields) : null;
+    const respJson = activeResp && activeResp.fields.length > 0 ? buildSampleJson(activeResp.fields) : null;
 
     return (
       <div className="ep-wire-rail">
@@ -70,16 +72,16 @@ export function WireRail({
               cURL Request
               <span className="ep-inferred-tag">inferred host</span>
             </span>
-            <CopyBtn text={ep.curlExample} />
+            <CopyBtn text={curlExample} />
           </div>
-          <pre className="ep-code-pre">{ep.curlExample}</pre>
+          <pre className="ep-code-pre">{curlExample}</pre>
         </div>
 
         {reqJson && (
           <div className="ep-code-card">
             <div className="ep-code-hdr">
               <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                Request Body {ep.requestBody?.schemaName ? `· ${ep.requestBody.schemaName}` : ""}
+                Request Body {ep.requestBody?.schemaId ? `· ${ep.requestBody.schemaId}` : ""}
                 <span className="ep-inferred-tag">sample</span>
               </span>
               <CopyBtn text={reqJson} />

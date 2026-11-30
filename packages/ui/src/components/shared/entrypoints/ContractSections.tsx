@@ -1,9 +1,11 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useState } from "react";
-import type { RichEndpointSpec, RichFieldSpec } from "../ApiReferenceView";
+import type { ApiFieldSpec, ApiParamSpec, RichEndpointSpec } from "../ApiReferenceView";
 import type { EntrypointItem } from "./model";
 
-function FieldRows({ fields }: { fields: readonly RichFieldSpec[] }) {
+type DisplayField = ApiFieldSpec | ApiParamSpec;
+
+function FieldRows({ fields }: { fields: readonly DisplayField[] }) {
   return (
     <div style={{ display: "flex", flexDirection: "column" }}>
       {fields.map((f, idx) => (
@@ -27,19 +29,9 @@ function FieldRows({ fields }: { fields: readonly RichFieldSpec[] }) {
                 required
               </span>
             )}
-            {f.enumValues && f.enumValues.length > 0 && (
-              <span className="mono" style={{ fontSize: 10.5, color: "var(--text-faint)" }}>
-                [{f.enumValues.slice(0, 5).join(" | ")}{f.enumValues.length > 5 ? " | …" : ""}]
-              </span>
-            )}
           </div>
           {f.description && (
             <div style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.45 }}>{f.description}</div>
-          )}
-          {f.children && f.children.length > 0 && (
-            <div style={{ marginLeft: 14, paddingLeft: 10, borderLeft: "1.5px solid var(--border-strong)", marginTop: 4 }}>
-              <FieldRows fields={f.children} />
-            </div>
           )}
         </div>
       ))}
@@ -54,19 +46,24 @@ function FieldRows({ fields }: { fields: readonly RichFieldSpec[] }) {
 export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
   const [expanded, setExpanded] = useState(false);
 
-  const paramCount = ep.pathParams.length + ep.queryParams.length + ep.headerParams.length;
+  const params = ep.parameters ?? [];
+  const pathParams = params.filter((p) => p.in === "path");
+  const queryParams = params.filter((p) => p.in === "query");
+  const headerParams = params.filter((p) => p.in === "header" || p.in === "cookie");
+
+  const paramCount = pathParams.length + queryParams.length + headerParams.length;
   const bodyFieldCount = ep.requestBody?.fields.length ?? 0;
   const hasDetails = paramCount > 0 || Boolean(ep.requestBody);
 
   if (!hasDetails) return null;
 
   const summaryParts: string[] = [];
-  if (ep.pathParams.length > 0) summaryParts.push(`${ep.pathParams.length} path`);
-  if (ep.queryParams.length > 0) summaryParts.push(`${ep.queryParams.length} query`);
-  if (ep.headerParams.length > 0) summaryParts.push(`${ep.headerParams.length} header`);
+  if (pathParams.length > 0) summaryParts.push(`${pathParams.length} path`);
+  if (queryParams.length > 0) summaryParts.push(`${queryParams.length} query`);
+  if (headerParams.length > 0) summaryParts.push(`${headerParams.length} header`);
   if (ep.requestBody) {
     summaryParts.push(
-      `${ep.requestBody.schemaName ?? "JSON body"}${bodyFieldCount > 0 ? ` {${bodyFieldCount}}` : ""}`,
+      `${ep.requestBody.schemaId ?? "JSON body"}${bodyFieldCount > 0 ? ` {${bodyFieldCount}}` : ""}`,
     );
   }
 
@@ -104,29 +101,29 @@ export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
 
       {expanded && (
         <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--border)", display: "flex", flexDirection: "column", gap: 14 }}>
-          {ep.pathParams.length > 0 && (
+          {pathParams.length > 0 && (
             <div>
               <div className="section-title">Path Parameters</div>
-              <FieldRows fields={ep.pathParams} />
+              <FieldRows fields={pathParams} />
             </div>
           )}
-          {ep.queryParams.length > 0 && (
+          {queryParams.length > 0 && (
             <div>
               <div className="section-title">Query Parameters</div>
-              <FieldRows fields={ep.queryParams} />
+              <FieldRows fields={queryParams} />
             </div>
           )}
-          {ep.headerParams.length > 0 && (
+          {headerParams.length > 0 && (
             <div>
               <div className="section-title">Headers</div>
-              <FieldRows fields={ep.headerParams} />
+              <FieldRows fields={headerParams} />
             </div>
           )}
           {ep.requestBody && (
             <div>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
                 <div className="section-title" style={{ margin: 0 }}>
-                  Request Body {ep.requestBody.schemaName ? `· ${ep.requestBody.schemaName}` : ""}
+                  Request Body {ep.requestBody.schemaId ? `· ${ep.requestBody.schemaId}` : ""}
                 </div>
                 <span className="mono" style={{ fontSize: 10.5, color: "var(--text-faint)" }}>
                   {ep.requestBody.contentType}
@@ -215,9 +212,9 @@ export function ResponsesSection({
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
             <span className={`badge ${statusTone(activeResp.status)} mono`}>{activeResp.status}</span>
             <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>{activeResp.description}</span>
-            {activeResp.schemaName && (
+            {activeResp.schemaId && (
               <span className="mono" style={{ fontSize: 11, color: "var(--text-faint)" }}>
-                · {activeResp.schemaName}
+                · {activeResp.schemaId}
               </span>
             )}
             {isInferredResp && <span className="ep-inferred-tag" title="Synthesized default status, not explicitly declared in OpenAPI">inferred</span>}

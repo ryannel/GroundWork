@@ -119,6 +119,7 @@ export interface LoadedComponent {
     readonly home?: string;
     readonly depth?: string;
     readonly does?: string;
+    readonly group?: string;
     readonly cites?: readonly unknown[];
     readonly depends_on?: readonly string[];
     readonly public_modules?: readonly { readonly name: string; readonly summary?: string; readonly cites?: readonly unknown[] }[];
@@ -127,8 +128,8 @@ export interface LoadedComponent {
   };
   readonly contracts: {
     readonly interfaces?: readonly InterfaceDef[];
-    readonly subscriptions?: readonly { readonly id: string; readonly message: string }[];
-    readonly jobs?: readonly { readonly id: string; readonly every?: string; readonly cron?: string }[];
+    readonly subscriptions?: readonly { readonly id: string; readonly message: string; readonly group?: string }[];
+    readonly jobs?: readonly { readonly id: string; readonly every?: string; readonly cron?: string; readonly trigger?: string }[];
     readonly schemas?: readonly SchemaDef[];
   };
   readonly screens: {

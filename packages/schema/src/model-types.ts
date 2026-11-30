@@ -171,6 +171,8 @@ export interface ComponentFile {
   readonly home?: string;
   readonly depth?: ModelingDepth;
   readonly infrastructure?: boolean;
+  /** Optional conceptual service group (e.g. grouping a listener repo + API repo as one logical unit) */
+  readonly group?: string;
   readonly uses?: readonly string[];
   /** Explicit in-process module/crate dependencies (e.g. ["module:thrum-core", "module:thrum-render"]) */
   readonly depends_on?: readonly string[];

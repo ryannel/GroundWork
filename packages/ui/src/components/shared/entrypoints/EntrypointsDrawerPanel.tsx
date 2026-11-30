@@ -106,7 +106,7 @@ export function EntrypointsDrawerPanel({
 
     const reqParts: string[] = [];
     if (activeItem.richEndpoint?.requestBody) {
-      reqParts.push(activeItem.richEndpoint.requestBody.schemaName ?? "JSON");
+      reqParts.push(activeItem.richEndpoint.requestBody.schemaId ?? "JSON");
     }
     const respCodes = (activeItem.richEndpoint?.responses ?? []).map((r) => r.status).slice(0, 4);
 

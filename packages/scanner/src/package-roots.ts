@@ -16,6 +16,11 @@ const SKIP_DIRS = new Set([
   "vendor",
   ".dev",
   ".groundwork",
+  ".repos",
+  ".cache",
+  ".gradle",
+  ".idea",
+  ".vscode",
   ".orchestrate",
   "tmp",
   ".claude",
@@ -29,7 +34,7 @@ const SKIP_DIRS = new Set([
   "obj",
 ]);
 
-export function walkFiles(rootDir: string, maxDepth = 8): string[] {
+export function walkFiles(rootDir: string, maxDepth = 20): string[] {
   const results: string[] = [];
 
   function walk(currentDir: string, depth: number): void {
@@ -115,17 +120,41 @@ function parseGoMod(filePath: string, relManifest: string): {
     } else if (dep.includes("labstack/echo")) {
       frameworks.push({ name: "echo", version: ver, facet: "interfaces", support: "supported", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
+    } else if (dep.includes("gorilla/mux")) {
+      frameworks.push({ name: "gorilla-mux", version: ver, facet: "interfaces", support: "supported", source: relManifest });
+      keyDeps.push(`${dep}@${ver}`);
+    } else if (dep.includes("gofiber/fiber")) {
+      frameworks.push({ name: "fiber", version: ver, facet: "interfaces", support: "supported", source: relManifest });
+      keyDeps.push(`${dep}@${ver}`);
+    } else if (dep.includes("go-httpserver")) {
+      frameworks.push({ name: "go-httpserver", version: ver, facet: "interfaces", support: "supported", source: relManifest });
+      keyDeps.push(`${dep}@${ver}`);
     } else if (dep.includes("gorilla/websocket") || dep.includes("coder/websocket") || dep.includes("nhooyr.io/websocket")) {
       frameworks.push({ name: "go-websocket", version: ver, facet: "interfaces", support: "partial", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
-    } else if (dep.includes("jackc/pgx") || dep.includes("lib/pq") || dep.includes("gorm.io/gorm") || dep.includes("sqlx")) {
+    } else if (
+      dep.includes("jackc/pgx") ||
+      dep.includes("lib/pq") ||
+      dep.includes("gorm.io/gorm") ||
+      dep.includes("sqlx") ||
+      dep.includes("redis/go-redis") ||
+      dep.includes("go-redis/redis") ||
+      dep.includes("mongo-driver")
+    ) {
       frameworks.push({ name: path.basename(dep), version: ver, facet: "stores", support: "supported", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
-    } else if (dep.includes("cloud.google.com/go/pubsub") || dep.includes("segmentio/kafka-go") || dep.includes("IBM/sarama")) {
+    } else if (
+      dep.includes("cloud.google.com/go/pubsub") ||
+      dep.includes("segmentio/kafka-go") ||
+      dep.includes("IBM/sarama") ||
+      dep.includes("confluentinc/confluent-kafka-go") ||
+      dep.includes("twmb/franz-go") ||
+      dep.includes("ThreeDotsLabs/watermill")
+    ) {
       frameworks.push({ name: path.basename(dep), version: ver, facet: "messages_published", support: "partial", source: relManifest });
       frameworks.push({ name: path.basename(dep), version: ver, facet: "messages_consumed", support: "partial", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
-    } else if (dep.includes("cloud.google.com/go/storage") || dep.includes("aws-sdk-go")) {
+    } else if (dep.includes("cloud.google.com/go/storage") || dep.includes("aws-sdk-go") || dep.includes("azure-sdk-for-go/sdk/storage/azblob")) {
       frameworks.push({ name: path.basename(dep), version: ver, facet: "stores", support: "partial", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
     } else if (dep.includes("robfig/cron")) {
@@ -175,6 +204,8 @@ function parsePyproject(filePath: string, relManifest: string): {
   if (lower.includes("fastapi")) checkDep("fastapi", "interfaces", "supported");
   if (lower.includes("flask")) checkDep("flask", "interfaces", "supported");
   if (lower.includes("django")) checkDep("django", "interfaces", "supported");
+  if (lower.includes("starlette")) checkDep("starlette", "interfaces", "supported");
+  if (lower.includes("litestar")) checkDep("litestar", "interfaces", "supported");
   if (lower.includes("httpx")) checkDep("httpx", "outbound_calls", "supported");
   if (lower.includes("requests")) checkDep("requests", "outbound_calls", "supported");
   if (lower.includes("aiohttp")) checkDep("aiohttp", "outbound_calls", "supported");
@@ -182,10 +213,21 @@ function parsePyproject(filePath: string, relManifest: string): {
     checkDep("grpcio", "interfaces", "partial");
     checkDep("grpcio", "outbound_calls", "partial");
   }
-  if (lower.includes("sqlalchemy") || lower.includes("psycopg")) checkDep("sqlalchemy", "stores", "partial");
-  if (lower.includes("google-cloud-pubsub") || lower.includes("confluent-kafka") || lower.includes("aiokafka")) {
+  if (lower.includes("sqlalchemy") || lower.includes("psycopg") || lower.includes("asyncpg")) checkDep("sqlalchemy", "stores", "partial");
+  if (lower.includes("pymongo") || lower.includes("motor")) checkDep("pymongo", "stores", "partial");
+  if (lower.includes("redis")) checkDep("redis", "stores", "partial");
+  if (lower.includes("azure-storage-blob")) checkDep("azure-storage-blob", "stores", "partial");
+  if (lower.includes("google-cloud-pubsub")) {
     checkDep("google-cloud-pubsub", "messages_published", "partial");
     checkDep("google-cloud-pubsub", "messages_consumed", "partial");
+  }
+  if (lower.includes("confluent-kafka") || lower.includes("aiokafka")) {
+    checkDep("kafka", "messages_published", "partial");
+    checkDep("kafka", "messages_consumed", "partial");
+  }
+  if (lower.includes("azure-servicebus") || lower.includes("azure-eventhub")) {
+    checkDep("azure-messaging", "messages_published", "partial");
+    checkDep("azure-messaging", "messages_consumed", "partial");
   }
   if (lower.includes("google-cloud-storage")) checkDep("google-cloud-storage", "stores", "partial");
   if (lower.includes("celery") || lower.includes("apscheduler")) checkDep("celery", "jobs", "partial");
@@ -345,6 +387,8 @@ function parseJavaManifest(filePath: string, relManifest: string): {
 
   check("spring-boot-starter-web", "spring-web", "interfaces", "supported");
   check("spring-boot-starter-webflux", "spring-webflux", "interfaces", "supported");
+  check("spring-boot-starter-graphql", "spring-graphql", "interfaces", "supported");
+  check("graphql-dgs", "netflix-dgs", "interfaces", "supported");
   check("quarkus-rest", "quarkus-rest", "interfaces", "supported");
   check("micronaut-http", "micronaut-http", "interfaces", "supported");
   check("jakarta.ws.rs", "jax-rs", "interfaces", "supported");
@@ -356,11 +400,50 @@ function parseJavaManifest(filePath: string, relManifest: string): {
   check("grpc-netty", "grpc-java", "interfaces", "partial");
   check("grpc-stub", "grpc-java", "outbound_calls", "partial");
   check("spring-data-jpa", "spring-data-jpa", "stores", "partial");
+  check("spring-data-mongodb", "spring-data-mongodb", "stores", "partial");
+  check("spring-data-redis", "spring-data-redis", "stores", "partial");
+  check("spring-cloud-azure-starter-data-cosmos", "spring-data-cosmos", "stores", "partial");
   check("flyway", "flyway", "stores", "supported");
+  check("liquibase", "liquibase", "stores", "supported");
   check("spring-kafka", "spring-kafka", "messages_published", "partial");
   check("spring-kafka", "spring-kafka", "messages_consumed", "partial");
+  check("spring-cloud-stream", "spring-cloud-stream", "messages_published", "partial");
+  check("spring-cloud-stream", "spring-cloud-stream", "messages_consumed", "partial");
+  check("spring-boot-starter-amqp", "spring-amqp", "messages_published", "partial");
+  check("spring-boot-starter-amqp", "spring-amqp", "messages_consumed", "partial");
 
   return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort() };
+}
+
+function loadCentralPackageVersions(startDir: string): Map<string, string> {
+  const map = new Map<string, string>();
+  let dir = startDir;
+  for (let depth = 0; depth < 6; depth++) {
+    const propsPath = path.join(dir, "Directory.Packages.props");
+    if (fs.existsSync(propsPath)) {
+      try {
+        const text = fs.readFileSync(propsPath, "utf8");
+        const pvRx = /<PackageVersion\b([^>]*?)(?:\/>|>([\s\S]*?)<\/PackageVersion>)/gi;
+        let pm: RegExpExecArray | null;
+        while ((pm = pvRx.exec(text)) !== null) {
+          const attrs = pm[1] ?? "";
+          const body = pm[2] ?? "";
+          const inc = attrs.match(/\bInclude\s*=\s*["']([^"']+)["']/i)?.[1];
+          const ver =
+            attrs.match(/\bVersion\s*=\s*["']([^"']+)["']/i)?.[1] ??
+            body.match(/<Version>([^<]+)<\/Version>/i)?.[1]?.trim();
+          if (inc && ver) map.set(inc.toLowerCase(), ver);
+        }
+      } catch {
+        // ignore unreadable props
+      }
+      break;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return map;
 }
 
 function parseCsproj(filePath: string, relManifest: string): {
@@ -374,17 +457,24 @@ function parseCsproj(filePath: string, relManifest: string): {
   const name = asmMatch?.[1] ?? path.basename(filePath, ".csproj");
   const frameworks: FrameworkDetection[] = [];
   const keyDeps: string[] = [];
+  const centralVersions = loadCentralPackageVersions(path.dirname(filePath));
 
   if (lower.includes("microsoft.net.sdk.web") || lower.includes("microsoft.aspnetcore")) {
     frameworks.push({ name: "aspnetcore", facet: "interfaces", support: "supported", source: relManifest });
     keyDeps.push("aspnetcore");
   }
 
-  const pkgRx = /<PackageReference\s+[^>]*Include="([^"]+)"(?:[^>]*Version="([^"]+)")?/gi;
+  const pkgRx = /<PackageReference\b([^>]*?)(?:\/>|>([\s\S]*?)<\/PackageReference>)/gi;
   let m: RegExpExecArray | null;
   while ((m = pkgRx.exec(content)) !== null) {
-    const pkg = m[1]!;
-    const ver = m[2];
+    const attrs = m[1] ?? "";
+    const body = m[2] ?? "";
+    const pkg = attrs.match(/\bInclude\s*=\s*["']([^"']+)["']/i)?.[1];
+    if (!pkg) continue;
+    const ver =
+      attrs.match(/\bVersion\s*=\s*["']([^"']+)["']/i)?.[1] ??
+      body.match(/<Version>([^<]+)<\/Version>/i)?.[1]?.trim() ??
+      centralVersions.get(pkg.toLowerCase());
     const lp = pkg.toLowerCase();
     if (lp.includes("refit")) {
       frameworks.push({ name: "refit", version: ver, facet: "outbound_calls", support: "supported", source: relManifest });
@@ -401,12 +491,49 @@ function parseCsproj(filePath: string, relManifest: string): {
     } else if (lp.includes("grpc.net.client")) {
       frameworks.push({ name: "grpc-dotnet", version: ver, facet: "outbound_calls", support: "partial", source: relManifest });
       keyDeps.push(ver ? `${pkg}@${ver}` : pkg);
-    } else if (lp.includes("entityframeworkcore") || lp.includes("dapper")) {
-      frameworks.push({ name: pkg, version: ver, facet: "stores", support: "partial", source: relManifest });
+    } else if (
+      lp.includes("entityframeworkcore") ||
+      lp.includes("npgsql") ||
+      lp.includes("sqlclient") ||
+      lp.includes("dapper") ||
+      lp.includes("mysqlconnector") ||
+      lp.includes("snowflake.data") ||
+      lp.includes("mongodb.driver") ||
+      lp.includes("microsoft.azure.cosmos") ||
+      lp.includes("stackexchange.redis") ||
+      lp.includes("azure.storage.blobs") ||
+      lp.includes("awssdk.s3")
+    ) {
+      const support: ExtractorSupport = lp.includes("entityframeworkcore") ? "supported" : "partial";
+      frameworks.push({ name: pkg, version: ver, facet: "stores", support, source: relManifest });
       keyDeps.push(ver ? `${pkg}@${ver}` : pkg);
-    } else if (lp.includes("masstransit") || lp.includes("confluent.kafka") || lp.includes("azure.messaging.servicebus")) {
-      frameworks.push({ name: pkg, version: ver, facet: "messages_published", support: "partial", source: relManifest });
-      frameworks.push({ name: pkg, version: ver, facet: "messages_consumed", support: "partial", source: relManifest });
+    } else if (
+      lp.includes("masstransit") ||
+      lp.includes("confluent.kafka") ||
+      lp.includes("azure.messaging.servicebus") ||
+      lp.includes("azure.messaging.eventhubs") ||
+      lp.includes("rabbitmq.client") ||
+      lp.includes("nservicebus") ||
+      lp.includes("rebus") ||
+      lp.includes("wolverine") ||
+      lp.includes("dotnetcore.cap") ||
+      lp.includes("awssdk.sqs") ||
+      lp.includes("awssdk.simplenotificationservice")
+    ) {
+      const support: ExtractorSupport =
+        lp.includes("confluent.kafka") ||
+        lp.includes("masstransit") ||
+        lp.includes("azure.messaging.servicebus") ||
+        lp.includes("rabbitmq.client") ||
+        lp.includes("nservicebus") ||
+        lp.includes("dotnetcore.cap")
+          ? "supported"
+          : "partial";
+      frameworks.push({ name: pkg, version: ver, facet: "messages_published", support, source: relManifest });
+      frameworks.push({ name: pkg, version: ver, facet: "messages_consumed", support, source: relManifest });
+      keyDeps.push(ver ? `${pkg}@${ver}` : pkg);
+    } else if (lp.includes("hangfire") || lp.includes("quartz")) {
+      frameworks.push({ name: pkg, version: ver, facet: "jobs", support: "supported", source: relManifest });
       keyDeps.push(ver ? `${pkg}@${ver}` : pkg);
     }
   }

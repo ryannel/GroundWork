@@ -7,15 +7,25 @@ function isTestFile(relFile: string): boolean {
   const lower = relFile.toLowerCase();
   return (
     lower.endsWith("_test.go") ||
+    lower.endsWith("_test.py") ||
     lower.includes(".test.") ||
     lower.includes(".spec.") ||
     lower.endsWith("test.java") ||
     lower.endsWith("tests.java") ||
     lower.endsWith("test.kt") ||
     lower.endsWith("tests.cs") ||
+    lower.startsWith("test/") ||
+    lower.includes("/test/") ||
+    lower.startsWith("src/test/") ||
+    lower.includes("/src/test/") ||
     lower.startsWith("tests/") ||
     lower.includes("/tests/") ||
+    lower.includes(".tests/") ||
     lower.includes("/__tests__/") ||
+    lower.startsWith("testdata/") ||
+    lower.includes("/testdata/") ||
+    lower.startsWith("mocks/") ||
+    lower.includes("/mocks/") ||
     path.basename(lower).startsWith("test_")
   );
 }
@@ -255,6 +265,130 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
       });
     }
 
+    // Watermill / Kafka Go pub/sub
+    const mWmPub = line.match(/\b(?:publisher|pub)\.Publish\(\s*"([^"]+)"/);
+    if (mWmPub) {
+      surfaces.push({
+        surface_id: `topic:${mWmPub[1]!}`,
+        kind: "topic",
+        facet: "messages_published",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "go-watermill",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: mWmPub[1]! },
+      });
+    }
+    const mWmSub = line.match(/\.Add(?:NoPublisher)?Handler\(\s*"[^"]+"\s*,\s*"([^"]+)"/) ??
+      line.match(/\b(?:subscriber|sub)\.Subscribe\(\s*[^,]+,\s*"([^"]+)"/);
+    if (mWmSub) {
+      surfaces.push({
+        surface_id: `subscription:${mWmSub[1]!}`,
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "go-watermill",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: mWmSub[1]! },
+      });
+    }
+
+    // Multiline http.NewRequestWithContext / http.NewRequest / retryablehttp.NewRequest
+    if (/(?:http|retryablehttp)\.NewRequest(?:WithContext)?\(\s*$/.test(trimmed)) {
+      const joined = lines.slice(i, Math.min(i + 5, lines.length)).join(" ");
+      const mMultiReq = joined.match(outboundHttp) ?? joined.match(/retryablehttp\.NewRequest(?:WithContext)?\(\s*(?:[^,]+,\s*)?(?:(http\.Method[A-Za-z]+)|"([A-Z]+)")\s*,\s*([^,\n)]+)/);
+      if (mMultiReq) {
+        const rawMethod = mMultiReq[1]!;
+        const method = GO_HTTP_METHOD_MAP[rawMethod] ?? mMultiReq[2] ?? "ANY";
+        const normPath = normalizeRouteTarget(mMultiReq[3]!);
+        surfaces.push({
+          surface_id: normPath ? `outbound:${method}:${normPath}@${relFile}#L${i + 1}` : `outbound:go-http:${relFile}#L${i + 1}`,
+          kind: "outbound_call",
+          facet: "outbound_calls",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "go-http-client",
+          file: relFile,
+          lines: [i + 1, Math.min(i + 5, lines.length)],
+          details: { method, ...(normPath ? { path: normPath } : { dynamic: true }) },
+        });
+      }
+    }
+
+    // Single-line retryablehttp.NewRequest / httputil.NewSingleHostReverseProxy
+    const mRetry = line.match(/retryablehttp\.(?:NewRequest(?:WithContext)?\(\s*(?:[^,]+,\s*)?(?:(http\.Method[A-Za-z]+)|"([A-Z]+)")\s*,\s*([^,\n)]+)|(Get|Post|Head)\(\s*([^,\n)]+))/);
+    if (mRetry) {
+      const method = (mRetry[4] ?? mRetry[2] ?? GO_HTTP_METHOD_MAP[mRetry[1]!] ?? "ANY").toUpperCase();
+      const urlArg = (mRetry[5] ?? mRetry[3] ?? "").trim();
+      const resolvedPath = normalizeRouteTarget(urlArg);
+      surfaces.push({
+        surface_id: resolvedPath ? `outbound:${method}:${resolvedPath}@${relFile}#L${i + 1}` : `outbound:go-retryablehttp:${relFile}#L${i + 1}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "go-http-client",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { method, ...(resolvedPath ? { path: resolvedPath } : { dynamic: true }) },
+      });
+    } else if (/httputil\.NewSingleHostReverseProxy\(/.test(line)) {
+      surfaces.push({
+        surface_id: `outbound:go-reverse-proxy:${relFile}#L${i + 1}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "go-reverse-proxy",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { method: "ANY", dynamic: true },
+      });
+    }
+
+    // Go data stores: go-redis, Azure Blob Storage, pgxpool, database/sql, MongoDB
+    if (/\bredis\.New(?:Client|ClusterClient|UniversalClient|FailoverClient)\(/.test(line)) {
+      surfaces.push({
+        surface_id: `table:redis`,
+        kind: "table",
+        facet: "stores",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "go-redis",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { table: "redis", store_kind: "redis" },
+      });
+    } else if (/\bazblob\.NewClient(?:WithSharedKeyCredential|FromConnectionString|WithNoCredential)?\(/.test(line)) {
+      surfaces.push({
+        surface_id: `table:azure-blob-storage`,
+        kind: "table",
+        facet: "stores",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "go-azblob",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { table: "azure-blob-storage", store_kind: "blob" },
+      });
+    } else if (/\b(?:pgxpool\.New(?:WithConfig)?|sql\.Open|sqlx\.Connect|mongo\.Connect)\(/.test(line)) {
+      const storeKind = line.includes("mongo.") ? "mongodb" : line.includes("pgx") ? "postgres" : "sql";
+      surfaces.push({
+        surface_id: `table:${storeKind}-db`,
+        kind: "table",
+        facet: "stores",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: `go-${storeKind}`,
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { table: `${storeKind}-db`, store_kind: storeKind },
+      });
+    }
+
     const mOut = line.match(outboundHttp);
     if (mOut) {
       const method = mOut[2] ?? GO_HTTP_METHOD_MAP[mOut[1]!] ?? "ANY";
@@ -343,14 +477,20 @@ function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string
   const routerPrefix = prefixMatch?.[1]?.replace(/\/$/, "") ?? "";
 
   const fastApiDecorator = /^\s*@[a-zA-Z_][a-zA-Z0-9_]*\.(get|post|put|patch|delete|websocket)\(\s*["']([^"']+)["']/i;
+  const fastApiMultiStart = /^\s*@[a-zA-Z_][a-zA-Z0-9_]*\.(get|post|put|patch|delete|websocket)\(\s*$/i;
   const flaskDecorator = /^\s*@[a-zA-Z_][a-zA-Z0-9_]*\.route\(\s*["']([^"']+)["']([^)]*)\)/;
-  const outboundPy = /\b(?:httpx|requests|client|session)\.(get|post|put|patch|delete)\(\s*([^,)]+)/i;
+  const outboundPy = /\b(?:httpx|requests|client|session|aiohttp)\.(get|post|put|patch|delete)\(\s*([^,)]+)/i;
+  const urllibCall = /\burllib\.request\.urlopen\(\s*([^,)]+)/;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     if (line.trim().startsWith("#")) continue;
 
-    const mDec = line.match(fastApiDecorator);
+    let mDec = line.match(fastApiDecorator);
+    if (!mDec && fastApiMultiStart.test(line)) {
+      const joined = lines.slice(i, Math.min(i + 5, lines.length)).join(" ");
+      mDec = joined.match(/@[a-zA-Z_][a-zA-Z0-9_]*\.(get|post|put|patch|delete|websocket)\(\s*(?:path\s*=\s*)?["']([^"']+)["']/i);
+    }
     if (mDec) {
       const verb = mDec[1]!.toLowerCase();
       const rawPath = mDec[2]!;
@@ -495,6 +635,31 @@ function extractOrvalGeneratedClientOps(
     ops.push({ fnName, method, path: routePath, file: relFile, line: lineNum, pkgRoot });
   }
 
+  return ops;
+}
+
+function extractHeyApiGeneratedClientOps(
+  absFile: string,
+  relFile: string,
+  pkgRoot: string,
+): GeneratedClientOp[] {
+  const content = fs.readFileSync(absFile, "utf8");
+  if (!content.includes("@hey-api/openapi-ts")) return [];
+
+  const ops: GeneratedClientOp[] = [];
+  const fnRx = /export\s+const\s+([a-zA-Z0-9_]+)\s*=\s*<[\s\S]*?\.(get|post|put|patch|delete|head|options)\s*(?:<[\s\S]*?>)?\(\s*\{([\s\S]*?)\}\s*\)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = fnRx.exec(content)) !== null) {
+    const fnName = m[1]!;
+    const method = m[2]!.toUpperCase();
+    const body = m[3]!;
+    const urlMatch = body.match(/\burl\s*:\s*['"`]([^'"`\n]+)['"`]/);
+    if (!urlMatch) continue;
+    const norm = normalizeRouteTarget(urlMatch[1]!);
+    if (!norm) continue;
+    const lineNum = content.slice(0, m.index).split("\n").length;
+    ops.push({ fnName, method, path: norm, file: relFile, line: lineNum, pkgRoot });
+  }
   return ops;
 }
 
@@ -705,6 +870,68 @@ function extractTsJsSurfaces(
         lines: [i + 1, i + 1],
       });
     }
+
+    // GraphQL clients: graphql-request (new GraphQLClient), ApolloClient ({ uri }), urql (createClient({ url }))
+    const mGqlClient =
+      line.match(/\bnew\s+GraphQLClient\(\s*([`"'][^`"']+[`"']|[a-zA-Z_$][a-zA-Z0-9_$.]*)/) ??
+      line.match(/\bnew\s+ApolloClient\(\s*\{[^}]*\buri\s*:\s*([`"'][^`"']+[`"']|[a-zA-Z_$][a-zA-Z0-9_$.]*)/);
+    if (mGqlClient) {
+      let rawUrl = mGqlClient[1]!.replace(/^[`"']|[`"']$/g, "");
+      if (!/^https?:\/\//i.test(rawUrl) && !rawUrl.startsWith("/")) {
+        // Resolve same-file `const *_URL = 'https://...'` constant if present
+        const constUrlMatch = content.match(/\bconst\s+[A-Z0-9_]*URL[A-Z0-9_]*\s*=\s*[`"'](https?:\/\/[^`"']+)[`"']/);
+        if (constUrlMatch?.[1]) rawUrl = constUrlMatch[1];
+      }
+      const normPath = normalizeRouteTarget(rawUrl);
+      let host: string | undefined;
+      if (/^https?:\/\//i.test(rawUrl)) {
+        try { host = new URL(rawUrl).host; } catch { /* ignore */ }
+      }
+      surfaces.push({
+        surface_id: normPath
+          ? `outbound:POST:${normPath}@${relFile}#L${i + 1}`
+          : `outbound:graphql-client:${relFile}#L${i + 1}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "ts-graphql-client",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: {
+          method: "POST",
+          ...(normPath ? { path: normPath } : { dynamic: true }),
+          ...(host ? { host, url: rawUrl } : {}),
+          client_kind: "graphql-client",
+        },
+      });
+    }
+  }
+
+  // Mappersmith / HttpServiceDataSource resource definitions:
+  // { path: `api/v1/market-settings/{market}`, method: 'GET' }
+  if (content.includes("mappersmith") || content.includes("HttpServiceDataSource") || content.includes("createService")) {
+    const msRx = /\{\s*(?:path\s*:\s*[`'"]([^`'"\n]+)[`'"]\s*,\s*method\s*:\s*['"]([A-Za-z]+)['"]|method\s*:\s*['"]([A-Za-z]+)['"]\s*,\s*path\s*:\s*[`'"]([^`'"\n]+)[`'"])/g;
+    let mm: RegExpExecArray | null;
+    while ((mm = msRx.exec(content)) !== null) {
+      const rawPath = mm[1] ?? mm[4];
+      const method = (mm[2] ?? mm[3] ?? "GET").toUpperCase();
+      if (!rawPath) continue;
+      const normPath = normalizeRouteTarget(rawPath.startsWith("/") ? rawPath : `/${rawPath}`);
+      if (!normPath) continue;
+      const lineNum = content.slice(0, mm.index).split("\n").length;
+      surfaces.push({
+        surface_id: `outbound:${method}:${normPath}@${relFile}#L${lineNum}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "ts-mappersmith",
+        file: relFile,
+        lines: [lineNum, lineNum],
+        details: { method, path: normPath, client_kind: "mappersmith" },
+      });
+    }
   }
 
   return surfaces;
@@ -813,20 +1040,30 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
 
   const isFeignClient = /@FeignClient\b/.test(content);
   const classPrefixMatch =
-    content.match(/@RequestMapping\(\s*(?:value\s*=\s*|path\s*=\s*)?["']([^"']+)["']/) ??
+    content.match(/@RequestMapping\(\s*(?:[^)"']*(?:value|path)\s*=\s*\{?\s*)?["']([^"']+)["']/) ??
     content.match(/@Path\(\s*["']([^"']+)["']\s*\)/);
   const classPrefix = classPrefixMatch?.[1] ?? "";
 
-  const springMapping = /@(Get|Post|Put|Patch|Delete)Mapping\(\s*(?:(?:value|path)\s*=\s*)?(?:["']([^"']*)["'])?/;
+  const springMapping = /@(Get|Post|Put|Patch|Delete)Mapping(?:\(\s*(?:(?:value|path)\s*=\s*\{?\s*)?(?:["']([^"']*)["'])?)?/;
+  const springHttpExchange = /@(Get|Post|Put|Patch|Delete)Exchange(?:\(\s*(?:(?:value|url)\s*=\s*)?(?:["']([^"']*)["'])?)?/;
+  const springGraphQl = /@(QueryMapping|MutationMapping|SchemaMapping|DgsQuery|DgsMutation|DgsData|DgsSubscription)\b/;
+  const springKafkaSub = /@(?:KafkaListener|RabbitListener|JmsListener)\([^)]*(?:topics|queues|destination)\s*=\s*\{?\s*["']([^"']+)["']/;
+  const springKafkaPub = /\bkafkaTemplate\.send\(\s*["']([^"']+)["']/i;
+  const springScheduled = /@Scheduled\(/;
+  const jpaTable = /@(?:Table|Document|Container)\(\s*(?:[^)"']*(?:name|value|collection|containerName)\s*=\s*)?["']([^"']+)["']/;
   const retrofitAnnot = /@(GET|POST|PUT|PATCH|DELETE)\(\s*["']([^"']+)["']\s*\)/;
   const webClientCall = /\.(get|post|put|patch|delete)\(\)\s*\.uri\(\s*["']([^"']+)["']/i;
-  const restTemplateCall = /restTemplate\.(getForObject|getForEntity|postForObject|postForEntity|put|delete)\(\s*["']([^"']+)["']/i;
+  const restTemplateCall = /(?:restTemplate|restClient)\.(getForObject|getForEntity|postForObject|postForEntity|put|delete|get|post)\(\s*["']([^"']+)["']/i;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     if (line.trim().startsWith("//")) continue;
 
-    const mSpring = line.match(springMapping);
+    let mSpring = line.match(springMapping);
+    if (mSpring && mSpring[2] === undefined && line.includes("(") && !line.includes(")")) {
+      const joined = lines.slice(i, Math.min(i + 5, lines.length)).join(" ");
+      mSpring = joined.match(/@(Get|Post|Put|Patch|Delete)Mapping\(\s*(?:[^)"']*(?:value|path)\s*=\s*\{?\s*)?["']([^"']*)["']/) ?? mSpring;
+    }
     if (mSpring) {
       const method = mSpring[1]!.toUpperCase();
       const routePath = joinPaths(classPrefix, mSpring[2] ?? "");
@@ -856,6 +1093,105 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
         });
       }
       continue;
+    }
+
+    const mExch = line.match(springHttpExchange);
+    if (mExch) {
+      const method = mExch[1]!.toUpperCase();
+      const routePath = joinPaths(classPrefix, mExch[2] ?? "");
+      surfaces.push({
+        surface_id: `outbound:${method}:${routePath}@${relFile}#L${i + 1}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "spring-http-exchange",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { method, path: routePath, client_kind: "http-exchange" },
+      });
+      continue;
+    }
+
+    const mGql = line.match(springGraphQl);
+    if (mGql) {
+      const nextSig = lines.slice(i + 1, Math.min(i + 5, lines.length)).join(" ");
+      const fnName = nextSig.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/)?.[1] ?? mGql[1]!;
+      surfaces.push({
+        surface_id: `route:GRAPHQL:${fnName}`,
+        kind: "route",
+        facet: "interfaces",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "spring-graphql",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        symbol: fnName,
+        details: { method: "POST", path: `/graphql#${fnName}`, annotation: mGql[1]! },
+      });
+      continue;
+    }
+
+    const mKafkaSub = line.match(springKafkaSub) ?? (line.includes("@KafkaListener") ? lines.slice(i, Math.min(i + 5, lines.length)).join(" ").match(springKafkaSub) : null);
+    if (mKafkaSub) {
+      surfaces.push({
+        surface_id: `subscription:${mKafkaSub[1]!}`,
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "spring-kafka",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: mKafkaSub[1]! },
+      });
+    }
+
+    const mKafkaPub = line.match(springKafkaPub);
+    if (mKafkaPub) {
+      surfaces.push({
+        surface_id: `topic:${mKafkaPub[1]!}`,
+        kind: "topic",
+        facet: "messages_published",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "spring-kafka",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: mKafkaPub[1]! },
+      });
+    }
+
+    if (springScheduled.test(line)) {
+      const nextSig = lines.slice(i + 1, Math.min(i + 4, lines.length)).join(" ");
+      const fnName = nextSig.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/)?.[1] ?? `scheduled-${i + 1}`;
+      surfaces.push({
+        surface_id: `job:${fnName}`,
+        kind: "job",
+        facet: "jobs",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "spring-scheduled",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        symbol: fnName,
+        details: { name: fnName },
+      });
+    }
+
+    const mTbl = line.match(jpaTable);
+    if (mTbl) {
+      surfaces.push({
+        surface_id: `table:${mTbl[1]!}`,
+        kind: "table",
+        facet: "stores",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "spring-data-entity",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { table: mTbl[1]! },
+      });
     }
 
     const mRetro = line.match(retrofitAnnot);
@@ -919,9 +1255,68 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
 // ── 6. C# (.NET) ─────────────────────────────────────────────────────────────
 
 function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string): SurfaceRecord[] {
+  const normRel = relFile.replace(/\\/g, "/");
+  // Skip historical EF Core migration files (keep *ModelSnapshot.cs as authoritative current schema)
+  const isModelSnapshot = /ModelSnapshot\.cs$/i.test(normRel);
+  if (/(?:^|\/)Migrations\//i.test(normRel) && !isModelSnapshot) {
+    return [];
+  }
+
   const content = fs.readFileSync(absFile, "utf8");
   const lines = content.split("\n");
   const surfaces: SurfaceRecord[] = [];
+  const seenLocal = new Set<string>();
+
+  // ── EF Core ModelSnapshot: authoritative current tables + columns ──────────
+  if (isModelSnapshot) {
+    const entityBlockRx = /modelBuilder\.Entity\(\s*"[^"]+"\s*,\s*b\s*=>\s*\{([\s\S]*?)^\s*\}\);/gm;
+    let eb: RegExpExecArray | null;
+    while ((eb = entityBlockRx.exec(content)) !== null) {
+      const block = eb[1]!;
+      const tblMatch = block.match(/b\.ToTable\(\s*"([^"]+)"(?:\s*,\s*"([^"]+)")?/);
+      if (!tblMatch) continue;
+      const tbl = tblMatch[1]!;
+      const schemaName = tblMatch[2];
+      const key = `table:${tbl.toLowerCase()}`;
+      if (seenLocal.has(key)) continue;
+      seenLocal.add(key);
+
+      const propRx = /b\.Property<([^>]+)>\(\s*"([^"]+)"\s*\)([\s\S]*?);/g;
+      const columnDefs: Array<{ name: string; type: string; required?: boolean }> = [];
+      let pm: RegExpExecArray | null;
+      while ((pm = propRx.exec(block)) !== null) {
+        const clrType = pm[1]!.trim();
+        const colName = pm[2]!;
+        const chain = pm[3]!;
+        const colNameOverride = chain.match(/\.HasColumnName\(\s*"([^"]+)"\s*\)/)?.[1];
+        const colTypeOverride = chain.match(/\.HasColumnType\(\s*"([^"]+)"\s*\)/)?.[1];
+        const required = chain.includes(".IsRequired()");
+        columnDefs.push({
+          name: colNameOverride ?? colName,
+          type: colTypeOverride ?? clrType.replace(/\?$/, ""),
+          ...(required ? { required: true } : {}),
+        });
+      }
+      const lineNum = content.slice(0, eb.index).split("\n").length;
+      surfaces.push({
+        surface_id: `table:${tbl}`,
+        kind: "table",
+        facet: "stores",
+        package_root: pkgRoot,
+        denominator: "declarative_spec",
+        extractor: "efcore-snapshot",
+        file: relFile,
+        lines: [lineNum, lineNum],
+        details: {
+          table: tbl,
+          ...(schemaName ? { schema: schemaName } : {}),
+          columns: columnDefs.map((c) => c.name),
+          column_defs: columnDefs,
+        },
+      });
+    }
+    return surfaces;
+  }
 
   const routeAttrMatch = content.match(/\[Route\(\s*"([^"]+)"\s*\)\]/);
   const ctrlNameMatch = content.match(/class\s+([A-Za-z0-9_]+)Controller\b/);
@@ -930,9 +1325,53 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
     : "";
 
   const aspNetAttr = /\[Http(Get|Post|Put|Patch|Delete)(?:\(\s*"([^"]*)"\s*\))?\]/i;
-  const minimalApi = /\.(MapGet|MapPost|MapPut|MapPatch|MapDelete)\(\s*"([^"]+)"/i;
+  const minimalApi = /\b([a-zA-Z_][a-zA-Z0-9_]*)\.(MapGet|MapPost|MapPut|MapPatch|MapDelete)\(\s*"([^"]+)"/i;
   const refitAttr = /\[(Get|Post|Put|Patch|Delete)\(\s*"([^"]+)"\s*\)\]/i;
-  const httpClientCall = /\.(GetAsync|GetFromJsonAsync|PostAsync|PostAsJsonAsync|PutAsync|PutAsJsonAsync|PatchAsync|DeleteAsync)\(\s*(\$?"[^"]+"|[a-zA-Z_][a-zA-Z0-9_.]*)/;
+  const httpClientCall = /([a-zA-Z_][a-zA-Z0-9_]*)\.(GetAsync|GetFromJsonAsync|PostAsync|PostAsJsonAsync|PutAsync|PutAsJsonAsync|PatchAsync|DeleteAsync)\(\s*(\$?"[^"]+"|[a-zA-Z_][a-zA-Z0-9_.]*)/;
+  const nonHttpReceiverRx = /(?:repo|repository|store|db|context|collection|container|cache|redis|blob|table|queue|cosmos|mongo|set|dao|dal|storage)$/i;
+  const fileUsesHttpClient = /\b(?:HttpClient|IHttpClientFactory|System\.Net\.Http|HttpRequestMessage|HttpResponseMessage)\b/.test(content);
+
+  // EF Core fluent/attribute table mappings (non-migration files)
+  const toTableCall = /\.ToTable\(\s*"([a-zA-Z0-9_.-]+)"/;
+  const tableAttr = /\[Table\(\s*"([a-zA-Z0-9_.-]+)"/;
+  const isDbContext = /:\s*(?:[A-Za-z0-9_.]+\.)?DbContext\b/.test(content);
+  const dbSetProp = /\bDbSet<([A-Za-z0-9_]+)>\s+([A-Za-z0-9_]+)\b/;
+
+  // Non-EF document stores: MongoDB & Azure Cosmos DB
+  const mongoCollection = /\.GetCollection(?:<[^>]+>)?\(\s*"([a-zA-Z0-9_.-]+)"/;
+  const cosmosContainer = /\.GetContainer\(\s*(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_.]*)\s*,\s*(?:"([a-zA-Z0-9_.-]+)"|([a-zA-Z_][a-zA-Z0-9_.]*))/;
+  const cosmosClientCtor = /\bnew\s+CosmosClient\(/;
+
+  // Messaging: Confluent.Kafka, MassTransit, WolverineFx, Azure Service Bus, RabbitMQ, CAP, NServiceBus, Azure Functions
+  const kafkaProduce = /\.Produce(?:Async)?\(\s*"([a-zA-Z0-9_.-]+)"/;
+  const kafkaSubscribe = /\.Subscribe\(\s*"([a-zA-Z0-9_.-]+)"/;
+  const wolverineKafkaSub = /\.ListenToKafkaTopic\(\s*(?:"([a-zA-Z0-9_.-]+)"|([A-Za-z_][A-Za-z0-9_.]*))/;
+  const wolverineKafkaPub = /\.ToKafkaTopic\(\s*(?:"([a-zA-Z0-9_.-]+)"|([A-Za-z_][A-Za-z0-9_.]*))/;
+  const massTransitConsumer = /:\s*[^{]*\b(?:IConsumer|IHandleMessages)<([A-Za-z0-9_.]+)>/;
+  const massTransitPublish = /\.Publish(?:<([A-Za-z0-9_.]+)>)?\(\s*(?:new\s+([A-Za-z0-9_.]+)\b)?/;
+  const serviceBusSender = /\.CreateSender\(\s*"([a-zA-Z0-9_.-]+)"/;
+  const serviceBusSub = /(?:\.CreateProcessor|\[ServiceBusTrigger)\(\s*"([a-zA-Z0-9_.-]+)"/;
+  const azFuncQueueSub = /\[(?:QueueTrigger|EventHubTrigger)\(\s*"([a-zA-Z0-9_.-]+)"/;
+  const rabbitPublish = /\.BasicPublish\([^)]*routingKey\s*:\s*"([a-zA-Z0-9_.-]+)"/;
+  const rabbitConsume = /\.BasicConsume\([^)]*queue\s*:\s*"([a-zA-Z0-9_.-]+)"/;
+  const capSubscribe = /\[CapSubscribe\(\s*"([a-zA-Z0-9_.-]+)"/;
+  const capPublish = /\.PublishAsync\(\s*"([a-zA-Z0-9_.-]+)"/;
+
+  // SignalR WebSocket hubs & Minimal API MapGroup
+  const signalRHub = /\.MapHub<([A-Za-z0-9_.]+)>\(\s*"([^"]+)"/;
+  const mapGroupRx = /\b(?:var\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*[a-zA-Z_][a-zA-Z0-9_.]*\.MapGroup\(\s*"([^"]+)"/;
+  const mapGroups = new Map<string, string>();
+
+  // Jobs: Hangfire, Quartz, Azure Functions TimerTrigger
+  const hangfireJob = /RecurringJob\.AddOrUpdate(?:<[^>]+>)?\(\s*"([a-zA-Z0-9_.-]+)"/;
+  const quartzJob = /class\s+([A-Za-z0-9_]+)\s*:[^{]*\b(?:IJob|[A-Z][A-Za-z0-9_]*QuartzJob)\b/;
+  const azFuncTimer = /\[TimerTrigger\(/;
+
+  const pushUnique = (rec: SurfaceRecord) => {
+    if (seenLocal.has(rec.surface_id)) return;
+    seenLocal.add(rec.surface_id);
+    surfaces.push(rec);
+  };
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
@@ -957,8 +1396,10 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
 
     const mMin = line.match(minimalApi);
     if (mMin) {
-      const method = mMin[1]!.replace(/^Map/i, "").toUpperCase();
-      const routePath = mMin[2]!;
+      const receiver = mMin[1]!;
+      const method = mMin[2]!.replace(/^Map/i, "").toUpperCase();
+      const groupPrefix = mapGroups.get(receiver) ?? "";
+      const routePath = groupPrefix ? joinPaths(groupPrefix, mMin[3]!) : mMin[3]!;
       surfaces.push({
         surface_id: `route:${method}:${routePath}`,
         kind: "route",
@@ -993,29 +1434,369 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
 
     const mHc = line.match(httpClientCall);
     if (mHc) {
-      const fn = mHc[1]!.toLowerCase();
-      const method = fn.startsWith("post")
-        ? "POST"
-        : fn.startsWith("put")
-          ? "PUT"
-          : fn.startsWith("patch")
-            ? "PATCH"
-            : fn.startsWith("delete")
-              ? "DELETE"
-              : "GET";
-      const rawArg = mHc[2]!.replace(/^\$/, "");
-      const normPath = rawArg.startsWith('"') ? normalizeRouteTarget(rawArg) : undefined;
-      surfaces.push({
-        surface_id: normPath ? `outbound:${method}:${normPath}@${relFile}#L${i + 1}` : `outbound:httpclient:${relFile}#L${i + 1}`,
-        kind: "outbound_call",
-        facet: "outbound_calls",
+      const receiver = mHc[1]!;
+      const fn = mHc[2]!.toLowerCase();
+      const rawArg = mHc[3]!.replace(/^\$/, "");
+      const isJsonHttp = fn.includes("fromjson") || fn.includes("asjson");
+      const isNonHttpReceiver = nonHttpReceiverRx.test(receiver);
+      if (!isNonHttpReceiver && (isJsonHttp || fileUsesHttpClient || (rawArg.startsWith('"') && /\/|https?:\/\//i.test(rawArg)))) {
+        const method = fn.startsWith("post")
+          ? "POST"
+          : fn.startsWith("put")
+            ? "PUT"
+            : fn.startsWith("patch")
+              ? "PATCH"
+              : fn.startsWith("delete")
+                ? "DELETE"
+                : "GET";
+        const normPath = rawArg.startsWith('"') ? normalizeRouteTarget(rawArg) : undefined;
+        surfaces.push({
+          surface_id: normPath ? `outbound:${method}:${normPath}@${relFile}#L${i + 1}` : `outbound:httpclient:${relFile}#L${i + 1}`,
+          kind: "outbound_call",
+          facet: "outbound_calls",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "csharp-httpclient",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: { method, ...(normPath ? { path: normPath } : { dynamic: true }) },
+        });
+      }
+    }
+
+    // EF Core table mappings
+    const mToTbl = line.match(toTableCall) ?? line.match(tableAttr);
+    if (mToTbl) {
+      const tbl = mToTbl[1]!;
+      pushUnique({
+        surface_id: `table:${tbl}`,
+        kind: "table",
+        facet: "stores",
         package_root: pkgRoot,
         denominator: "source_heuristic",
-        extractor: "csharp-httpclient",
+        extractor: "efcore-entity",
         file: relFile,
         lines: [i + 1, i + 1],
-        details: { method, ...(normPath ? { path: normPath } : { dynamic: true }) },
+        details: { table: tbl },
       });
+    } else if (isDbContext) {
+      const mDbSet = line.match(dbSetProp);
+      if (mDbSet) {
+        const tbl = mDbSet[2]!;
+        pushUnique({
+          surface_id: `table:${tbl}`,
+          kind: "table",
+          facet: "stores",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "efcore-dbset",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: { table: tbl, entity: mDbSet[1]! },
+        });
+      }
+    }
+
+    const mCosmos = line.match(cosmosContainer);
+    if (mCosmos) {
+      const tbl = mCosmos[1] ?? (mCosmos[2] ? mCosmos[2].split(".").pop()! : "cosmos-container");
+      pushUnique({
+        surface_id: `table:${tbl}`,
+        kind: "table",
+        facet: "stores",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "cosmos-dotnet",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { table: tbl, store_kind: "cosmosdb" },
+      });
+    } else if (cosmosClientCtor.test(line)) {
+      pushUnique({
+        surface_id: `table:cosmos-db`,
+        kind: "table",
+        facet: "stores",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "cosmos-dotnet",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { table: "cosmos-db", store_kind: "cosmosdb" },
+      });
+    }
+
+    // Messaging: Kafka / WolverineFx / MassTransit / NServiceBus / Azure Service Bus / RabbitMQ / CAP
+    const mKp = line.match(kafkaProduce);
+    if (mKp) {
+      pushUnique({
+        surface_id: `topic:${mKp[1]!}`,
+        kind: "topic",
+        facet: "messages_published",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "confluent-kafka",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: mKp[1]! },
+      });
+    }
+    const mKs = line.match(kafkaSubscribe);
+    if (mKs) {
+      pushUnique({
+        surface_id: `subscription:${mKs[1]!}`,
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "confluent-kafka",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: mKs[1]! },
+      });
+    }
+    const mWolvSub = line.match(wolverineKafkaSub);
+    if (mWolvSub) {
+      const ch = mWolvSub[1] ?? mWolvSub[2]!;
+      pushUnique({
+        surface_id: `subscription:${ch}`,
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "wolverine-kafka",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: ch },
+      });
+    }
+    const mWolvPub = line.match(wolverineKafkaPub);
+    if (mWolvPub) {
+      const ch = mWolvPub[1] ?? mWolvPub[2]!;
+      pushUnique({
+        surface_id: `topic:${ch}`,
+        kind: "topic",
+        facet: "messages_published",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "wolverine-kafka",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: ch },
+      });
+    }
+    const mMtCons = line.match(massTransitConsumer);
+    if (mMtCons) {
+      const msg = mMtCons[1]!.split(".").pop()!;
+      pushUnique({
+        surface_id: `subscription:${msg}`,
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "masstransit",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: msg },
+      });
+    }
+    if (content.includes("MassTransit") || content.includes("IPublishEndpoint") || content.includes("IBus")) {
+      const mMtPub = line.match(massTransitPublish);
+      const msgType = mMtPub?.[1] ?? mMtPub?.[2];
+      if (msgType) {
+        const msg = msgType.split(".").pop()!;
+        pushUnique({
+          surface_id: `topic:${msg}`,
+          kind: "topic",
+          facet: "messages_published",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "masstransit",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: { channel: msg },
+        });
+      }
+    }
+    const mSbSend = line.match(serviceBusSender);
+    if (mSbSend) {
+      pushUnique({
+        surface_id: `topic:${mSbSend[1]!}`,
+        kind: "topic",
+        facet: "messages_published",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "azure-servicebus",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: mSbSend[1]! },
+      });
+    }
+    const mSbSub = line.match(serviceBusSub);
+    if (mSbSub) {
+      pushUnique({
+        surface_id: `subscription:${mSbSub[1]!}`,
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "azure-servicebus",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: mSbSub[1]! },
+      });
+    }
+    const mRbPub = line.match(rabbitPublish);
+    if (mRbPub) {
+      pushUnique({
+        surface_id: `topic:${mRbPub[1]!}`,
+        kind: "topic",
+        facet: "messages_published",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "rabbitmq-dotnet",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: mRbPub[1]! },
+      });
+    }
+    const mRbSub = line.match(rabbitConsume);
+    if (mRbSub) {
+      pushUnique({
+        surface_id: `subscription:${mRbSub[1]!}`,
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "rabbitmq-dotnet",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: mRbSub[1]! },
+      });
+    }
+    const mCap = line.match(capSubscribe);
+    if (mCap) {
+      pushUnique({
+        surface_id: `subscription:${mCap[1]!}`,
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "dotnetcore-cap",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: mCap[1]! },
+      });
+    }
+    const mCapPub = line.match(capPublish);
+    if (mCapPub && /Cap|ICapPublisher/i.test(content)) {
+      pushUnique({
+        surface_id: `topic:${mCapPub[1]!}`,
+        kind: "topic",
+        facet: "messages_published",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "dotnetcore-cap",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: mCapPub[1]! },
+      });
+    }
+    const mAzQ = line.match(azFuncQueueSub);
+    if (mAzQ) {
+      pushUnique({
+        surface_id: `subscription:${mAzQ[1]!}`,
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "azure-functions",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: mAzQ[1]! },
+      });
+    }
+
+    // SignalR hubs & Minimal API MapGroup
+    const mGrp = line.match(mapGroupRx);
+    if (mGrp) {
+      mapGroups.set(mGrp[1]!, mGrp[2]!);
+    }
+    const mHub = line.match(signalRHub);
+    if (mHub) {
+      pushUnique({
+        surface_id: `ws:${mHub[2]!}`,
+        kind: "ws_channel",
+        facet: "interfaces",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "signalr-hub",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        symbol: mHub[1]!,
+        details: { path: mHub[2]!, hub: mHub[1]! },
+      });
+    }
+
+    // Non-EF document stores: MongoDB & Cosmos DB
+    const mMongo = line.match(mongoCollection);
+    if (mMongo) {
+      pushUnique({
+        surface_id: `table:${mMongo[1]!}`,
+        kind: "table",
+        facet: "stores",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "mongodb-dotnet",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { table: mMongo[1]! },
+      });
+    }
+
+    // Jobs: Hangfire, Quartz, Azure Functions TimerTrigger
+    const mHf = line.match(hangfireJob);
+    if (mHf) {
+      pushUnique({
+        surface_id: `job:${mHf[1]!}`,
+        kind: "job",
+        facet: "jobs",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "hangfire",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { name: mHf[1]! },
+      });
+    }
+    const mQz = !/\babstract\s+class\b/.test(line) ? line.match(quartzJob) : null;
+    if (mQz) {
+      pushUnique({
+        surface_id: `job:${mQz[1]!}`,
+        kind: "job",
+        facet: "jobs",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "quartz-dotnet",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { name: mQz[1]! },
+      });
+    }
+    if (azFuncTimer.test(line)) {
+      const fnName = lines.slice(Math.max(0, i - 3), i + 1).join("\n").match(/\[Function(?:Name)?\(\s*"([^"]+)"/)?.[1];
+      if (fnName) {
+        pushUnique({
+          surface_id: `job:${fnName}`,
+          kind: "job",
+          facet: "jobs",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "azure-functions",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: { name: fnName },
+        });
+      }
     }
   }
 
@@ -1099,8 +1880,17 @@ export function extractHeuristicSurfaces(
       arr.push({ abs: absFile, rel: relFile });
       tsFilesByPkg.set(pkgRoot, arr);
 
-      if (relFile.toLowerCase().includes("generated")) {
-        const ops = extractOrvalGeneratedClientOps(absFile, relFile, pkgRoot);
+      if (
+        /\.gen\.(?:ts|tsx|js|jsx)$/i.test(relFile) ||
+        (/(?:^|\/)index\.(?:ts|js)$/i.test(relFile) && fs.readFileSync(absFile, "utf8").slice(0, 120).includes("auto-generated"))
+      ) {
+        generatedFileSet.add(relFile);
+      }
+      if (relFile.toLowerCase().includes("generated") || /(?:^|\/)sdk\.gen\.(?:ts|js)$/i.test(relFile)) {
+        const ops = [
+          ...extractOrvalGeneratedClientOps(absFile, relFile, pkgRoot),
+          ...extractHeyApiGeneratedClientOps(absFile, relFile, pkgRoot),
+        ];
         if (ops.length > 0) {
           generatedFileSet.add(relFile);
           generatedClientOps.push(...ops);
@@ -1229,6 +2019,33 @@ export function extractHeuristicSurfaces(
     } else if (ext === ".cs") {
       surfaces.push(...extractCSharpSurfaces(absFile, relFile, pkgRoot));
     }
+  }
+
+  // If a package root has an authoritative EF Core ModelSnapshot, suppress fallback DbSet<T>
+  // property-name tables in that package root. For efcore-entity (explicit ToTable), only suppress
+  // a DbSet<T> when a matching normalized table name already exists in the same package root.
+  const pkgsWithEfSnapshot = new Set(
+    surfaces
+      .filter((s) => s.kind === "table" && s.extractor === "efcore-snapshot")
+      .map((s) => s.package_root),
+  );
+  const normTbl = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const entityTablesByPkg = new Map<string, Set<string>>();
+  for (const s of surfaces) {
+    if (s.kind === "table" && s.extractor === "efcore-entity") {
+      const set = entityTablesByPkg.get(s.package_root) ?? new Set<string>();
+      set.add(normTbl(String(s.details?.table ?? s.surface_id.replace(/^table:/, ""))));
+      entityTablesByPkg.set(s.package_root, set);
+    }
+  }
+  if (pkgsWithEfSnapshot.size > 0 || entityTablesByPkg.size > 0) {
+    return surfaces.filter((s) => {
+      if (s.kind !== "table" || s.extractor !== "efcore-dbset") return true;
+      if (pkgsWithEfSnapshot.has(s.package_root)) return false;
+      const pkgSet = entityTablesByPkg.get(s.package_root);
+      if (pkgSet && pkgSet.has(normTbl(String(s.details?.table ?? s.surface_id.replace(/^table:/, ""))))) return false;
+      return true;
+    });
   }
 
   return surfaces;

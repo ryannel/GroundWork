@@ -578,12 +578,17 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
               source_step: stepRef,
             });
           }
-          if (step.read && step.from) {
+          const readStoreTarget =
+            step.from ??
+            (step.read && step.read.startsWith("record:")
+              ? `store:${step.read.slice("record:".length).split("/")[0]}`
+              : undefined);
+          if (step.read && readStoreTarget) {
             edges.push({
               from: comp.id,
               from_system: sys.id,
-              to: step.from,
-              to_system: systemOfComponent.get(step.from),
+              to: readStoreTarget,
+              to_system: systemOfComponent.get(readStoreTarget),
               kind: "read",
               via: step.read,
               label: step.say ?? step.read,
@@ -591,12 +596,17 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
               source_step: stepRef,
             });
           }
-          if (step.write && step.to) {
+          const writeStoreTarget =
+            step.to ??
+            (step.write && step.write.startsWith("record:")
+              ? `store:${step.write.slice("record:".length).split("/")[0]}`
+              : undefined);
+          if (step.write && writeStoreTarget) {
             edges.push({
               from: comp.id,
               from_system: sys.id,
-              to: step.to,
-              to_system: systemOfComponent.get(step.to),
+              to: writeStoreTarget,
+              to_system: systemOfComponent.get(writeStoreTarget),
               kind: "write",
               via: step.write,
               label: step.say ?? step.write,
@@ -631,6 +641,7 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
   const normalizePathForMatch = (p: string): string =>
     p
       .replace(/\/+$/, "")
+      .replace(/\/v(?:\d+|\{[^}]+\})(?=\/|$)/gi, "/v{}")
       .replace(/\{[^}]+\}/g, "{}")
       .replace(/:[a-zA-Z0-9_]+/g, "{}")
       .toLowerCase() || "/";
@@ -652,13 +663,21 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
     readonly path: string;
   }
 
-  const routeIndex = new Map<string, TargetRouteEntry>();
+  const routeIndex = new Map<string, TargetRouteEntry[]>();
+  const addRouteIndex = (key: string, entry: TargetRouteEntry) => {
+    const arr = routeIndex.get(key) ?? [];
+    if (!arr.some((e) => e.componentId === entry.componentId)) {
+      arr.push(entry);
+      routeIndex.set(key, arr);
+    }
+  };
   const resolvedByComp = new Map<string, ReturnType<typeof resolveComponentEvidence>>();
 
   for (const sys of model.systems) {
     for (const comp of sys.components) {
       const resolved = resolveComponentEvidence(model, sys, comp);
       resolvedByComp.set(comp.id, resolved);
+      if (comp.component.kind === "module") continue;
 
       // Register authored endpoints first
       for (const iface of comp.contracts.interfaces ?? []) {
@@ -666,15 +685,13 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
           if (!ep.method || !ep.path) continue;
           const fullPath = `${iface.base_path ?? ""}${ep.path}`;
           const key = `${ep.method.toUpperCase()} ${normalizePathForMatch(fullPath)}`;
-          if (!routeIndex.has(key)) {
-            routeIndex.set(key, {
-              componentId: comp.id,
-              systemId: sys.id,
-              surfaceId: ep.id,
-              method: ep.method.toUpperCase(),
-              path: fullPath,
-            });
-          }
+          addRouteIndex(key, {
+            componentId: comp.id,
+            systemId: sys.id,
+            surfaceId: ep.id,
+            method: ep.method.toUpperCase(),
+            path: fullPath,
+          });
         }
       }
 
@@ -687,15 +704,13 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
         const rPath = String(s.details?.path ?? "");
         if (!rPath) continue;
         const key = `${method} ${normalizePathForMatch(rPath)}`;
-        if (!routeIndex.has(key)) {
-          routeIndex.set(key, {
-            componentId: comp.id,
-            systemId: sys.id,
-            surfaceId: s.surface_id,
-            method,
-            path: rPath,
-          });
-        }
+        addRouteIndex(key, {
+          componentId: comp.id,
+          systemId: sys.id,
+          surfaceId: s.surface_id,
+          method,
+          path: rPath,
+        });
       }
       // Register stub system contracts in routeIndex
       for (const iface of sys.stub_contracts?.interfaces ?? []) {
@@ -703,15 +718,13 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
           if (!ep.method || !ep.path) continue;
           const fullPath = `${iface.base_path ?? ""}${ep.path}`;
           const key = `${ep.method.toUpperCase()} ${normalizePathForMatch(fullPath)}`;
-          if (!routeIndex.has(key)) {
-            routeIndex.set(key, {
-              componentId: sys.id,
-              systemId: sys.id,
-              surfaceId: ep.id,
-              method: ep.method.toUpperCase(),
-              path: fullPath,
-            });
-          }
+          addRouteIndex(key, {
+            componentId: sys.id,
+            systemId: sys.id,
+            surfaceId: ep.id,
+            method: ep.method.toUpperCase(),
+            path: fullPath,
+          });
         }
       }
     }
@@ -724,26 +737,26 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
         if (!ep.method || !ep.path) continue;
         const fullPath = `${iface.base_path ?? ""}${ep.path}`;
         const key = `${ep.method.toUpperCase()} ${normalizePathForMatch(fullPath)}`;
-        if (!routeIndex.has(key)) {
-          routeIndex.set(key, {
-            componentId: ext.id,
-            systemId: ext.id,
-            surfaceId: ep.id,
-            method: ep.method.toUpperCase(),
-            path: fullPath,
-          });
-        }
+        addRouteIndex(key, {
+          componentId: ext.id,
+          systemId: ext.id,
+          surfaceId: ep.id,
+          method: ep.method.toUpperCase(),
+          path: fullPath,
+        });
       }
     }
   }
 
   // Track already-modeled (from -> via) and per-component modeled call routes / WS targets
   const modeledCallKeys = new Set<string>();
+  const modeledCallTargets = new Set<string>();
   const modeledCallRoutesByComp = new Map<string, Set<string>>();
   const modeledWsByComp = new Set<string>();
   for (const e of edges) {
     if (e.kind === "call") {
       modeledCallKeys.add(`${e.from}|${e.to}|${e.via}`);
+      modeledCallTargets.add(`${e.from}|${e.to}`);
       const ent = byId.get(e.via);
       if (ent && ent.kind === "endpoint") {
         const ep = ent.data as { method?: string; path?: string };
@@ -789,6 +802,7 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
         });
       }
 
+      if (comp.component.kind === "module") continue;
       const outbound = resolved.surfaces.filter((s) => s.kind === "outbound_call");
       const dynamicFiles = new Set<string>();
       const seenObserved = new Set<string>();
@@ -839,19 +853,100 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
         const rawPath = typeof d.path === "string" ? d.path : undefined;
         if (!rawPath) continue;
 
-        const normKey = `${method} ${normalizePathForMatch(rawPath)}`;
-        const target = routeIndex.get(normKey);
+        // Case 1b: Service-level config clients (appsettings.json BaseUrl, Spring application config, Apollo Router subgraphs, NSwag)
+        if (
+          d.client_kind === "appsettings-http-client" ||
+          d.client_kind === "spring-config-http-client" ||
+          d.client_kind === "apollo-router-subgraph" ||
+          d.client_kind === "nswag-client"
+        ) {
+          const hintTokens = [
+            typeof d.host === "string" ? d.host.split(".")[0] : "",
+            typeof d.section === "string" ? d.section : "",
+            typeof d.subgraph === "string" ? d.subgraph : "",
+            typeof d.client_class === "string" ? d.client_class : "",
+            rawPath.replace(/^\/+|\/+$/g, "").split("/")[0] ?? "",
+          ]
+            .map((t) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""))
+            .filter((t) => t.length >= 3);
 
-        if (target) {
-          if (target.componentId === comp.id) continue;
+          const matchesSlug = (slug: string, tok: string) =>
+            slug === tok || (tok.length >= 5 && (slug.startsWith(`${tok}-`) || tok.startsWith(`${slug}-`)));
+          const matchedServices: string[] = [];
+          const matchedApps: string[] = [];
+          for (const targetSys of model.systems) {
+            for (const targetComp of targetSys.components) {
+              if (targetComp.id === comp.id || targetComp.component.kind === "module") continue;
+              const slug = targetComp.slug.toLowerCase();
+              if (hintTokens.some((tok) => matchesSlug(slug, tok))) {
+                if (targetComp.component.kind === "service") {
+                  matchedServices.push(targetComp.id);
+                } else {
+                  matchedApps.push(targetComp.id);
+                }
+              }
+            }
+          }
+          const matchedExternals: string[] = [];
+          for (const ext of model.externals) {
+            const slug = ext.id.replace(/^external:/, "").toLowerCase();
+            if (hintTokens.some((tok) => matchesSlug(slug, tok))) {
+              matchedExternals.push(ext.id);
+            }
+          }
+          const matchedTargets = matchedServices.length > 0
+            ? [...matchedServices, ...matchedExternals]
+            : [...matchedExternals, ...matchedApps];
+
+          if (matchedTargets.length > 0) {
+            if (matchedTargets.some((tid) => modeledCallTargets.has(`${comp.id}|${tid}`))) continue;
+            const targetId = matchedTargets[0]!;
+            const obsKey = `${comp.id}|${targetId}|config-client`;
+            if (seenObserved.has(obsKey)) continue;
+            seenObserved.add(obsKey);
+            if (isOutboundTriaged([s.surface_id, `outbound:HTTP:${targetId}`])) continue;
+            gaps.push({
+              kind: "unmodeled_connection",
+              entity_id: comp.id,
+              detail: `Unmodeled configured client ${comp.id} -> ${targetId} (${s.extractor}, file ${s.file})`,
+            });
+            problems.push({
+              severity: "error",
+              code: "unmodeled_connection",
+              entity_id: comp.id,
+              file: s.file,
+              message: `Unmodeled configured client from ${comp.id} to ${targetId} (surface ${s.surface_id}, file ${s.file}). Model as a call step in handlers/, or get explicit user approval to add a triage exemption in component.yaml.`,
+            });
+          }
+          continue;
+        }
+
+        const normPath = normalizePathForMatch(rawPath);
+        const normKey = `${method} ${normPath}`;
+        // Also try stripping a single gateway/APIM prefix before /api/ (e.g. /price/api/v5/... -> /api/v5/...)
+        const strippedPath = normPath.replace(/^\/[^/]+(?=\/api\/)/, "");
+        const strippedKey = strippedPath !== normPath ? `${method} ${strippedPath}` : undefined;
+        const candidates = routeIndex.get(normKey) ?? (strippedKey ? routeIndex.get(strippedKey) : undefined);
+        // If this component itself serves the route (e.g. Next.js app calling its own /api/config),
+        // treat it as a self-call rather than misattributing to another component with the same path.
+        if (candidates?.some((c) => c.componentId === comp.id)) continue;
+        const target = candidates?.[0];
+
+        if (target && candidates) {
+          const isClientSpec = d.client_kind === "openapi-client-spec";
+          const matchedKey = routeIndex.has(normKey) ? normKey : (strippedKey ?? normKey);
           if (
-            modeledCallKeys.has(`${comp.id}|${target.componentId}|${target.surfaceId}`) ||
-            modeledCallKeys.has(`${comp.id}|${target.componentId}|${normKey}`)
+            candidates.some(
+              (c) =>
+                modeledCallKeys.has(`${comp.id}|${c.componentId}|${c.surfaceId}`) ||
+                modeledCallKeys.has(`${comp.id}|${c.componentId}|${matchedKey}`) ||
+                (isClientSpec && modeledCallTargets.has(`${comp.id}|${c.componentId}`)),
+            )
           ) {
             continue;
           }
 
-          const obsKey = `${comp.id}|${target.componentId}|${target.surfaceId}`;
+          const obsKey = isClientSpec ? `${comp.id}|${target.componentId}|client-spec` : `${comp.id}|${target.componentId}|${target.surfaceId}`;
           if (seenObserved.has(obsKey)) continue;
           seenObserved.add(obsKey);
 
@@ -872,7 +967,12 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
             file: s.file,
             message: `Unmodeled outbound call from ${comp.id} to ${target.componentId}: ${target.method} ${target.path}${usageSuffix} (target ${target.surfaceId}, surface ${s.surface_id}). Model as a call step in handlers.yaml, or get explicit user approval to add a triage exemption in component.yaml.`,
           });
-        } else if (compDepth === "full" && comp.component.kind !== "module" && sys.system.mapped !== false) {
+        } else if (
+          compDepth === "full" &&
+          comp.component.kind !== "module" &&
+          sys.system.mapped !== false &&
+          d.client_kind !== "openapi-client-spec"
+        ) {
           // Case 2: Concrete outbound HTTP call to an external/unmapped API (not yet in routeIndex)
           if (modeledCallRoutesByComp.get(comp.id)?.has(normKey)) continue;
           const obsKey = `${comp.id}|external|${normKey}`;

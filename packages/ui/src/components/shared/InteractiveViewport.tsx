@@ -1,4 +1,4 @@
-import { Expand, Maximize2, Minimize2, Minus, Plus } from "lucide-react";
+import { Expand, HelpCircle, Maximize2, Minimize2, Minus, Plus } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 export interface ContentBounds {
@@ -6,6 +6,25 @@ export interface ContentBounds {
   readonly minY: number;
   readonly width: number;
   readonly height: number;
+}
+
+export interface MinimapItem {
+  readonly id: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+  readonly color?: string;
+  readonly isContainer?: boolean;
+}
+
+export interface ViewportFocusTarget {
+  readonly x: number;
+  readonly y: number;
+  readonly width?: number;
+  readonly height?: number;
+  readonly zoom?: number;
+  readonly seq: number;
 }
 
 interface Props {
@@ -25,12 +44,18 @@ interface Props {
   fullscreenHeader?: ReactNode;
   /** Optional right-side drawer (e.g. QuickPeekDrawer) rendered inside Full-Screen mode */
   fullscreenSide?: ReactNode;
+  /** Optional breadcrumb / scope bar rendered at top-left above or beside toolbar */
+  breadcrumb?: ReactNode;
   /** Extra toolbar pills rendered next to the Zoom/Fit/Full-Screen group */
   toolbarExtra?: ReactNode;
   /** Optional legend rendered at bottom-left */
   legend?: ReactNode;
-  /** Optional inline hint at top-right */
+  /** Optional tooltip hint shown on the toolbar ? button */
   hint?: string;
+  /** Optional minimap node rectangles rendered in bottom-right corner when diagram is large */
+  minimapItems?: readonly MinimapItem[];
+  /** Incrementing seq pans/zooms viewport to center on (x, y) in SVG coordinates */
+  focusTarget?: ViewportFocusTarget | null;
   /** Inline style overrides for the non-fullscreen container */
   style?: React.CSSProperties;
   /** Optional className for container */
@@ -47,7 +72,7 @@ interface Props {
  *  - MacBook Trackpad (2-finger pan, 2-finger pinch-to-zoom anchored at cursor)
  *  - Mouse (drag background to pan, Cmd/Ctrl+scroll zoom-to-cursor, double-click Fit)
  *  - Touch / iPad / Mobile (1-finger drag pan, 2-finger pinch-zoom around midpoint)
- *  - Full-Screen exploration mode (with Esc to exit)
+ *  - Interactive Minimap & Full-Screen exploration mode (with Esc to exit)
  */
 export function InteractiveViewport({
   bounds,
@@ -58,23 +83,30 @@ export function InteractiveViewport({
   allowFullscreen = true,
   fullscreenHeader,
   fullscreenSide,
+  breadcrumb,
   toolbarExtra,
   legend,
   hint,
+  minimapItems,
+  focusTarget,
   style,
   className = "",
   children,
   svgDefs,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const [zoom, setZoom] = useState(1);
-  const [pan, setPan] = useState({ x: 32, y: 32 });
+  const [view, setView] = useState({ x: 32, y: 32, zoom: 1 });
+  const { x: panX, y: panY, zoom } = view;
   const [isPanning, setIsPanning] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Refs for gesture handlers so native non-passive wheel listeners always read fresh values
+  // Ref updated synchronously on every gesture so rapid 120Hz trackpad/wheel events never read stale state
   const transformRef = useRef({ x: 32, y: 32, zoom: 1 });
-  transformRef.current = { x: pan.x, y: pan.y, zoom };
+
+  const commitView = useCallback((next: { x: number; y: number; zoom: number }) => {
+    transformRef.current = next;
+    setView(next);
+  }, []);
 
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{ dist: number; zoom: number; midX: number; midY: number; panX: number; panY: number } | null>(null);
@@ -94,11 +126,12 @@ export function InteractiveViewport({
       const ratio = nextZoom / cur.zoom;
       const nextX = px - (px - cur.x) * ratio;
       const nextY = py - (py - cur.y) * ratio;
-      setZoom(nextZoom);
-      setPan({ x: nextX, y: nextY });
+      commitView({ x: nextX, y: nextY, zoom: nextZoom });
     },
-    [clampZoom],
+    [clampZoom, commitView],
   );
+
+  const hasLegend = Boolean(legend);
 
   const fitToView = useCallback(() => {
     const el = containerRef.current;
@@ -108,16 +141,15 @@ export function InteractiveViewport({
     const viewH = rect.height || 540;
     const padX = 40;
     const padTop = 64;
-    const padBottom = legend ? 56 : 36;
+    const padBottom = hasLegend ? 56 : 36;
     const availW = Math.max(160, viewW - padX * 2);
     const availH = Math.max(160, viewH - padTop - padBottom);
     const scale = Math.max(minZoom, Math.min(maxFitZoom, Math.min(availW / bounds.width, availH / bounds.height)));
     const nextZoom = +scale.toFixed(3);
     const nextX = Math.round((viewW - bounds.width * nextZoom) / 2 - bounds.minX * nextZoom);
     const nextY = Math.round(padTop + (availH - bounds.height * nextZoom) / 2 - bounds.minY * nextZoom);
-    setZoom(nextZoom);
-    setPan({ x: nextX, y: nextY });
-  }, [bounds.minX, bounds.minY, bounds.width, bounds.height, legend, maxFitZoom, minZoom]);
+    commitView({ x: nextX, y: nextY, zoom: nextZoom });
+  }, [bounds.minX, bounds.minY, bounds.width, bounds.height, hasLegend, maxFitZoom, minZoom, commitView]);
 
   // Fit on bounds/fitKey or fullscreen change
   useEffect(() => {
@@ -153,10 +185,12 @@ export function InteractiveViewport({
         zoomAroundPoint(e.clientX, e.clientY, cur.zoom * factor);
       } else {
         // Two-finger trackpad scroll pans smoothly in 2D!
-        setPan((prev) => ({
-          x: prev.x - e.deltaX,
-          y: prev.y - e.deltaY,
-        }));
+        const cur = transformRef.current;
+        commitView({
+          x: cur.x - e.deltaX,
+          y: cur.y - e.deltaY,
+          zoom: cur.zoom,
+        });
       }
     };
 
@@ -172,11 +206,11 @@ export function InteractiveViewport({
       el.removeEventListener("gesturestart", preventGesture);
       el.removeEventListener("gesturechange", preventGesture);
     };
-  }, [zoomAroundPoint]);
+  }, [zoomAroundPoint, commitView, isFullscreen]);
 
   // Pointer events: unified Mouse drag + Touch 1-finger pan + Touch 2-finger pinch!
   const handlePointerDown = (e: React.PointerEvent) => {
-    if ((e.target as HTMLElement).closest("[data-no-pan], .node-card, .canvas-toolbar, .canvas-legend, button, a, input, select")) {
+    if ((e.target as HTMLElement).closest("[data-no-pan], .node-card, .canvas-toolbar, .canvas-bottom-left, .canvas-legend, .canvas-minimap, button, a, input, select")) {
       return;
     }
     if (e.pointerType === "mouse" && e.button !== 0) return;
@@ -228,16 +262,17 @@ export function InteractiveViewport({
       const startMidX = start.midX - rect.left;
       const startMidY = start.midY - rect.top;
       const ratio = nextZoom / start.zoom;
-      setZoom(nextZoom);
-      setPan({
+      commitView({
         x: curMidX - (startMidX - start.panX) * ratio,
         y: curMidY - (startMidY - start.panY) * ratio,
+        zoom: nextZoom,
       });
     } else if (pointersRef.current.size === 1 && dragStartRef.current) {
       const start = dragStartRef.current;
-      setPan({
+      commitView({
         x: start.panX + (e.clientX - start.x),
         y: start.panY + (e.clientY - start.y),
+        zoom: transformRef.current.zoom,
       });
     }
   };
@@ -264,12 +299,71 @@ export function InteractiveViewport({
   const zoomByStep = (delta: number) => {
     const el = containerRef.current;
     if (!el) {
-      setZoom((z) => clampZoom(+(z + delta).toFixed(2)));
+      const cur = transformRef.current;
+      commitView({ x: cur.x, y: cur.y, zoom: clampZoom(+(cur.zoom + delta).toFixed(2)) });
       return;
     }
     const rect = el.getBoundingClientRect();
-    zoomAroundPoint(rect.left + rect.width / 2, rect.top + rect.height / 2, zoom + delta);
+    zoomAroundPoint(rect.left + rect.width / 2, rect.top + rect.height / 2, transformRef.current.zoom + delta);
   };
+
+  // Pan/zoom smoothly to an explicit focusTarget (e.g. Quick Filter jump)
+  useEffect(() => {
+    if (!focusTarget) return;
+    const el = containerRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    const viewW = rect.width || 960;
+    const viewH = rect.height || 540;
+    const nextZoom = clampZoom(focusTarget.zoom ?? Math.max(transformRef.current.zoom, 0.85));
+    const cx = focusTarget.x + (focusTarget.width ?? 0) / 2;
+    const cy = focusTarget.y + (focusTarget.height ?? 0) / 2;
+    const nextX = Math.round(viewW / 2 - cx * nextZoom);
+    const nextY = Math.round(viewH / 2 - cy * nextZoom);
+    commitView({ x: nextX, y: nextY, zoom: nextZoom });
+  }, [focusTarget, clampZoom, commitView]);
+
+  // Interactive Minimap (bottom-right) for spatial orientation on large graphs
+  const minimapW = 168;
+  const minimapH = 104;
+  const [viewportWidth, setViewportWidth] = useState(960);
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (w) setViewportWidth(w);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isFullscreen]);
+
+  const showMinimap = Boolean(
+    viewportWidth >= 680 && minimapItems && minimapItems.length >= 6 && bounds.width > 0 && bounds.height > 0,
+  );
+  const minimapDragRef = useRef(false);
+
+  const panFromMinimapEvent = useCallback(
+    (e: React.PointerEvent<SVGSVGElement>) => {
+      const el = containerRef.current;
+      if (!el || bounds.width <= 0 || bounds.height <= 0) return;
+      const mmRect = e.currentTarget.getBoundingClientRect();
+      const pad = 8;
+      const scale = Math.min((minimapW - pad * 2) / bounds.width, (minimapH - pad * 2) / bounds.height);
+      const offX = (minimapW - bounds.width * scale) / 2 - bounds.minX * scale;
+      const offY = (minimapH - bounds.height * scale) / 2 - bounds.minY * scale;
+      const worldX = (e.clientX - mmRect.left - offX) / scale;
+      const worldY = (e.clientY - mmRect.top - offY) / scale;
+      const viewRect = el.getBoundingClientRect();
+      const cur = transformRef.current;
+      commitView({
+        x: Math.round(viewRect.width / 2 - worldX * cur.zoom),
+        y: Math.round(viewRect.height / 2 - worldY * cur.zoom),
+        zoom: cur.zoom,
+      });
+    },
+    [bounds.minX, bounds.minY, bounds.width, bounds.height, commitView],
+  );
 
   const viewportBody = (
     <div
@@ -284,71 +378,122 @@ export function InteractiveViewport({
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
       onDoubleClick={(e) => {
-        if ((e.target as HTMLElement).closest("[data-no-pan], .node-card, .canvas-toolbar, .canvas-legend, button")) return;
+        if ((e.target as HTMLElement).closest("[data-no-pan], .node-card, .canvas-toolbar, .canvas-legend, .canvas-minimap, button, input, select")) return;
         fitToView();
       }}
     >
       <div className="canvas-toolbar">
+        <div className="canvas-toolbar-left">
+          {breadcrumb}
+        </div>
+        <div className="canvas-toolbar-right">
+          {toolbarExtra}
+        </div>
+      </div>
+
+      <svg width="100%" height="100%" style={{ display: "block" }}>
+        {svgDefs}
+        <g transform={`translate(${panX}, ${panY}) scale(${zoom})`}>
+          {typeof children === "function" ? children({ x: panX, y: panY, zoom }) : children}
+        </g>
+      </svg>
+
+      <div className="canvas-bottom-left" data-no-pan>
         <div className="pill-group">
-          <button className="icon-btn" onClick={() => zoomByStep(0.18)} title="Zoom in">
-            <Plus size={14} />
+          <button className="icon-btn" onClick={() => zoomByStep(-0.18)} title="Zoom out">
+            <Minus size={13} />
           </button>
-          <span className="mono" style={{ padding: "0 6px", color: "var(--text-muted)", minWidth: 44, textAlign: "center" }}>
+          <span className="mono" style={{ padding: "0 3px", color: "var(--text-muted)", minWidth: 36, textAlign: "center", fontSize: 11 }}>
             {Math.round(zoom * 100)}%
           </span>
-          <button className="icon-btn" onClick={() => zoomByStep(-0.18)} title="Zoom out">
-            <Minus size={14} />
+          <button className="icon-btn" onClick={() => zoomByStep(0.18)} title="Zoom in">
+            <Plus size={13} />
           </button>
           <button className="icon-btn" onClick={fitToView} title="Fit diagram to screen (or double-click background)">
-            <Maximize2 size={13} /> Fit
+            <Maximize2 size={12} /> Fit
           </button>
-        </div>
-
-        {toolbarExtra}
-
-        {allowFullscreen && (
-          <div className="pill-group">
+          {allowFullscreen && (
             <button
               className={`icon-btn ${isFullscreen ? "active" : ""}`}
               onClick={() => setIsFullscreen((v) => !v)}
               title={isFullscreen ? "Exit Full Screen (Esc)" : "Explore Full Screen"}
             >
-              {isFullscreen ? <Minimize2 size={13} /> : <Expand size={13} />}
-              {isFullscreen ? "Exit Full Screen" : "Full Screen"}
+              {isFullscreen ? <Minimize2 size={12} /> : <Expand size={12} />}
             </button>
-          </div>
-        )}
+          )}
+          {hint && (
+            <span className="icon-btn" style={{ cursor: "help", padding: "4px 5px" }} title={hint}>
+              <HelpCircle size={13} />
+            </span>
+          )}
+        </div>
+        {legend && <div className="canvas-legend">{legend}</div>}
       </div>
 
-      {hint && (
-        <div
-          style={{
-            position: "absolute",
-            top: 16,
-            right: 16,
-            zIndex: 9,
-            fontSize: 11,
-            color: "var(--text-faint)",
-            background: "var(--glass)",
-            backdropFilter: "blur(6px)",
-            padding: "4px 10px",
-            borderRadius: 999,
-            border: "1px solid var(--border)",
-            pointerEvents: "none",
-          }}
-        >
-          {hint}
-        </div>
-      )}
-
-      <svg width="100%" height="100%" style={{ display: "block" }}>
-        {svgDefs}
-        <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
-          {typeof children === "function" ? children({ x: pan.x, y: pan.y, zoom }) : children}
-        </g>
-      </svg>
-
-      {legend && <div className="canvas-legend">{legend}</div>}
+      {showMinimap && (() => {
+        const pad = 8;
+        const scale = Math.min((minimapW - pad * 2) / bounds.width, (minimapH - pad * 2) / bounds.height);
+        const offX = (minimapW - bounds.width * scale) / 2 - bounds.minX * scale;
+        const offY = (minimapH - bounds.height * scale) / 2 - bounds.minY * scale;
+        const viewW = containerRef.current?.clientWidth || 960;
+        const viewH = containerRef.current?.clientHeight || 540;
+        const vx = (-panX / zoom) * scale + offX;
+        const vy = (-panY / zoom) * scale + offY;
+        const vw = (viewW / zoom) * scale;
+        const vh = (viewH / zoom) * scale;
+        return (
+          <div className="canvas-minimap" data-no-pan title="Click or drag to pan viewport">
+            <svg
+              width={minimapW}
+              height={minimapH}
+              style={{ display: "block", cursor: "crosshair" }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                minimapDragRef.current = true;
+                e.currentTarget.setPointerCapture(e.pointerId);
+                panFromMinimapEvent(e);
+              }}
+              onPointerMove={(e) => {
+                if (!minimapDragRef.current) return;
+                e.stopPropagation();
+                panFromMinimapEvent(e);
+              }}
+              onPointerUp={(e) => {
+                minimapDragRef.current = false;
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+              }}
+            >
+              {minimapItems!.map((item) => (
+                <rect
+                  key={item.id}
+                  x={item.x * scale + offX}
+                  y={item.y * scale + offY}
+                  width={Math.max(2, item.width * scale)}
+                  height={Math.max(2, item.height * scale)}
+                  rx={item.isContainer ? 3 : 1.5}
+                  fill={item.isContainer ? "var(--accent-soft)" : (item.color ?? "var(--text-muted)")}
+                  fillOpacity={item.isContainer ? 0.35 : 0.65}
+                  stroke={item.isContainer ? "var(--border-strong)" : "none"}
+                  strokeWidth={item.isContainer ? 0.75 : 0}
+                />
+              ))}
+              <rect
+                x={Math.max(1, Math.min(minimapW - 8, vx))}
+                y={Math.max(1, Math.min(minimapH - 8, vy))}
+                width={Math.max(10, Math.min(minimapW - 2, vw))}
+                height={Math.max(10, Math.min(minimapH - 2, vh))}
+                rx={2}
+                fill="var(--accent)"
+                fillOpacity={0.14}
+                stroke="var(--accent)"
+                strokeWidth={1.5}
+              />
+            </svg>
+          </div>
+        );
+      })()}
     </div>
   );
 

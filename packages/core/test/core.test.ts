@@ -700,4 +700,156 @@ describe("packages/core", () => {
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
+
+  it("aggregates multi-project repo-root surfaces and does not misattribute self-calls when two components share a route", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-multipkg-selfcall-"));
+    try {
+      fs.mkdirSync(path.join(tmpDir, "systems/s/components/price/handlers"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "systems/s/components/pretax/handlers"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "systems/s/components/app-a/handlers"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "systems/s/components/app-b/handlers"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "evidence/price-repo"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "evidence/pretax-repo"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "evidence/ui-repo"), { recursive: true });
+
+      fs.writeFileSync(
+        path.join(tmpDir, "workspace.yaml"),
+        `schema_version: 1\nid: workspace:test-multi\nname: Test Multi\nrepos:\n  price-repo: { path: "." }\n  pretax-repo: { path: "." }\n  ui-repo: { path: "." }\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/s/system.yaml"),
+        `id: s\nname: S\npurpose: Test\nmapped: true\nhomes:\n  price: { repo: price-repo }\n  pretax: { repo: pretax-repo }\n  app-a: { repo: ui-repo, path: apps/a }\n  app-b: { repo: ui-repo, path: apps/b }\n`,
+      );
+      fs.writeFileSync(path.join(tmpDir, "systems/s/components/price/component.yaml"), `id: price\nname: Price\nkind: service\nhome: price\ndepth: full\ndoes: Price API\n`);
+      fs.writeFileSync(path.join(tmpDir, "systems/s/components/pretax/component.yaml"), `id: pretax\nname: Pretax\nkind: service\nhome: pretax\ndepth: full\ndoes: Pretax API\n`);
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/s/components/pretax/contracts.yaml"),
+        `interfaces:\n  - id: http\n    kind: rest\n    known_from: declared-spec\n    entries:\n      - { id: calc, method: POST, path: /api/v6/pretax }\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/s/components/pretax/handlers/calc.yaml"),
+        `handlers:\n  - id: calc\n    on: endpoint:pretax/calc\n    summary: Calc\n    steps:\n      - { id: ok, say: ok, return: 200 }\n`,
+      );
+      for (const app of ["app-a", "app-b"]) {
+        fs.writeFileSync(path.join(tmpDir, `systems/s/components/${app}/component.yaml`), `id: ${app}\nname: ${app}\nkind: app\nhome: ${app}\ndepth: full\ndoes: UI\n`);
+        fs.writeFileSync(
+          path.join(tmpDir, `systems/s/components/${app}/contracts.yaml`),
+          `interfaces:\n  - id: http\n    kind: rest\n    known_from: declared-spec\n    entries:\n      - { id: cfg, method: GET, path: /api/config }\n`,
+        );
+        fs.writeFileSync(
+          path.join(tmpDir, `systems/s/components/${app}/handlers/cfg.yaml`),
+          `handlers:\n  - id: cfg\n    on: endpoint:${app}/cfg\n    summary: Cfg\n    steps:\n      - { id: ok, say: ok, return: 200 }\n`,
+        );
+      }
+
+      // Multi-project .NET repo where outbound call lives in Providers/ package_root (not Api/)
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/price-repo/repository.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_key: "price-repo",
+          root: ".",
+          commit: "abc",
+          scanned_at: "2026-01-01T00:00:00Z",
+          package_roots: [
+            { path: "Api", name: "Api", language: "csharp", frameworks: [] },
+            { path: "Providers", name: "Providers", language: "csharp", frameworks: [] },
+            { path: "Api.Tests", name: "Api.Tests", language: "csharp", frameworks: [] },
+          ],
+          submodules: [],
+        }),
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/price-repo/inventory.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_key: "price-repo",
+          scanned_at: "2026-01-01T00:00:00Z",
+          surfaces: [
+            {
+              surface_id: "outbound:POST:/api/v6/pretax@Providers/Pretax.json",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "declarative_spec",
+              extractor: "openapi-3.0.1",
+              package_root: "Providers",
+              file: "Providers/Pretax.json",
+              details: { method: "POST", path: "/api/v6/pretax", client_kind: "openapi-client-spec" },
+            },
+            {
+              surface_id: "outbound:GET:/unused-vendor@Providers/Vendor.json",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "declarative_spec",
+              extractor: "openapi-3.0.1",
+              package_root: "Providers",
+              file: "Providers/Vendor.json",
+              details: { method: "GET", path: "/unused-vendor", client_kind: "openapi-client-spec" },
+            },
+            {
+              surface_id: "outbound:GET:/from-test@Api.Tests/Test.cs#L1",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "source_heuristic",
+              extractor: "csharp-httpclient",
+              package_root: "Api.Tests",
+              file: "Api.Tests/Test.cs",
+              details: { method: "GET", path: "/from-test" },
+            },
+          ],
+          cross_checks: [],
+          summary: { total_surfaces: 3, by_kind: {}, by_facet: {} },
+        }),
+      );
+
+      // UI monorepo: app-b calls GET /api/config (its own route, also served by app-a)
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/ui-repo/repository.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_key: "ui-repo",
+          root: ".",
+          commit: "abc",
+          scanned_at: "2026-01-01T00:00:00Z",
+          package_roots: [
+            { path: "apps/a", name: "a", language: "typescript", frameworks: [] },
+            { path: "apps/b", name: "b", language: "typescript", frameworks: [] },
+          ],
+          submodules: [],
+        }),
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/ui-repo/inventory.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_key: "ui-repo",
+          scanned_at: "2026-01-01T00:00:00Z",
+          surfaces: [
+            {
+              surface_id: "outbound:GET:/api/config@apps/b/src/cfg.ts#L5",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "source_heuristic",
+              extractor: "ts-fetch",
+              package_root: "apps/b",
+              file: "apps/b/src/cfg.ts",
+              details: { method: "GET", path: "/api/config" },
+            },
+          ],
+          cross_checks: [],
+          summary: { total_surfaces: 1, by_kind: {}, by_facet: {} },
+        }),
+      );
+
+      const space = loadSpace(tmpDir);
+      const errors = buildIndex(space).problems.filter((p) => p.severity === "error");
+      // Only price -> pretax should be flagged; unused vendor openapi-client-spec, Api.Tests, and app-b self-call /api/config must NOT error
+      expect(errors).toHaveLength(1);
+      expect(errors[0]!.code).toBe("unmodeled_connection");
+      expect(errors[0]!.entity_id).toBe("service:price");
+      expect(errors[0]!.message).toContain("service:pretax");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
