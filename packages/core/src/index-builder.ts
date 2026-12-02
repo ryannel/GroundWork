@@ -1,4 +1,9 @@
 import type { HandlerStep, SurfaceRecord } from "@groundwork/schema";
+import {
+  computeTriggerReachability,
+  findTriggerSymbol,
+  normalizeRoutePath,
+} from "./call-graph-synthesis.js";
 import { matchesTriagePattern } from "./completeness.js";
 import { evaluateComponentHandlers } from "./handlers-brief.js";
 import type { SpaceModel, SpaceProblem } from "./model.js";
@@ -1071,6 +1076,101 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
           entity_id: comp.id,
           detail: `${dynamicFiles.size} ${dynamicFiles.size === 1 ? "file has" : "files have"} dynamic outbound HTTP URLs that static scanning could not resolve (${sample})`,
         });
+      }
+
+      // Pass 4: Structural Reachability Verification against call-graph.json (LLM wiring verifier)
+      const callGraph = resolved.evidence?.call_graph;
+      if (callGraph && callGraph.symbols.length > 0 && comp.handlers.handlers.length > 0) {
+        const surfaceById = new Map<string, SurfaceRecord>();
+        const surfaceByRouteKey = new Map<string, SurfaceRecord>();
+        for (const s of resolved.surfaces) {
+          if (!surfaceById.has(s.surface_id)) surfaceById.set(s.surface_id, s);
+          if (s.kind === "route" && typeof s.details?.path === "string") {
+            const rk = `${String(s.details.method ?? "ANY").toUpperCase()} ${normalizeRoutePath(s.details.path)}`;
+            if (!surfaceByRouteKey.has(rk)) surfaceByRouteKey.set(rk, s);
+          }
+        }
+        const triggerSurfaceById = new Map<string, SurfaceRecord>();
+        for (const iface of comp.contracts.interfaces ?? []) {
+          for (const ep of iface.entries) {
+            const hit =
+              (ep.surface ? surfaceById.get(ep.surface) : undefined) ??
+              (ep.method && ep.path
+                ? surfaceByRouteKey.get(`${ep.method.toUpperCase()} ${normalizeRoutePath(`${iface.base_path ?? ""}${ep.path}`)}`)
+                : undefined);
+            if (hit) triggerSurfaceById.set(ep.id, hit);
+          }
+        }
+        for (const sub of comp.contracts.subscriptions ?? []) {
+          if (sub.surface && surfaceById.has(sub.surface)) triggerSurfaceById.set(sub.id, surfaceById.get(sub.surface)!);
+        }
+        for (const job of comp.contracts.jobs ?? []) {
+          if (job.surface && surfaceById.has(job.surface)) triggerSurfaceById.set(job.id, surfaceById.get(job.surface)!);
+        }
+        for (const scr of comp.screens.screens ?? []) {
+          const hit = (scr.surface ? surfaceById.get(scr.surface) : undefined) ?? (scr.route ? surfaceById.get(`screen:${scr.route}`) : undefined);
+          if (hit) triggerSurfaceById.set(scr.id, hit);
+        }
+
+        const procById = new Map((comp.handlers.procedures ?? []).map((p) => [p.id, p]));
+        const scannedTopicChannels = new Set(
+          resolved.surfaces
+            .filter((s) => s.kind === "topic" || s.facet === "messages_published")
+            .map((s) => (typeof s.details?.channel === "string" ? s.details.channel : s.surface_id.replace(/^topic:/, "")).toLowerCase()),
+        );
+
+        for (const h of comp.handlers.handlers) {
+          const trigSurface = triggerSurfaceById.get(h.on);
+          if (!trigSurface) continue;
+          const trigSym = findTriggerSymbol(callGraph, trigSurface.file, trigSurface.lines, trigSurface.symbol);
+          if (!trigSym) continue;
+
+          const reach = computeTriggerReachability(callGraph, trigSym.id);
+          const visitedProcs = new Set<string>();
+          const checkSteps = (steps: readonly HandlerStep[]) => {
+            walkSteps(steps, (step) => {
+              if (step.run && !visitedProcs.has(step.run)) {
+                visitedProcs.add(step.run);
+                const proc = procById.get(step.run);
+                if (proc) checkSteps(proc.steps);
+              }
+              if (step.call && !reach.hasDynamicHttpCall) {
+                const targetEnt = byId.get(step.call);
+                if (targetEnt?.kind === "endpoint") {
+                  const ep = targetEnt.data as { method?: string; path?: string };
+                  if (ep.method && ep.path) {
+                    const norm = `${ep.method.toUpperCase()} ${normalizeRoutePath(ep.path)}`;
+                    const anyNorm = `ANY ${normalizeRoutePath(ep.path)}`;
+                    if (!reach.reachableHttpKeys.has(norm) && !reach.reachableHttpKeys.has(anyNorm)) {
+                      problems.push({
+                        severity: "warning",
+                        code: "unreachable_step_effect",
+                        entity_id: `${h.id}#${step.id}`,
+                        file: h.source_file,
+                        message: `Handler '${h.id}' models call '${step.call}' (${ep.method.toUpperCase()} ${ep.path}), which is not reachable from trigger symbol '${trigSym.id}' in call-graph.json. Verify this call belongs in '${h.id}'.`,
+                      });
+                    }
+                  }
+                }
+              }
+              if (step.publish && scannedTopicChannels.size > 0) {
+                const msgEnt = byId.get(step.publish);
+                const msgData = msgEnt?.data as { surface?: string } | undefined;
+                const ch = (msgData?.surface?.replace(/^topic:/, "") ?? step.publish.split("/").pop() ?? "").toLowerCase();
+                if (ch && scannedTopicChannels.has(ch) && !reach.reachablePublishChannels.has(ch)) {
+                  problems.push({
+                    severity: "warning",
+                    code: "unreachable_step_effect",
+                    entity_id: `${h.id}#${step.id}`,
+                    file: h.source_file,
+                    message: `Handler '${h.id}' models publish '${step.publish}', which is not reachable from trigger symbol '${trigSym.id}' in call-graph.json. Verify this publish belongs in '${h.id}'.`,
+                  });
+                }
+              }
+            });
+          };
+          checkSteps(h.steps);
+        }
       }
     }
   }

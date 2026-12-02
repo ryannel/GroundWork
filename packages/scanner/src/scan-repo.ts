@@ -1,32 +1,40 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  validateCallGraphEvidence,
   validateCiteAnchors,
   validateRepositoryPin,
+  validateScreenBlueprintEvidence,
   validateStructureEvidence,
   validateSurfaceInventory,
+  type CallGraphEvidence,
   type CiteAnchorsFile,
   type DenominatorSource,
   type RepositoryPin,
+  type ScreenBlueprintEvidence,
   type StructureEvidence,
   type SurfaceInventory,
   type SurfaceRecord,
 } from "@groundwork/schema";
+import { buildCallGraphEvidence } from "./call-graph.js";
 import { buildCiteAnchors } from "./cite-anchors.js";
 import { crossCheckRoutes } from "./cross-check.js";
 import { extractDeclarativeSurfaces } from "./declarative.js";
 import { readGitPin, resolveSubmodule } from "./git-pin.js";
 import { extractHeuristicSurfaces } from "./heuristics.js";
 import { detectPackageRoots, walkFiles } from "./package-roots.js";
+import { buildScreenBlueprints } from "./screens.js";
 import { buildStructureEvidence } from "./structure.js";
 
-export const SCANNER_VERSION = "0.2.0-orientation";
+export const SCANNER_VERSION = "0.4.0-screens";
 
 export interface ScanResult {
   readonly repository: RepositoryPin;
   readonly inventory: SurfaceInventory;
   readonly anchors: CiteAnchorsFile;
   readonly structure: StructureEvidence;
+  readonly callGraph: CallGraphEvidence;
+  readonly screens: ScreenBlueprintEvidence;
   readonly warnings: readonly string[];
 }
 
@@ -85,7 +93,25 @@ export function scanRepository(repoDir: string, options: ScanOptions = {}): Scan
 
   const declarative = extractDeclarativeSurfaces(absRepo, allFiles, package_roots);
   const heuristics = extractHeuristicSurfaces(absRepo, allFiles, package_roots, readFileCached);
-  const attributed = [...declarative, ...heuristics].map((s) => {
+  const initialSurfaces = [...declarative, ...heuristics];
+  const { callGraph, propagatedOutbounds, resolvedWrapperFiles } = buildCallGraphEvidence(
+    absRepo,
+    allFiles,
+    package_roots,
+    git.repo_name,
+    git.commit,
+    scanned_at,
+    initialSurfaces,
+    readFileCached,
+  );
+  // Drop dynamic-only wrapper surfaces whose call sites were resolved concretely via AST propagation
+  const mergedSurfaces = [
+    ...initialSurfaces.filter(
+      (s) => !(s.kind === "outbound_call" && s.details?.dynamic === true && resolvedWrapperFiles.has(s.file)),
+    ),
+    ...propagatedOutbounds,
+  ];
+  const attributed = mergedSurfaces.map((s) => {
     if (s.repo_name) return s;
     const sm = resolveSubmodule(s.file, git.submodules);
     return { ...s, repo_name: sm ? sm.name : git.repo_name };
@@ -124,6 +150,16 @@ export function scanRepository(repoDir: string, options: ScanOptions = {}): Scan
 
   const anchors = buildCiteAnchors(absRepo, git.repo_name, git.commit, surfaces, readFileCached);
   const structure = buildStructureEvidence(absRepo, allFiles, repository, readFileCached);
+  const screens = buildScreenBlueprints(
+    absRepo,
+    allFiles,
+    git.repo_name,
+    git.commit,
+    scanned_at,
+    surfaces,
+    callGraph,
+    readFileCached,
+  );
   fileCache.clear();
 
   // Compute deterministic scan quality red-flag warnings (zero LLM)
@@ -179,6 +215,14 @@ export function scanRepository(repoDir: string, options: ScanOptions = {}): Scan
   if (!structCheck.valid) {
     throw new Error(`Invalid structure.json output:\n${structCheck.errors.join("\n")}`);
   }
+  const cgCheck = validateCallGraphEvidence(callGraph);
+  if (!cgCheck.valid) {
+    throw new Error(`Invalid call-graph.json output:\n${cgCheck.errors.join("\n")}`);
+  }
+  const scrCheck = validateScreenBlueprintEvidence(screens);
+  if (!scrCheck.valid) {
+    throw new Error(`Invalid screens.json output:\n${scrCheck.errors.join("\n")}`);
+  }
 
   if (options.outDir) {
     const out = path.resolve(options.outDir);
@@ -187,7 +231,11 @@ export function scanRepository(repoDir: string, options: ScanOptions = {}): Scan
     fs.writeFileSync(path.join(out, "inventory.json"), JSON.stringify(inventory, null, 2) + "\n");
     fs.writeFileSync(path.join(out, "cite-anchors.json"), JSON.stringify(anchors, null, 2) + "\n");
     fs.writeFileSync(path.join(out, "structure.json"), JSON.stringify(structure, null, 2) + "\n");
+    fs.writeFileSync(path.join(out, "call-graph.json"), JSON.stringify(callGraph, null, 2) + "\n");
+    if (screens.screens.length > 0) {
+      fs.writeFileSync(path.join(out, "screens.json"), JSON.stringify(screens, null, 2) + "\n");
+    }
   }
 
-  return { repository, inventory, anchors, structure, warnings };
+  return { repository, inventory, anchors, structure, callGraph, screens, warnings };
 }

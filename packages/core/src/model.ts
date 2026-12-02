@@ -1,4 +1,5 @@
 import type {
+  CallGraphEvidence,
   CiteAnchorsFile,
   ComponentFile,
   ContractsFile,
@@ -16,6 +17,7 @@ import type {
   PlanProofFile,
   RepositoryPin,
   ReviewNoteFile,
+  ScreenBlueprintEvidence,
   ScreensFile,
   SpaceConfig,
   StoreFile,
@@ -86,6 +88,8 @@ export interface RepoEvidence {
   readonly inventory?: SurfaceInventory;
   readonly anchors?: CiteAnchorsFile;
   readonly structure?: StructureEvidence;
+  readonly call_graph?: CallGraphEvidence;
+  readonly screens?: ScreenBlueprintEvidence;
 }
 
 export interface SpaceModel {

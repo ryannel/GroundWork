@@ -1,9 +1,26 @@
 import fs from "node:fs";
 import path from "node:path";
 import yaml from "js-yaml";
-import type { ContractsFile, EndpointDef, HandlerDef, HandlerStep, HandlersFile, ScreenDef, ScreensFile } from "@groundwork/schema";
+import type {
+  ContractsFile,
+  EndpointDef,
+  HandlerDef,
+  HandlerStep,
+  HandlersFile,
+  ProcedureDef,
+  ScreenDef,
+  ScreensFile,
+} from "@groundwork/schema";
 import type { LoadedComponent, LoadedSystem, SpaceModel } from "./model.js";
 import type { SpaceIndex } from "./index-builder.js";
+import {
+  buildTargetEndpointMap,
+  buildTopicMessageMap,
+  findTriggerSymbol,
+  identifySharedProcedures,
+  synthesizeHandlerLogic,
+  type SynthesisContext,
+} from "./call-graph-synthesis.js";
 import {
   isServedApiSurface,
   matchesTriagePattern,
@@ -734,55 +751,50 @@ export function scaffoldComponentHandlers(
 
     const missing = [...check.triggers.filter((t) => !t.handled && !t.triaged), ...promotedTriggers];
     const byGroup = new Map<string, HandlerDef[]>();
+    const targetEndpointsByRoute = buildTargetEndpointMap(model, comp.id);
+    const topicMessagesByChannel = buildTopicMessageMap(model);
 
-    // Collect deterministically matched outbound calls keyed by their source file so `sync --write`
-    // only auto-wires a call onto a handler when call-site evidence exists in that handler's file.
+    // Optional call-graph-driven AST logic synthesis (full ordered steps, control flow, DI calls, shared procedures)
+    const callGraph = resolved.evidence?.call_graph;
+    const synthCtx: SynthesisContext | undefined = callGraph
+      ? {
+          callGraph,
+          sys,
+          comp,
+          resolved,
+          targetEndpointsByRoute,
+          topicMessagesByChannel,
+        }
+      : undefined;
+
+    const triggerSymbolByTriggerId = new Map<string, string>();
+    if (callGraph) {
+      for (const t of missing) {
+        const sym = findTriggerSymbol(callGraph, t.file, t.lines, t.symbol);
+        if (sym) triggerSymbolByTriggerId.set(t.id, sym.id);
+      }
+    }
+
+    let sharedProcedures: ProcedureDef[] = [];
+    let sharedProcMap: Map<string, { procSlug: string; procId: string; symName: string }> | undefined;
+    if (synthCtx && triggerSymbolByTriggerId.size >= 2) {
+      const existingProcSlugs = new Set((comp.handlers.procedures ?? []).map((p) => p.id.split("/").pop() ?? p.id));
+      const sharedRes = identifySharedProcedures(synthCtx, [...triggerSymbolByTriggerId.values()], existingProcSlugs);
+      sharedProcedures = sharedRes.procedures;
+      sharedProcMap = sharedRes.sharedMap;
+    }
+
+    // Collect deterministically matched outbound calls keyed by their source file (fallback when no call_graph)
     const autoCallsByFile = new Map<string, Array<{ stepId: string; endpointId: string; say: string }>>();
     if (resolved) {
-      const targetEndpointsByRoute = new Map<string, { componentId: string; endpointId: string; label: string }>();
       const normPath = (p: string) =>
         p
           .replace(/\/v\{[^}]+\}/gi, "/v*")
-          .replace(/\/v\d+(?=\/|$)/gi, "/v*")
+          .replace(/\/v\d+(?:\.\d+)?(?=\/|$)/gi, "/v*")
           .replace(/\{[^}]+\}/g, ":param")
           .replace(/:[A-Za-z0-9_]+/g, ":param")
-          .replace(/\/+$/, "") || "/";
-
-      for (const s2 of model.systems) {
-        for (const c2 of s2.components) {
-          if (c2.id === comp.id || c2.component.kind === "module") continue;
-          for (const iface of c2.contracts.interfaces ?? []) {
-            for (const ep of iface.entries) {
-              if (ep.method && ep.path) {
-                const key = `${ep.method.toUpperCase()} ${normPath(`${iface.base_path ?? ""}${ep.path}`)}`;
-                if (!targetEndpointsByRoute.has(key)) {
-                  targetEndpointsByRoute.set(key, {
-                    componentId: c2.id,
-                    endpointId: ep.id,
-                    label: `${c2.component.name} (${ep.method.toUpperCase()} ${ep.path})`,
-                  });
-                }
-              }
-            }
-          }
-        }
-      }
-      for (const ext of model.externals) {
-        for (const iface of ext.contracts.interfaces ?? []) {
-          for (const ep of iface.entries) {
-            if (ep.method && ep.path) {
-              const key = `${ep.method.toUpperCase()} ${normPath(`${iface.base_path ?? ""}${ep.path}`)}`;
-              if (!targetEndpointsByRoute.has(key)) {
-                targetEndpointsByRoute.set(key, {
-                  componentId: ext.id,
-                  endpointId: ep.id,
-                  label: `${ext.external.name} (${ep.method.toUpperCase()} ${ep.path})`,
-                });
-              }
-            }
-          }
-        }
-      }
+          .replace(/\/+$/, "")
+          .toLowerCase() || "/";
 
       for (const s of resolved.surfaces) {
         if (s.kind !== "outbound_call") continue;
@@ -819,51 +831,67 @@ export function scaffoldComponentHandlers(
       const meta = triggerMeta.get(t.id);
       const slug = meta?.slug ?? t.id.replace(/[^a-z0-9-]+/gi, "-").toLowerCase();
       const method = meta?.method ?? (t.kind === "http" ? t.label.split(" ")[0] : undefined);
-      const steps: HandlerStep[] = [];
+      let steps: HandlerStep[] = [];
+      let failures: HandlerDef["failures"] | undefined;
 
-      const storeMatch = matchStoreTable(sys, meta?.path, t.group);
-      if (storeMatch && method) {
-        if (method === "GET") {
-          steps.push({
-            id: `read-${storeMatch.tableName.replace(/_/g, "-")}`,
-            say: `Query ${storeMatch.tableName} from ${storeMatch.storeId.replace(/^store:/, "")}`,
-            read: storeMatch.schemaId,
-            from: storeMatch.storeId,
-          });
+      const triggerSymId = triggerSymbolByTriggerId.get(t.id);
+      if (synthCtx && triggerSymId) {
+        const synth = synthesizeHandlerLogic(synthCtx, triggerSymId, sharedProcMap);
+        if (synth.steps.length > 0) {
+          steps = [...synth.steps];
+          if (synth.failures.length > 0) failures = synth.failures;
+          if (t.kind === "http" && !steps.some((st) => st.return !== undefined)) {
+            const status = method === "POST" ? 201 : method === "DELETE" ? 204 : 200;
+            steps.push({ id: "respond", say: `Return HTTP ${status} response`, return: status });
+          }
+        }
+      }
+
+      if (steps.length === 0) {
+        const storeMatch = matchStoreTable(sys, meta?.path, t.group);
+        if (storeMatch && method) {
+          if (method === "GET") {
+            steps.push({
+              id: `read-${storeMatch.tableName.replace(/_/g, "-")}`,
+              say: `Query ${storeMatch.tableName} from ${storeMatch.storeId.replace(/^store:/, "")}`,
+              read: storeMatch.schemaId,
+              from: storeMatch.storeId,
+            });
+          } else {
+            const verb = method === "DELETE" ? "Delete" : method === "PATCH" || method === "PUT" ? "Update" : "Insert";
+            steps.push({
+              id: `write-${storeMatch.tableName.replace(/_/g, "-")}`,
+              say: `${verb} ${storeMatch.tableName} in ${storeMatch.storeId.replace(/^store:/, "")}`,
+              write: storeMatch.schemaId,
+              to: storeMatch.storeId,
+            });
+          }
         } else {
-          const verb = method === "DELETE" ? "Delete" : method === "PATCH" || method === "PUT" ? "Update" : "Insert";
           steps.push({
-            id: `write-${storeMatch.tableName.replace(/_/g, "-")}`,
-            say: `${verb} ${storeMatch.tableName} in ${storeMatch.storeId.replace(/^store:/, "")}`,
-            write: storeMatch.schemaId,
-            to: storeMatch.storeId,
+            id: "execute",
+            say: meta?.summary ?? `Execute ${t.label}`,
           });
         }
-      } else {
-        steps.push({
-          id: "execute",
-          say: meta?.summary ?? `Execute ${t.label}`,
-        });
-      }
 
-      const fileAutoCalls = t.file ? autoCallsByFile.get(t.file) : undefined;
-      if (fileAutoCalls && fileAutoCalls.length > 0) {
-        for (const ac of fileAutoCalls) {
+        const fileAutoCalls = t.file ? autoCallsByFile.get(t.file) : undefined;
+        if (fileAutoCalls && fileAutoCalls.length > 0) {
+          for (const ac of fileAutoCalls) {
+            steps.push({
+              id: ac.stepId,
+              say: ac.say,
+              call: ac.endpointId,
+            });
+          }
+        }
+
+        if (t.kind === "http") {
+          const status = method === "POST" ? 201 : method === "DELETE" ? 204 : 200;
           steps.push({
-            id: ac.stepId,
-            say: ac.say,
-            call: ac.endpointId,
+            id: "respond",
+            say: `Return HTTP ${status} response`,
+            return: status,
           });
         }
-      }
-
-      if (t.kind === "http") {
-        const status = method === "POST" ? 201 : method === "DELETE" ? 204 : 200;
-        steps.push({
-          id: "respond",
-          say: `Return HTTP ${status} response`,
-          return: status,
-        });
       }
 
       const cite_base = t.file ? buildCiteBase(t.file, resolved, comp.slug) : undefined;
@@ -875,6 +903,7 @@ export function scaffoldComponentHandlers(
         ...(cite_base ? { cite_base } : {}),
         ...(t.lines ? { cites: [`#L${t.lines[0]}`] } : {}),
         steps,
+        ...(failures && failures.length > 0 ? { failures } : {}),
       };
 
       const arr = byGroup.get(t.group) ?? [];
@@ -884,6 +913,29 @@ export function scaffoldComponentHandlers(
 
     const files: Array<{ file: string; handlers_added: string[] }> = [];
     const handlersDir = path.join(comp.dir, "handlers");
+
+    if (opts.write && sharedProcedures.length > 0) {
+      const procFile = path.join(handlersDir, "procedures.yaml");
+      let existingProcs: ProcedureDef[] = [];
+      let existingHandlers: HandlerDef[] = [];
+      if (fs.existsSync(procFile)) {
+        const parsed = yaml.load(fs.readFileSync(procFile, "utf8")) as HandlersFile | null;
+        if (parsed && typeof parsed === "object") {
+          existingProcs = [...(parsed.procedures ?? [])];
+          existingHandlers = [...(parsed.handlers ?? [])];
+        }
+      }
+      const existingIds = new Set(existingProcs.map((p) => p.id));
+      const toAdd = sharedProcedures.filter((p) => !existingIds.has(p.id));
+      if (toAdd.length > 0) {
+        fs.mkdirSync(handlersDir, { recursive: true });
+        fs.writeFileSync(
+          procFile,
+          yaml.dump({ procedures: [...existingProcs, ...toAdd], handlers: existingHandlers }, { lineWidth: 120, noRefs: true }),
+          "utf8",
+        );
+      }
+    }
 
     for (const [group, newHandlers] of [...byGroup.entries()].sort(([a], [b]) => a.localeCompare(b))) {
       const targetFile = path.join(handlersDir, `${group}.yaml`);

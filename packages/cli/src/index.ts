@@ -6,6 +6,7 @@ import {
   buildIndex,
   buildOrientBrief,
   checkPlanDrift,
+  checkWorkspaceRepos,
   computeBaseLock,
   computeCompleteness,
   discoverWorkspaces,
@@ -14,6 +15,7 @@ import {
   loadSpace,
   moveId,
   reconcilePlanAgainstSpace,
+  refreshWorkspaceRepos,
   resolveSpaceDir,
   scaffoldComponentHandlers,
   syncComponentFromEvidence,
@@ -32,6 +34,8 @@ Usage:
   groundwork workspace list [--json]
   groundwork workspace init <dir> [--id <id>] [--name <name>] [--mode org|projects]
   groundwork workspace check <ws> [--project <id>] [--json]
+  groundwork workspace status <ws> [--project <id>] [--fetch] [--repo <key>] [--json]
+  groundwork workspace refresh <ws> [--project <id>] [--fetch] [--pull] [--sync] [--force] [--repo <key>] [--json]
 
   groundwork scan <repo-path> [--out <dir>] [--json]
   groundwork sync <component-id | --all> --workspace <ws> [--project <id>] [--write] [--json]
@@ -119,18 +123,19 @@ function main(): void {
         console.log(JSON.stringify(result, null, 2));
         return;
       }
-      const { repository, inventory, anchors, warnings } = result;
+      const { repository, inventory, anchors, callGraph, warnings } = result;
       console.log(`=== Groundwork Scan: ${repository.repo_name} ===`);
       console.log(`Commit:   ${repository.commit.slice(0, 12)} (${repository.branch}${repository.dirty ? ", dirty" : ""})`);
       console.log(`Packages: ${repository.package_roots.length}`);
       console.log(`Surfaces: ${inventory.summary.total_surfaces} total (${Object.keys(anchors.anchors).length} cite anchors)`);
+      console.log(`Graph:    ${callGraph.symbols.length} symbols, ${callGraph.edges.length} call edges, ${callGraph.wrappers.length} HTTP wrappers`);
       for (const cc of inventory.cross_checks) {
         console.log(`Cross-check [${cc.facet}]: spec=${cc.spec_count}, code=${cc.code_count}, matched=${cc.matched}, spec_only=${cc.spec_only.length}, code_only=${cc.code_only.length}`);
       }
       for (const w of warnings) {
         console.log(`WARNING:  ${w}`);
       }
-      if (outDir) console.log(`Wrote repository.json, inventory.json, cite-anchors.json, structure.json -> ${outDir}`);
+      if (outDir) console.log(`Wrote repository.json, inventory.json, cite-anchors.json, structure.json, call-graph.json -> ${outDir}`);
       return;
     }
 
@@ -213,6 +218,77 @@ function main(): void {
         }
         const hasErrors = allProblems.some((p) => p.severity === "error") || planReports.some((r) => !r.passed);
         if (hasErrors) process.exit(1);
+        return;
+      }
+
+      if (sub === "status") {
+        const wsArg = args[2];
+        const { space } = resolveSpaceFromArgs(args, wsArg);
+        const fetch = hasFlag(args, "--fetch");
+        const repoFilter = getFlag(args, "--repo");
+        const entries = checkWorkspaceRepos(space, {
+          fetch,
+          ...(repoFilter ? { repos: repoFilter.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+        });
+        if (asJson) {
+          console.log(JSON.stringify({ space_id: space.config.id, repos: entries }, null, 2));
+          return;
+        }
+        const staleCount = entries.filter((e) => e.status !== "up_to_date").length;
+        console.log(`Workspace repo status: ${space.config.id} (${entries.length} repos, ${staleCount} need attention)`);
+        for (const e of entries) {
+          const badge = e.status === "up_to_date" ? "✓" : e.status === "missing_path" || e.status === "not_git_repo" ? "✗" : "↻";
+          console.log(`  ${badge} ${e.repo_key} [${e.status}] ${e.reason}`);
+        }
+        return;
+      }
+
+      if (sub === "refresh") {
+        const wsArg = args[2];
+        const { space } = resolveSpaceFromArgs(args, wsArg);
+        const fetch = hasFlag(args, "--fetch");
+        const pull = hasFlag(args, "--pull");
+        const sync = hasFlag(args, "--sync");
+        const force = hasFlag(args, "--force");
+        const repoFilter = getFlag(args, "--repo");
+        const res = refreshWorkspaceRepos(space, {
+          fetch,
+          pull,
+          sync,
+          force,
+          ...(repoFilter ? { repos: repoFilter.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+        });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        console.log(`Workspace refresh: ${res.space_id} (checked=${res.checked}, rescanned=${res.rescanned}, skipped=${res.skipped}, errors=${res.errors})`);
+        for (const item of res.items) {
+          if (item.action === "rescanned") {
+            const pullNote = item.pulled ? " [pulled]" : item.pull_skipped_reason ? ` [${item.pull_skipped_reason}]` : "";
+            console.log(
+              `  ↻ ${item.repo_key} (${item.status_before} -> ${item.after_commit?.slice(0, 12)}): ${item.surfaces_count} surfaces, ${item.symbols_count} symbols, ${item.wrappers_count} wrappers${pullNote}`,
+            );
+          } else if (item.action === "error") {
+            console.log(`  ✗ ${item.repo_key}: ${item.error}`);
+          } else {
+            console.log(`  – ${item.repo_key} (${item.status_before})`);
+          }
+        }
+        if (res.sync_results) {
+          const changed = res.sync_results.filter(
+            (r) =>
+              r.tables_added.length +
+                r.topic_messages_added.length +
+                r.promoted_contracts +
+                r.promoted_screens +
+                r.handlers_created +
+                r.subscriptions_linked >
+              0,
+          );
+          console.log(`Auto-sync: updated ${changed.length}/${res.sync_results.length} component(s).`);
+        }
+        if (res.errors > 0) process.exit(1);
         return;
       }
     }

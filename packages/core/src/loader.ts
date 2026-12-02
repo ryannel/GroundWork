@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import {
   qualifyId,
+  validateCallGraphEvidence,
   validateCiteAnchors,
   validateComponentFile,
   validateContractsFile,
@@ -17,6 +18,7 @@ import {
   validatePlanProof,
   validateRepositoryPin,
   validateReviewNote,
+  validateScreenBlueprintEvidence,
   validateScreensFile,
   validateStoreFile,
   validateStructureEvidence,
@@ -24,6 +26,7 @@ import {
   validateSystemFile,
   validateTopicFile,
   validateWorkspaceFile,
+  type CallGraphEvidence,
   type CiteAnchorsFile,
   type ComponentFile,
   type ContractsFile,
@@ -42,6 +45,7 @@ import {
   type PlanProofFile,
   type RepositoryPin,
   type ReviewNoteFile,
+  type ScreenBlueprintEvidence,
   type ScreensFile,
   type SpaceConfig,
   type StoreFile,
@@ -707,12 +711,28 @@ export function loadSpace(
         problems.push({ severity: "error", code: "invalid_structure_json", file: path.join(rDir, "structure.json"), message: sRes.errors.join("; ") });
       }
     }
+    const call_graph = cache.readJson<CallGraphEvidence>(path.join(rDir, "call-graph.json"));
+    if (call_graph) {
+      const cgRes = validateCallGraphEvidence(call_graph);
+      if (!cgRes.valid) {
+        problems.push({ severity: "error", code: "invalid_call_graph_json", file: path.join(rDir, "call-graph.json"), message: cgRes.errors.join("; ") });
+      }
+    }
+    const screens = cache.readJson<ScreenBlueprintEvidence>(path.join(rDir, "screens.json"));
+    if (screens) {
+      const scrRes = validateScreenBlueprintEvidence(screens);
+      if (!scrRes.valid) {
+        problems.push({ severity: "error", code: "invalid_screens_json", file: path.join(rDir, "screens.json"), message: scrRes.errors.join("; ") });
+      }
+    }
     evidence[repoKey] = {
       repo_key: repoKey,
       repository: repoPin,
       ...(inventory ? { inventory } : {}),
       ...(anchors ? { anchors } : {}),
       ...(structure ? { structure } : {}),
+      ...(call_graph ? { call_graph } : {}),
+      ...(screens ? { screens } : {}),
     };
   }
 

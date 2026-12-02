@@ -10,6 +10,7 @@ import {
   Layers,
   ListTree,
   Lock,
+  Network,
   Search,
   Send,
   Workflow,
@@ -19,6 +20,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { EntityNavOptions } from "../../../router";
 import type { InterfaceDef, LoadedComponent, SchemaDef, SpacePayload } from "../../../types";
 import { buildCurlExample } from "../ApiReferenceView";
+import { CallGraphView } from "../CallGraphView";
 import { RequestSignatureCard, ResponsesSection } from "./ContractSections";
 import {
   EntrypointEffectIcons,
@@ -107,7 +109,7 @@ export function EntrypointsExplorer({
   const [showTriaged, setShowTriaged] = useState(false);
   const [showProcedures, setShowProcedures] = useState(false);
   const [activeKey, setActiveKey] = useState<string | null>(selectedEntryKey ?? null);
-  const [viewMode, setViewMode] = useState<"timeline" | "sequence">("timeline");
+  const [viewMode, setViewMode] = useState<"timeline" | "sequence" | "callgraph">("timeline");
   const [highlightOwner, setHighlightOwner] = useState<string | null>(null);
   const [pinnedOwner, setPinnedOwner] = useState<string | null>(null);
   const [activeStatus, setActiveStatus] = useState<string>("");
@@ -514,26 +516,41 @@ export function EntrypointsExplorer({
                     Docs <ExternalLink size={10} />
                   </a>
                 )}
-                {activeItem.handler && (
+                {(activeItem.handler || (comp && space?.component_code_info?.[comp.id]?.call_graph_summary)) && (
                   <div className="pill-group" style={{ marginLeft: "auto", display: "inline-flex" }}>
-                    <button
-                      type="button"
-                      className={`icon-btn ${viewMode === "timeline" ? "active" : ""}`}
-                      style={{ fontSize: 11, padding: "3px 9px" }}
-                      onClick={() => setViewMode("timeline")}
-                      title="Execution Spine (press s)"
-                    >
-                      <ListTree size={12} /> Timeline
-                    </button>
-                    <button
-                      type="button"
-                      className={`icon-btn ${viewMode === "sequence" ? "active" : ""}`}
-                      style={{ fontSize: 11, padding: "3px 9px" }}
-                      onClick={() => setViewMode("sequence")}
-                      title="Swimlane Sequence Diagram (press s)"
-                    >
-                      <Workflow size={12} /> Sequence
-                    </button>
+                    {activeItem.handler && (
+                      <>
+                        <button
+                          type="button"
+                          className={`icon-btn ${viewMode === "timeline" ? "active" : ""}`}
+                          style={{ fontSize: 11, padding: "3px 9px" }}
+                          onClick={() => setViewMode("timeline")}
+                          title="Execution Spine (press s)"
+                        >
+                          <ListTree size={12} /> Timeline
+                        </button>
+                        <button
+                          type="button"
+                          className={`icon-btn ${viewMode === "sequence" ? "active" : ""}`}
+                          style={{ fontSize: 11, padding: "3px 9px" }}
+                          onClick={() => setViewMode("sequence")}
+                          title="Swimlane Sequence Diagram (press s)"
+                        >
+                          <Workflow size={12} /> Sequence
+                        </button>
+                      </>
+                    )}
+                    {comp && space?.component_code_info?.[comp.id]?.call_graph_summary && (
+                      <button
+                        type="button"
+                        className={`icon-btn ${viewMode === "callgraph" ? "active" : ""}`}
+                        style={{ fontSize: 11, padding: "3px 9px" }}
+                        onClick={() => setViewMode("callgraph")}
+                        title="AST Call Graph (zero-build)"
+                      >
+                        <Network size={12} /> Call Graph
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -679,9 +696,82 @@ export function EntrypointsExplorer({
             {/* 1. Request Signature (expands in place) */}
             {activeItem.richEndpoint && <RequestSignatureCard ep={activeItem.richEndpoint} />}
 
-            {/* 2. Execution Logic (Hero Content — Timeline Spine or Sequence Diagram) */}
+            {/* 2. Execution Logic (Hero Content — Timeline Spine, Sequence Diagram, or AST Call Graph) */}
             {comp && (
-              activeItem.handler ? (
+              viewMode === "callgraph" && space ? (
+                <div className="ep-card">
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
+                    <div className="section-title" style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: 6 }}>
+                      <Network size={12} />
+                      AST Call Graph
+                    </div>
+                    <span style={{ fontSize: 11, color: "var(--text-faint)" }}>
+                      Click any node to inspect DI deps &amp; control flow
+                    </span>
+                  </div>
+                  {(() => {
+                    const codeInfo = space.component_code_info?.[comp.id];
+                    const parseCite = (raw: unknown, citeBase?: string): { file?: string; line?: number } => {
+                      if (typeof raw === "string") {
+                        const m = raw.match(/^(?:([^:#]+):)?([^#]+?)(?:#L(\d+))?$/);
+                        if (m) {
+                          const f = m[2]?.startsWith("#") ? citeBase?.split(":")[1] : m[2];
+                          return { file: f, line: m[3] ? Number.parseInt(m[3], 10) : undefined };
+                        }
+                      } else if (raw && typeof raw === "object") {
+                        const obj = raw as { path?: string; lines?: [number, number] };
+                        if (obj.path) return { file: obj.path, line: obj.lines?.[0] };
+                      }
+                      return {};
+                    };
+                    let tFile: string | undefined;
+                    let tLine: number | undefined;
+                    let tSym: string | undefined;
+                    // 1. Try handler cites / cite_base
+                    if (activeItem.handler?.cites?.[0]) {
+                      const c = parseCite(activeItem.handler.cites[0], activeItem.handler.cite_base);
+                      tFile = c.file;
+                      tLine = c.line;
+                    }
+                    if (!tFile && activeItem.handler?.cite_base) {
+                      const parts = activeItem.handler.cite_base.split(":");
+                      tFile = parts.length > 1 ? parts.slice(1).join(":") : parts[0];
+                    }
+                    // 2. Try richEndpoint cites
+                    if (!tFile && activeItem.richEndpoint?.cites?.[0]) {
+                      const c = parseCite(activeItem.richEndpoint.cites[0]);
+                      tFile = c.file;
+                      tLine = c.line;
+                    }
+                    // 3. Fallback: match scanned surface by verb + path
+                    if (!tFile && codeInfo?.matched_surfaces) {
+                      const normP = activeItem.pathOrName.replace(/\/+$/, "").toLowerCase();
+                      const matchSurf = codeInfo.matched_surfaces.find(
+                        (s) =>
+                          s.kind === "route" &&
+                          String(s.details?.method ?? "").toUpperCase() === activeItem.verb.toUpperCase() &&
+                          String(s.details?.path ?? "").replace(/\/+$/, "").toLowerCase() === normP,
+                      );
+                      if (matchSurf) {
+                        tFile = matchSurf.file;
+                        tLine = matchSurf.lines?.[0];
+                        tSym = matchSurf.symbol;
+                      }
+                    }
+                    return (
+                      <CallGraphView
+                        space={space}
+                        codeInfo={codeInfo}
+                        mode="trigger"
+                        triggerFile={tFile}
+                        triggerLine={tLine}
+                        triggerSymbol={tSym}
+                        handlerId={activeItem.handler?.id}
+                      />
+                    );
+                  })()}
+                </div>
+              ) : activeItem.handler ? (
                 <div className="ep-card">
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
                     <div className="section-title" style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: 6 }}>

@@ -231,6 +231,181 @@ export interface ModuleSurfaceCountsPayload {
   readonly other: number;
 }
 
+export interface CallGraphSummaryPayload {
+  readonly symbols_count: number;
+  readonly edges_count: number;
+  readonly di_edges_count: number;
+  readonly wrappers_count: number;
+  readonly logic_symbols_count: number;
+}
+
+export interface CallGraphSymbolPayload {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: "function" | "method" | "arrow" | "class" | "interface";
+  readonly file: string;
+  readonly package_root: string;
+  readonly lines: readonly [number, number];
+  readonly parent_class?: string;
+  readonly implements?: readonly string[];
+  readonly di_fields?: Readonly<Record<string, string>>;
+  readonly exported?: boolean;
+}
+
+export interface CallGraphEdgePayload {
+  readonly from_symbol: string;
+  readonly to_name: string;
+  readonly to_symbol?: string;
+  readonly resolved_via?: "direct" | "import" | "di_interface" | "member";
+  readonly file: string;
+  readonly line: number;
+  readonly arg_literals?: readonly (string | null)[];
+}
+
+export interface CallGraphLogicNodePayload {
+  readonly kind: "if" | "try" | "each" | "parallel" | "transaction" | "http_call" | "publish" | "db_read" | "db_write" | "call" | "throw" | "return";
+  readonly line: number;
+  readonly end_line?: number;
+  readonly condition?: string;
+  readonly target?: string;
+  readonly surface_id?: string;
+  readonly then?: readonly CallGraphLogicNodePayload[];
+  readonly else?: readonly CallGraphLogicNodePayload[];
+  readonly finally?: readonly CallGraphLogicNodePayload[];
+  readonly lanes?: readonly (readonly CallGraphLogicNodePayload[])[];
+}
+
+export interface CallGraphWrapperPayload {
+  readonly symbol_id: string;
+  readonly name: string;
+  readonly file: string;
+  readonly url_param_index: number;
+  readonly method_hint?: string;
+}
+
+export interface CallGraphCatalogItem {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: string;
+  readonly file: string;
+  readonly lines: readonly [number, number];
+  readonly exported: boolean;
+  readonly out_degree: number;
+  readonly in_degree: number;
+  readonly has_logic: boolean;
+  readonly is_wrapper: boolean;
+}
+
+export interface CallGraphApiResponse {
+  readonly available: boolean;
+  readonly repo_key?: string;
+  readonly commit?: string;
+  readonly reason?: string;
+  readonly stats?: CallGraphSummaryPayload;
+  readonly wrappers?: readonly CallGraphWrapperPayload[];
+  readonly di_bindings?: readonly {
+    readonly interface_name: string;
+    readonly class_name: string;
+    readonly file: string;
+    readonly edges_count: number;
+  }[];
+  readonly symbol_catalog?: readonly CallGraphCatalogItem[];
+  readonly subgraph?: {
+    readonly root_symbol_id: string;
+    readonly nodes: readonly CallGraphSymbolPayload[];
+    readonly edges: readonly CallGraphEdgePayload[];
+    readonly depth_by_symbol: Readonly<Record<string, number>>;
+    readonly callers_of_root: readonly CallGraphSymbolPayload[];
+    readonly logic_by_symbol: Readonly<Record<string, readonly CallGraphLogicNodePayload[]>>;
+    readonly reachable_http_keys: readonly string[];
+    readonly reachable_publish_channels: readonly string[];
+    readonly has_dynamic_http_call: boolean;
+    readonly truncated: boolean;
+  };
+}
+
+export interface ScreensSummaryPayload {
+  readonly screens_count: number;
+  readonly nav_links_count: number;
+  readonly overlays_count: number;
+  readonly api_calls_count: number;
+}
+
+export type ScreenBlockKindPayload =
+  | "header"
+  | "tabs"
+  | "nav"
+  | "section"
+  | "table"
+  | "form"
+  | "list"
+  | "cards"
+  | "drawer"
+  | "modal"
+  | "action_bar"
+  | "cta"
+  | "component";
+
+export interface ScreenBlueprintBlockPayload {
+  readonly kind: ScreenBlockKindPayload;
+  readonly label: string;
+  readonly component: string;
+  readonly line: number;
+  readonly source_file?: string;
+  readonly handler_prop?: string;
+  readonly conditional?: string;
+  readonly overlay?: boolean;
+}
+
+export interface ScreenNavLinkPayload {
+  readonly target_route: string;
+  readonly target_surface_id?: string;
+  readonly via: "link" | "router_push" | "router_replace" | "redirect";
+  readonly label?: string;
+  readonly file: string;
+  readonly line: number;
+}
+
+export interface ScreenApiCallPayload {
+  readonly method?: string;
+  readonly path: string;
+  readonly target?: string;
+  readonly via: "direct" | "hook" | "call_graph";
+  readonly file: string;
+  readonly line?: number;
+}
+
+export interface ScreenBlueprintPayload {
+  readonly surface_id: string;
+  readonly route: string;
+  readonly file: string;
+  readonly package_root: string;
+  readonly framework: "nextjs-app" | "nextjs-pages" | "react-router" | "other";
+  readonly rendering: "client" | "server" | "unknown";
+  readonly layout_group?: string;
+  readonly layout_files?: readonly string[];
+  readonly title: string;
+  readonly breadcrumbs?: readonly string[];
+  readonly tabs?: readonly { readonly label: string; readonly value?: string }[];
+  readonly blocks: readonly ScreenBlueprintBlockPayload[];
+  readonly nav_links: readonly ScreenNavLinkPayload[];
+  readonly api_calls: readonly ScreenApiCallPayload[];
+  readonly child_components: readonly {
+    readonly name: string;
+    readonly file?: string;
+    readonly dynamic?: boolean;
+    readonly overlay?: boolean;
+  }[];
+}
+
+export interface ScreensApiResponse {
+  readonly available: boolean;
+  readonly repo_key?: string;
+  readonly commit?: string;
+  readonly reason?: string;
+  readonly screens: readonly ScreenBlueprintPayload[];
+}
+
 export interface ComponentCodeInfoPayload {
   readonly home_repo?: string;
   readonly home_path?: string;
@@ -259,6 +434,8 @@ export interface ComponentCodeInfoPayload {
   readonly workspace_harnesses: readonly StructureEntrypointPayload[];
   readonly surface_counts_by_module: Readonly<Record<string, ModuleSurfaceCountsPayload>>;
   readonly matched_surfaces: readonly ScannedSurface[];
+  readonly call_graph_summary?: CallGraphSummaryPayload;
+  readonly screens_summary?: ScreensSummaryPayload;
 }
 
 export interface StoreFile {

@@ -17,10 +17,11 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { EntityNavOptions } from "../router";
-import type { LoadedPlanPayload, SpacePayload } from "../types";
+import type { LoadedComponent, LoadedPlanPayload, ScreenBlueprintPayload, ScreensApiResponse, SpacePayload } from "../types";
 import { FlowWalkthrough } from "./FlowWalkthrough";
 import { EntityLink } from "./shared/EntityLink";
 import { InteractiveViewport, type ContentBounds } from "./shared/InteractiveViewport";
+import { ScreenWireframeCard } from "./shared/ScreensExplorer";
 import { SystemMapCanvas } from "./SystemMapCanvas";
 
 const elk = new ELK();
@@ -191,6 +192,166 @@ function ExecutionDag({
 
 type PlanTab = "overview" | "architecture" | "walkthrough" | "design" | "execution" | "proof";
 const VALID_TABS = new Set<string>(["overview", "architecture", "walkthrough", "design", "execution", "proof"]);
+
+function AffectedScreensPanel({
+  space,
+  plan,
+  onOpenEntity,
+}: {
+  space: SpacePayload;
+  plan: LoadedPlanPayload;
+  onOpenEntity: (entityId: string, opts?: string | EntityNavOptions, fromPlanId?: string) => void;
+}) {
+  const [blueprintsByApp, setBlueprintsByApp] = useState<Record<string, readonly ScreenBlueprintPayload[]>>({});
+
+  const affectedApps = useMemo(() => {
+    const diffKinds = new Map<string, "added" | "modified" | "removed">();
+    const touchedComps = new Set<string>();
+    const touchedScreenIds = new Set<string>();
+
+    for (const d of plan.diff) {
+      diffKinds.set(d.entity_id, d.kind);
+      if (d.entity_id.startsWith("app:") || d.entity_id.startsWith("service:")) {
+        touchedComps.add(d.entity_id);
+      } else if (d.entity_id.startsWith("screen:")) {
+        touchedScreenIds.add(d.entity_id);
+      } else {
+        // e.g. handler:orders-api/create-order or endpoint:orders-api/...
+        const m = d.entity_id.match(/^[a-z]+:([^/#]+)/);
+        if (m) {
+          touchedComps.add(`service:${m[1]}`);
+          touchedComps.add(`app:${m[1]}`);
+        }
+      }
+    }
+
+    const results: Array<{ comp: LoadedComponent; kind: "added" | "modified" | "impacted"; matchedScreens: Set<string> }> = [];
+    const seen = new Set<string>();
+
+    for (const sys of plan.after_systems) {
+      for (const comp of sys.components) {
+        if (comp.component.kind !== "app") continue;
+        const matchedScreens = new Set<string>();
+        for (const sc of comp.screens?.screens ?? []) {
+          const sid = `screen:${sc.route ?? sc.id}`;
+          if (touchedScreenIds.has(sid) || touchedScreenIds.has(sc.id)) {
+            matchedScreens.add(sid);
+          }
+        }
+        const directDiff = diffKinds.get(comp.id);
+        const directlyTouched = Boolean(directDiff) || touchedComps.has(comp.id) || matchedScreens.size > 0;
+        const impactedViaEdge =
+          !directlyTouched &&
+          space.edges.some((e) => e.from === comp.id && touchedComps.has(e.to));
+
+        if ((directlyTouched || impactedViaEdge) && !seen.has(comp.id)) {
+          seen.add(comp.id);
+          results.push({
+            comp,
+            kind: directDiff === "added" ? "added" : directlyTouched ? "modified" : "impacted",
+            matchedScreens,
+          });
+        }
+      }
+    }
+    return results;
+  }, [plan.diff, plan.after_systems, space.edges]);
+
+  useEffect(() => {
+    let cancelled = false;
+    for (const item of affectedApps) {
+      const codeInfo = space.component_code_info[item.comp.id];
+      if (!codeInfo?.home_repo) continue;
+      const params = new URLSearchParams({
+        workspace: space.workspace.id,
+        repo: codeInfo.home_repo,
+      });
+      if (space.project_id) params.set("project", space.project_id);
+      if (codeInfo.package_root?.path && codeInfo.package_root.path !== ".") {
+        params.set("pkgRoot", codeInfo.package_root.path);
+      }
+      fetch(`/api/screens?${params.toString()}`)
+        .then((r) => r.json() as Promise<ScreensApiResponse>)
+        .then((res) => {
+          if (!cancelled && res.available && res.screens.length > 0) {
+            setBlueprintsByApp((prev) => ({ ...prev, [item.comp.id]: res.screens }));
+          }
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [affectedApps, space.workspace.id, space.project_id, space.component_code_info]);
+
+  if (affectedApps.length === 0) return null;
+
+  return (
+    <div style={{ marginTop: 18, display: "flex", flexDirection: "column", gap: 14 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
+        <div>
+          <div className="section-title" style={{ margin: 0 }}>
+            Affected App Screens — Zero-Build Wireframes ({affectedApps.length}{" "}
+            {affectedApps.length === 1 ? "app" : "apps"})
+          </div>
+          <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+            Automatically traced from this plan&apos;s architecture diff and UI-to-API dependencies
+          </div>
+        </div>
+      </div>
+
+      {affectedApps.map(({ comp, kind, matchedScreens }) => {
+        const codeInfo = space.component_code_info[comp.id];
+        const allBlueprints = blueprintsByApp[comp.id] ?? [];
+        const previewScreens =
+          matchedScreens.size > 0
+            ? allBlueprints.filter((b) => matchedScreens.has(b.surface_id))
+            : allBlueprints.slice(0, 3);
+
+        return (
+          <div key={comp.id} className="section-card" style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ fontWeight: 700, fontSize: 14 }}>{comp.component.name}</span>
+                <span className="mono" style={{ fontSize: 11.5, color: "var(--text-faint)" }}>{comp.id}</span>
+                <span className={`badge ${kind === "added" ? "emerald" : kind === "modified" ? "amber" : "indigo"}`}>
+                  {kind === "added" ? "+ Added App" : kind === "modified" ? "Modified App" : "API Impacted"}
+                </span>
+              </div>
+              <button
+                className="secondary-btn"
+                style={{ padding: "5px 10px", fontSize: 12 }}
+                onClick={() => onOpenEntity(comp.id, { tab: "screens" }, plan.id)}
+              >
+                Open Full Sitemap ({allBlueprints.length || comp.screens?.screens?.length || 0} screens) <ArrowRight size={12} />
+              </button>
+            </div>
+
+            {previewScreens.length > 0 ? (
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 12 }}>
+                {previewScreens.map((sc) => (
+                  <ScreenWireframeCard
+                    key={sc.surface_id}
+                    screen={sc}
+                    codeInfo={codeInfo}
+                    diffKind={matchedScreens.has(sc.surface_id) ? kind : kind === "impacted" ? "impacted" : undefined}
+                    compact
+                  />
+                ))}
+              </div>
+            ) : (
+              <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
+                {comp.screens?.screens?.length
+                  ? `${comp.screens.screens.length} modeled screens — run workspace refresh to extract zero-build AST wireframes.`
+                  : "No scanned screen blueprints yet for this app."}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
 
 export function PlanStudio({
   space,
@@ -648,6 +809,7 @@ export function PlanStudio({
                   </div>
                 </div>
               ) : null}
+              <AffectedScreensPanel space={space} plan={plan} onOpenEntity={onOpenEntity} />
             </div>
           )}
 

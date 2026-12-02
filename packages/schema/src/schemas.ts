@@ -347,3 +347,224 @@ export const structureEvidenceSchema: AnySchema = {
     },
   },
 };
+
+export const callGraphEvidenceSchema: AnySchema = {
+  $id: "https://groundwork.local/schema/v1/call-graph.schema.json",
+  type: "object",
+  additionalProperties: false,
+  required: ["schema_version", "repo_name", "commit", "scanned_at", "symbols", "edges", "wrappers", "logic_by_symbol"],
+  properties: {
+    schema_version: { const: 1 },
+    repo_name: { type: "string", minLength: 1 },
+    commit: { type: "string", minLength: 7 },
+    scanned_at: { type: "string", format: "date-time" },
+    symbols: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["id", "name", "kind", "file", "package_root", "lines"],
+        properties: {
+          id: { type: "string", minLength: 1 },
+          name: { type: "string", minLength: 1 },
+          kind: { enum: ["function", "method", "class", "interface", "arrow"] },
+          file: { type: "string", minLength: 1 },
+          package_root: { type: "string", minLength: 1 },
+          lines: {
+            type: "array",
+            minItems: 2,
+            maxItems: 2,
+            items: { type: "integer", minimum: 1 },
+          },
+          parent_class: { type: "string" },
+          implements: { type: "array", items: { type: "string" } },
+          di_fields: {
+            type: "object",
+            additionalProperties: { type: "string" },
+          },
+          exported: { type: "boolean" },
+        },
+      },
+    },
+    edges: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["from_symbol", "to_name", "file", "line"],
+        properties: {
+          from_symbol: { type: "string", minLength: 1 },
+          to_name: { type: "string", minLength: 1 },
+          to_symbol: { type: "string" },
+          file: { type: "string", minLength: 1 },
+          line: { type: "integer", minimum: 1 },
+          arg_literals: {
+            type: "array",
+            items: { type: ["string", "null"] },
+          },
+          resolved_via: { enum: ["direct", "import", "member", "di_interface"] },
+        },
+      },
+    },
+    wrappers: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["symbol_id", "name", "file", "url_param_index"],
+        properties: {
+          symbol_id: { type: "string", minLength: 1 },
+          name: { type: "string", minLength: 1 },
+          file: { type: "string", minLength: 1 },
+          url_param_index: { type: "integer", minimum: 0 },
+          method_hint: { type: "string" },
+        },
+      },
+    },
+    logic_by_symbol: {
+      type: "object",
+      additionalProperties: {
+        type: "array",
+        items: { type: "object" },
+      },
+    },
+  },
+};
+
+export const screenBlueprintEvidenceSchema: AnySchema = {
+  $id: "https://groundwork.local/schema/v1/screen-blueprints.schema.json",
+  type: "object",
+  additionalProperties: false,
+  required: ["schema_version", "repo_name", "commit", "scanned_at", "screens"],
+  properties: {
+    schema_version: { const: 1 },
+    repo_name: { type: "string", minLength: 1 },
+    commit: { type: "string", minLength: 7 },
+    scanned_at: { type: "string", format: "date-time" },
+    screens: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: [
+          "surface_id",
+          "route",
+          "file",
+          "package_root",
+          "framework",
+          "rendering",
+          "title",
+          "blocks",
+          "nav_links",
+          "api_calls",
+          "child_components",
+        ],
+        properties: {
+          surface_id: { type: "string", minLength: 1 },
+          route: { type: "string", minLength: 1 },
+          file: { type: "string", minLength: 1 },
+          package_root: { type: "string", minLength: 1 },
+          framework: { enum: ["nextjs-app", "nextjs-pages", "react-router", "other"] },
+          rendering: { enum: ["client", "server", "unknown"] },
+          layout_group: { type: "string" },
+          layout_files: { type: "array", items: { type: "string" } },
+          title: { type: "string" },
+          breadcrumbs: { type: "array", items: { type: "string" } },
+          tabs: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["label"],
+              properties: {
+                label: { type: "string" },
+                value: { type: "string" },
+              },
+            },
+          },
+          blocks: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["kind", "label", "component", "line"],
+              properties: {
+                kind: {
+                  enum: [
+                    "header",
+                    "tabs",
+                    "nav",
+                    "section",
+                    "table",
+                    "form",
+                    "list",
+                    "cards",
+                    "drawer",
+                    "modal",
+                    "action_bar",
+                    "cta",
+                    "component",
+                  ],
+                },
+                label: { type: "string" },
+                component: { type: "string" },
+                line: { type: "integer", minimum: 1 },
+                source_file: { type: "string" },
+                handler_prop: { type: "string" },
+                conditional: { type: "string" },
+                overlay: { type: "boolean" },
+              },
+            },
+          },
+          nav_links: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["target_route", "via", "file", "line"],
+              properties: {
+                target_route: { type: "string" },
+                target_surface_id: { type: "string" },
+                via: { enum: ["link", "router_push", "router_replace", "redirect"] },
+                label: { type: "string" },
+                file: { type: "string" },
+                line: { type: "integer", minimum: 1 },
+              },
+            },
+          },
+          api_calls: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["path", "via", "file"],
+              properties: {
+                method: { type: "string" },
+                path: { type: "string" },
+                target: { type: "string" },
+                via: { enum: ["direct", "hook", "call_graph"] },
+                file: { type: "string" },
+                line: { type: "integer", minimum: 1 },
+              },
+            },
+          },
+          child_components: {
+            type: "array",
+            items: {
+              type: "object",
+              additionalProperties: false,
+              required: ["name"],
+              properties: {
+                name: { type: "string" },
+                file: { type: "string" },
+                dynamic: { type: "boolean" },
+                overlay: { type: "boolean" },
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+};
+

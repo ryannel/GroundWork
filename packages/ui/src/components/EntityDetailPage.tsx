@@ -11,6 +11,8 @@ import {
   GitFork,
   Globe,
   Layers,
+  Layout,
+  Network,
   Server,
   ShieldAlert,
   Zap,
@@ -19,11 +21,13 @@ import { useEffect, useMemo, useState } from "react";
 import type { EntityNavOptions } from "../router";
 import type { LoadedPlanPayload, SpacePayload } from "../types";
 import { getAllScannedSurfaces, getComponentRichEndpoints, getComponentScannedSurfaces, getStoreTables, isServedApiSurface } from "../utils/spaceLookup";
+import { CallGraphView } from "./shared/CallGraphView";
 import { buildGitHubUrl, CodebaseGuideView, roleStyle } from "./shared/CodebaseGuideView";
 import { DatabaseSchemaView } from "./shared/DatabaseSchemaView";
 import { EntityLink } from "./shared/EntityLink";
 import { EntrypointsExplorer } from "./shared/entrypoints/EntrypointsExplorer";
 import { schemaDefToRows, SchemaTableView } from "./shared/SchemaTableView";
+import { ScreensExplorer } from "./shared/ScreensExplorer";
 
 interface Props {
   space: SpacePayload;
@@ -372,6 +376,16 @@ export function EntityDetailPage({
               <button className={`subtab ${tab === "overview" ? "active" : ""}`} onClick={() => changeTab("overview")}>
                 <Server size={13} /> Overview
               </button>
+              {(comp.component.kind === "app" ||
+                (codeInfo?.screens_summary?.screens_count ?? 0) > 0 ||
+                (comp.screens?.screens?.length ?? 0) > 0) && (
+                <button
+                  className={`subtab ${tab === "screens" ? "active" : ""}`}
+                  onClick={() => changeTab("screens")}
+                >
+                  <Layout size={13} /> Screens ({Math.max(codeInfo?.screens_summary?.screens_count ?? 0, comp.screens?.screens?.length ?? 0)})
+                </button>
+              )}
               {isModule && (
                 <button className={`subtab ${tab === "code" ? "active" : ""}`} onClick={() => changeTab("code")}>
                   <Compass size={13} /> Codebase Guide {zones.length > 0 ? `(${zones.length})` : ""}
@@ -391,6 +405,14 @@ export function EntityDetailPage({
                   onClick={() => changeTab("data")}
                 >
                   <Database size={13} /> Data &amp; Messages ({totalData})
+                </button>
+              )}
+              {codeInfo?.call_graph_summary && (
+                <button
+                  className={`subtab ${tab === "callgraph" ? "active" : ""}`}
+                  onClick={() => changeTab("callgraph")}
+                >
+                  <Network size={13} /> Call Graph ({codeInfo.call_graph_summary.symbols_count.toLocaleString()})
                 </button>
               )}
               {!isModule && (
@@ -717,11 +739,29 @@ export function EntityDetailPage({
               </div>
             )}
 
+            {tab === "screens" && (
+              <ScreensExplorer
+                space={space}
+                comp={comp}
+                codeInfo={codeInfo}
+                diffByEntity={diffMap}
+                onOpenCallGraph={codeInfo?.call_graph_summary ? () => changeTab("callgraph") : undefined}
+              />
+            )}
+
             {tab === "code" && (
               <CodebaseGuideView
                 comp={comp}
                 codeInfo={codeInfo}
                 orientationStats={compComplete?.orientation}
+              />
+            )}
+
+            {tab === "callgraph" && (
+              <CallGraphView
+                space={space}
+                codeInfo={codeInfo}
+                mode="component"
               />
             )}
           </div>

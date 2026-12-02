@@ -6,15 +6,18 @@ import {
   buildIndex,
   checkPlanDrift,
   computeCompleteness,
+  computeTriggerReachability,
   deriveSurfaceCountsByModule,
   discoverWorkspaces,
   evaluateComponentHandlers,
   evaluatePlanGates,
+  findTriggerSymbol,
   loadSpace,
   reconcilePlanAgainstSpace,
   resolveComponentEvidence,
   resolveSpaceDir,
 } from "@groundwork/core";
+import type { CallGraphEdge, CallGraphEvidence, CallGraphLogicNode, CallGraphSymbol, ScreenBlueprintEvidence } from "@groundwork/schema";
 import yaml from "js-yaml";
 
 export interface ServeOptions {
@@ -95,6 +98,57 @@ function serializeSpace(groundworkRoot: string, wsId: string, projectId?: string
     for (const comp of sys.components) {
       const resolved = resolveComponentEvidence(space, sys, comp);
       const surfaceCounts = deriveSurfaceCountsByModule(resolved.surfaces, resolved.package_root?.path);
+      const repoCg = resolved.home_repo ? space.evidence[resolved.home_repo]?.call_graph : undefined;
+      const pkgRoot = resolved.package_root?.path;
+      let call_graph_summary:
+        | {
+            readonly symbols_count: number;
+            readonly edges_count: number;
+            readonly di_edges_count: number;
+            readonly wrappers_count: number;
+            readonly logic_symbols_count: number;
+          }
+        | undefined;
+      if (repoCg) {
+        const compSyms =
+          pkgRoot && pkgRoot !== "."
+            ? repoCg.symbols.filter((s) => s.package_root === pkgRoot || s.file.startsWith(`${pkgRoot}/`))
+            : repoCg.symbols;
+        const compSymIds = new Set(compSyms.map((s) => s.id));
+        const compEdges = repoCg.edges.filter((e) => compSymIds.has(e.from_symbol));
+        const compWrappers = repoCg.wrappers.filter((w) => compSymIds.has(w.symbol_id));
+        const logicCount = compSyms.filter((s) => (repoCg.logic_by_symbol[s.id]?.length ?? 0) > 0).length;
+        call_graph_summary = {
+          symbols_count: compSyms.length,
+          edges_count: compEdges.length,
+          di_edges_count: compEdges.filter((e) => e.resolved_via === "di_interface").length,
+          wrappers_count: compWrappers.length,
+          logic_symbols_count: logicCount,
+        };
+      }
+      const repoScreens = resolved.home_repo ? space.evidence[resolved.home_repo]?.screens : undefined;
+      let screens_summary:
+        | {
+            readonly screens_count: number;
+            readonly nav_links_count: number;
+            readonly overlays_count: number;
+            readonly api_calls_count: number;
+          }
+        | undefined;
+      if (repoScreens && repoScreens.screens.length > 0) {
+        const compScreens =
+          pkgRoot && pkgRoot !== "."
+            ? repoScreens.screens.filter((s) => s.package_root === pkgRoot || s.file.startsWith(`${pkgRoot}/`))
+            : repoScreens.screens;
+        if (compScreens.length > 0) {
+          screens_summary = {
+            screens_count: compScreens.length,
+            nav_links_count: compScreens.reduce((acc, s) => acc + s.nav_links.length, 0),
+            overlays_count: compScreens.reduce((acc, s) => acc + s.blocks.filter((b) => b.overlay).length, 0),
+            api_calls_count: compScreens.reduce((acc, s) => acc + s.api_calls.length, 0),
+          };
+        }
+      }
       component_code_info[comp.id] = {
         home_repo: resolved.home_repo,
         home_path: resolved.home_path,
@@ -108,8 +162,36 @@ function serializeSpace(groundworkRoot: string, wsId: string, projectId?: string
         surface_counts_by_module: Object.fromEntries(surfaceCounts.entries()),
         matched_surfaces: resolved.surfaces,
         handlers_coverage: evaluateComponentHandlers(space, sys, comp),
+        ...(call_graph_summary ? { call_graph_summary } : {}),
+        ...(screens_summary ? { screens_summary } : {}),
       };
     }
+  }
+
+  // Strip heavy call_graph & screens payloads from /api/space (served on-demand via /api/call-graph & /api/screens)
+  const lightEvidence: Record<string, unknown> = {};
+  for (const [k, ev] of Object.entries(space.evidence)) {
+    const { call_graph, screens, ...rest } = ev;
+    lightEvidence[k] = {
+      ...rest,
+      ...(call_graph
+        ? {
+            call_graph_summary: {
+              symbols_count: call_graph.symbols.length,
+              edges_count: call_graph.edges.length,
+              wrappers_count: call_graph.wrappers.length,
+              logic_symbols_count: Object.keys(call_graph.logic_by_symbol).length,
+            },
+          }
+        : {}),
+      ...(screens
+        ? {
+            screens_summary: {
+              screens_count: screens.screens.length,
+            },
+          }
+        : {}),
+    };
   }
 
   return {
@@ -126,10 +208,207 @@ function serializeSpace(groundworkRoot: string, wsId: string, projectId?: string
     gaps: index.gaps,
     roles: Object.fromEntries(index.rolesByComponent.entries()),
     completeness,
-    evidence: space.evidence,
+    evidence: lightEvidence,
     component_code_info,
     problems: [...space.problems, ...index.problems],
     plans,
+  };
+}
+
+function buildCallGraphApiPayload(
+  callGraph: CallGraphEvidence,
+  repoKey: string,
+  opts: {
+    pkgRoot?: string;
+    symbolId?: string;
+    file?: string;
+    line?: number;
+    symbol?: string;
+    maxDepth: number;
+  },
+) {
+  const pkgRoot = opts.pkgRoot && opts.pkgRoot !== "." ? opts.pkgRoot : undefined;
+  const scopedSymbols = pkgRoot
+    ? callGraph.symbols.filter((s) => s.package_root === pkgRoot || s.file.startsWith(`${pkgRoot}/`))
+    : callGraph.symbols;
+  const scopedSymSet = new Set(scopedSymbols.map((s) => s.id));
+  const symById = new Map(callGraph.symbols.map((s) => [s.id, s]));
+
+  const outDegree = new Map<string, number>();
+  const inDegree = new Map<string, number>();
+  const edgesByFrom = new Map<string, CallGraphEdge[]>();
+  const edgesByTo = new Map<string, CallGraphEdge[]>();
+
+  for (const e of callGraph.edges) {
+    if (!e.to_symbol) continue;
+    outDegree.set(e.from_symbol, (outDegree.get(e.from_symbol) ?? 0) + 1);
+    inDegree.set(e.to_symbol, (inDegree.get(e.to_symbol) ?? 0) + 1);
+    const outArr = edgesByFrom.get(e.from_symbol) ?? [];
+    outArr.push(e);
+    edgesByFrom.set(e.from_symbol, outArr);
+    const inArr = edgesByTo.get(e.to_symbol) ?? [];
+    inArr.push(e);
+    edgesByTo.set(e.to_symbol, inArr);
+  }
+
+  const scopedEdges = callGraph.edges.filter((e) => scopedSymSet.has(e.from_symbol));
+  const wrapperSet = new Set(callGraph.wrappers.map((w) => w.symbol_id));
+  const scopedWrappers = callGraph.wrappers.filter((w) => scopedSymSet.has(w.symbol_id));
+
+  // DI interface -> class bindings
+  const diEdgeCountByClass = new Map<string, number>();
+  for (const e of scopedEdges) {
+    if (e.resolved_via === "di_interface" && e.to_symbol) {
+      const target = symById.get(e.to_symbol);
+      if (target?.parent_class) {
+        diEdgeCountByClass.set(target.parent_class, (diEdgeCountByClass.get(target.parent_class) ?? 0) + 1);
+      }
+    }
+  }
+  const diBindings: { interface_name: string; class_name: string; file: string; edges_count: number }[] = [];
+  for (const s of scopedSymbols) {
+    if (s.kind === "class" && s.implements) {
+      for (const iface of s.implements) {
+        if (/^I[A-Z]/.test(iface)) {
+          diBindings.push({
+            interface_name: iface,
+            class_name: s.name,
+            file: s.file,
+            edges_count: diEdgeCountByClass.get(s.name) ?? 0,
+          });
+        }
+      }
+    }
+  }
+  diBindings.sort((a, b) => b.edges_count - a.edges_count || a.interface_name.localeCompare(b.interface_name));
+
+  // Resolve requested root symbol (either explicit symbolId or file/line/symbol lookup)
+  let rootSym: CallGraphSymbol | undefined;
+  if (opts.symbolId) {
+    rootSym = symById.get(opts.symbolId);
+  } else if (opts.file) {
+    rootSym = findTriggerSymbol(
+      callGraph,
+      opts.file,
+      opts.line ? [opts.line, opts.line] : undefined,
+      opts.symbol,
+    );
+  }
+
+  // Build BFS subgraph from rootSym (bounded to 80 nodes for crisp UI rendering)
+  let subgraph:
+    | {
+        readonly root_symbol_id: string;
+        readonly nodes: readonly CallGraphSymbol[];
+        readonly edges: readonly CallGraphEdge[];
+        readonly depth_by_symbol: Readonly<Record<string, number>>;
+        readonly callers_of_root: readonly CallGraphSymbol[];
+        readonly logic_by_symbol: Readonly<Record<string, readonly CallGraphLogicNode[]>>;
+        readonly reachable_http_keys: readonly string[];
+        readonly reachable_publish_channels: readonly string[];
+        readonly has_dynamic_http_call: boolean;
+        readonly truncated: boolean;
+      }
+    | undefined;
+
+  if (rootSym) {
+    const MAX_NODES = 80;
+    const depthBySym: Record<string, number> = {};
+    const visitedNodes: CallGraphSymbol[] = [];
+    const subEdges: CallGraphEdge[] = [];
+    const seenEdge = new Set<string>();
+    const queue: Array<{ id: string; depth: number }> = [{ id: rootSym.id, depth: 0 }];
+    let truncated = false;
+
+    while (queue.length > 0) {
+      const { id, depth } = queue.shift()!;
+      if (depthBySym[id] !== undefined) continue;
+      if (visitedNodes.length >= MAX_NODES) {
+        truncated = true;
+        break;
+      }
+      const sym = symById.get(id);
+      if (!sym) continue;
+      depthBySym[id] = depth;
+      visitedNodes.push(sym);
+
+      if (depth < opts.maxDepth) {
+        for (const e of edgesByFrom.get(id) ?? []) {
+          if (!e.to_symbol) continue;
+          const ek = `${e.from_symbol}|${e.to_symbol}|${e.line}`;
+          if (!seenEdge.has(ek)) {
+            seenEdge.add(ek);
+            subEdges.push(e);
+          }
+          if (depthBySym[e.to_symbol] === undefined) {
+            queue.push({ id: e.to_symbol, depth: depth + 1 });
+          }
+        }
+      }
+    }
+
+    const includedSet = new Set(visitedNodes.map((n) => n.id));
+    const filteredEdges = subEdges.filter((e) => e.to_symbol && includedSet.has(e.to_symbol));
+    const callersOfRoot = (edgesByTo.get(rootSym.id) ?? [])
+      .map((e) => symById.get(e.from_symbol))
+      .filter((s): s is CallGraphSymbol => Boolean(s))
+      .filter((s, i, arr) => arr.findIndex((x) => x.id === s.id) === i)
+      .slice(0, 20);
+
+    const subLogic: Record<string, readonly CallGraphLogicNode[]> = {};
+    for (const n of visitedNodes) {
+      const l = callGraph.logic_by_symbol[n.id];
+      if (l && l.length > 0) subLogic[n.id] = l;
+    }
+
+    const reach = computeTriggerReachability(callGraph, rootSym.id, opts.maxDepth);
+    subgraph = {
+      root_symbol_id: rootSym.id,
+      nodes: visitedNodes,
+      edges: filteredEdges,
+      depth_by_symbol: depthBySym,
+      callers_of_root: callersOfRoot,
+      logic_by_symbol: subLogic,
+      reachable_http_keys: [...reach.reachableHttpKeys].sort(),
+      reachable_publish_channels: [...reach.reachablePublishChannels].sort(),
+      has_dynamic_http_call: reach.hasDynamicHttpCall,
+      truncated,
+    };
+  }
+
+  // Compact symbol catalog for component-level explorer (functions/methods/arrows sorted by connectivity)
+  const symbolCatalog = scopedSymbols
+    .filter((s) => s.kind === "function" || s.kind === "method" || s.kind === "arrow")
+    .map((s) => ({
+      id: s.id,
+      name: s.parent_class ? `${s.parent_class}.${s.name}` : s.name,
+      kind: s.kind,
+      file: s.file,
+      lines: s.lines,
+      exported: Boolean(s.exported),
+      out_degree: outDegree.get(s.id) ?? 0,
+      in_degree: inDegree.get(s.id) ?? 0,
+      has_logic: (callGraph.logic_by_symbol[s.id]?.length ?? 0) > 0,
+      is_wrapper: wrapperSet.has(s.id),
+    }))
+    .sort((a, b) => Number(b.has_logic) - Number(a.has_logic) || b.out_degree - a.out_degree || a.name.localeCompare(b.name))
+    .slice(0, 400);
+
+  return {
+    available: true,
+    repo_key: repoKey,
+    commit: callGraph.commit,
+    stats: {
+      symbols_count: scopedSymbols.length,
+      edges_count: scopedEdges.length,
+      di_edges_count: scopedEdges.filter((e) => e.resolved_via === "di_interface").length,
+      wrappers_count: scopedWrappers.length,
+      logic_symbols_count: scopedSymbols.filter((s) => (callGraph.logic_by_symbol[s.id]?.length ?? 0) > 0).length,
+    },
+    wrappers: scopedWrappers,
+    di_bindings: diBindings.slice(0, 100),
+    symbol_catalog: symbolCatalog,
+    ...(subgraph ? { subgraph } : {}),
   };
 }
 
@@ -292,6 +571,96 @@ export function startServer(options: ServeOptions): http.Server {
         }
         const payload = serializeSpace(groundworkRoot, chosenId, projectId);
         sendJson(res, 200, payload);
+        return;
+      }
+
+      if (pathname === "/api/call-graph") {
+        const wsId = reqUrl.searchParams.get("workspace") ?? "";
+        const projectId = reqUrl.searchParams.get("project") ?? undefined;
+        const repoKey = reqUrl.searchParams.get("repo") ?? "";
+        const pkgRoot = reqUrl.searchParams.get("pkgRoot") ?? undefined;
+        const symbolId = reqUrl.searchParams.get("symbolId") ?? undefined;
+        const file = reqUrl.searchParams.get("file") ?? undefined;
+        const lineParam = reqUrl.searchParams.get("line");
+        const line = lineParam ? Number.parseInt(lineParam, 10) || undefined : undefined;
+        const symbol = reqUrl.searchParams.get("symbol") ?? undefined;
+        const maxDepth = Math.min(10, Math.max(1, Number.parseInt(reqUrl.searchParams.get("depth") ?? "6", 10) || 6));
+
+        const workspaces = discoverWorkspaces(groundworkRoot);
+        const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
+        if (!ws) {
+          sendJson(res, 404, { error: "Workspace not found" });
+          return;
+        }
+        const effectiveProject = projectId ?? (ws.mode === "multi-project" ? ws.projects[0] : undefined);
+        const spaceDir = resolveSpaceDir(ws, effectiveProject);
+        if (!repoKey || repoKey.includes("..") || repoKey.includes("/")) {
+          sendJson(res, 200, { available: false, reason: "No repository linked to this component." });
+          return;
+        }
+        const cgPath = path.join(spaceDir, "evidence", repoKey, "call-graph.json");
+        if (!fs.existsSync(cgPath)) {
+          sendJson(res, 200, {
+            available: false,
+            repo_key: repoKey,
+            reason: `No evidence/${repoKey}/call-graph.json yet. Run \`groundwork workspace refresh ${ws.id} --repo ${repoKey}\`.`,
+          });
+          return;
+        }
+        const raw = fs.readFileSync(cgPath, "utf8");
+        const callGraph = JSON.parse(raw) as CallGraphEvidence;
+        const payload = buildCallGraphApiPayload(callGraph, repoKey, {
+          pkgRoot,
+          symbolId,
+          file,
+          line,
+          symbol,
+          maxDepth,
+        });
+        sendJson(res, 200, payload);
+        return;
+      }
+
+      if (pathname === "/api/screens") {
+        const wsId = reqUrl.searchParams.get("workspace") ?? "";
+        const projectId = reqUrl.searchParams.get("project") ?? undefined;
+        const repoKey = reqUrl.searchParams.get("repo") ?? "";
+        const pkgRoot = reqUrl.searchParams.get("pkgRoot") ?? undefined;
+
+        const workspaces = discoverWorkspaces(groundworkRoot);
+        const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
+        if (!ws) {
+          sendJson(res, 404, { error: "Workspace not found" });
+          return;
+        }
+        const effectiveProject = projectId ?? (ws.mode === "multi-project" ? ws.projects[0] : undefined);
+        const spaceDir = resolveSpaceDir(ws, effectiveProject);
+        if (!repoKey || repoKey.includes("..") || repoKey.includes("/")) {
+          sendJson(res, 200, { available: false, screens: [], reason: "No repository linked to this component." });
+          return;
+        }
+        const screensPath = path.join(spaceDir, "evidence", repoKey, "screens.json");
+        if (!fs.existsSync(screensPath)) {
+          sendJson(res, 200, {
+            available: false,
+            repo_key: repoKey,
+            screens: [],
+            reason: `No evidence/${repoKey}/screens.json yet. Run \`groundwork workspace refresh ${ws.id} --repo ${repoKey}\`.`,
+          });
+          return;
+        }
+        const raw = fs.readFileSync(screensPath, "utf8");
+        const parsed = JSON.parse(raw) as ScreenBlueprintEvidence;
+        const scoped =
+          pkgRoot && pkgRoot !== "."
+            ? parsed.screens.filter((s) => s.package_root === pkgRoot || s.file.startsWith(`${pkgRoot}/`))
+            : parsed.screens;
+        sendJson(res, 200, {
+          available: true,
+          repo_key: repoKey,
+          commit: parsed.commit,
+          screens: scoped,
+        });
         return;
       }
 

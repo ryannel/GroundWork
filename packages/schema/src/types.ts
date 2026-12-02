@@ -223,3 +223,157 @@ export interface StructureEvidence {
   readonly workspace_harnesses?: readonly StructureEntrypoint[];
   readonly packages: readonly PackageStructure[];
 }
+
+// ── Zero-Build AST Call Graph & Logic Evidence (call-graph.json) ────────────
+
+export type CallGraphSymbolKind = "function" | "method" | "class" | "interface" | "arrow";
+
+export interface CallGraphSymbol {
+  /** Deterministic ID within the repo, e.g. "src/orders.ts::OrderService.create" */
+  readonly id: string;
+  readonly name: string;
+  readonly kind: CallGraphSymbolKind;
+  readonly file: string;
+  readonly package_root: string;
+  readonly lines: readonly [number, number];
+  readonly parent_class?: string;
+  readonly implements?: readonly string[];
+  readonly di_fields?: Readonly<Record<string, string>>;
+  readonly exported?: boolean;
+}
+
+export interface CallGraphEdge {
+  readonly from_symbol: string;
+  readonly to_name: string;
+  readonly to_symbol?: string;
+  readonly file: string;
+  readonly line: number;
+  readonly arg_literals?: readonly (string | null)[];
+  readonly resolved_via?: "direct" | "import" | "member" | "di_interface";
+}
+
+export interface HttpWrapperDef {
+  readonly symbol_id: string;
+  readonly name: string;
+  readonly file: string;
+  readonly url_param_index: number;
+  readonly method_hint?: string;
+}
+
+export type CallGraphLogicKind =
+  | "call"
+  | "http_call"
+  | "publish"
+  | "db_read"
+  | "db_write"
+  | "return"
+  | "throw"
+  | "if"
+  | "try"
+  | "each"
+  | "parallel"
+  | "transaction";
+
+export interface CallGraphLogicNode {
+  readonly kind: CallGraphLogicKind;
+  readonly line: number;
+  readonly end_line?: number;
+  readonly condition?: string;
+  readonly target?: string;
+  readonly surface_id?: string;
+  readonly then?: readonly CallGraphLogicNode[];
+  readonly else?: readonly CallGraphLogicNode[];
+  readonly finally?: readonly CallGraphLogicNode[];
+  readonly lanes?: readonly (readonly CallGraphLogicNode[])[];
+}
+
+export interface CallGraphEvidence {
+  readonly schema_version: SchemaVersion;
+  readonly repo_name: string;
+  readonly commit: string;
+  readonly scanned_at: string;
+  readonly symbols: readonly CallGraphSymbol[];
+  readonly edges: readonly CallGraphEdge[];
+  readonly wrappers: readonly HttpWrapperDef[];
+  readonly logic_by_symbol: Readonly<Record<string, readonly CallGraphLogicNode[]>>;
+}
+
+// ── Zero-Build App Screen Blueprints & Wireframes (screens.json) ────────────
+
+export type ScreenBlockKind =
+  | "header"
+  | "tabs"
+  | "nav"
+  | "section"
+  | "table"
+  | "form"
+  | "list"
+  | "cards"
+  | "drawer"
+  | "modal"
+  | "action_bar"
+  | "cta"
+  | "component";
+
+export interface ScreenBlueprintBlock {
+  readonly kind: ScreenBlockKind;
+  readonly label: string;
+  readonly component: string;
+  readonly line: number;
+  readonly source_file?: string;
+  readonly handler_prop?: string;
+  readonly conditional?: string;
+  readonly overlay?: boolean;
+}
+
+export interface ScreenNavLink {
+  readonly target_route: string;
+  readonly target_surface_id?: string;
+  readonly via: "link" | "router_push" | "router_replace" | "redirect";
+  readonly label?: string;
+  readonly file: string;
+  readonly line: number;
+}
+
+export interface ScreenApiCall {
+  readonly method?: string;
+  readonly path: string;
+  readonly target?: string;
+  readonly via: "direct" | "hook" | "call_graph";
+  readonly file: string;
+  readonly line?: number;
+}
+
+export interface ScreenChildComponent {
+  readonly name: string;
+  readonly file?: string;
+  readonly dynamic?: boolean;
+  readonly overlay?: boolean;
+}
+
+export interface ScreenBlueprint {
+  readonly surface_id: string;
+  readonly route: string;
+  readonly file: string;
+  readonly package_root: string;
+  readonly framework: "nextjs-app" | "nextjs-pages" | "react-router" | "other";
+  readonly rendering: "client" | "server" | "unknown";
+  readonly layout_group?: string;
+  readonly layout_files?: readonly string[];
+  readonly title: string;
+  readonly breadcrumbs?: readonly string[];
+  readonly tabs?: readonly { readonly label: string; readonly value?: string }[];
+  readonly blocks: readonly ScreenBlueprintBlock[];
+  readonly nav_links: readonly ScreenNavLink[];
+  readonly api_calls: readonly ScreenApiCall[];
+  readonly child_components: readonly ScreenChildComponent[];
+}
+
+export interface ScreenBlueprintEvidence {
+  readonly schema_version: SchemaVersion;
+  readonly repo_name: string;
+  readonly commit: string;
+  readonly scanned_at: string;
+  readonly screens: readonly ScreenBlueprint[];
+}
+

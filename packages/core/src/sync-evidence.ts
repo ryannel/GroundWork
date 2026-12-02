@@ -131,7 +131,7 @@ function syncComponentStoresAndTopics(
               name: c.name,
               type: String(c.type ?? "text").toLowerCase(),
               ...(c.required ? { required: true } : {}),
-              ...(c.notes ? { notes: c.notes } : {}),
+              ...(c.notes ? { note: c.notes } : {}),
             }))
           : [{ id: "id", name: "id", type: "text", required: true }];
       newRecords.push({

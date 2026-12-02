@@ -1,6 +1,13 @@
 import { Ajv, type ErrorObject, type ValidateFunction } from "ajv";
 import addFormatsModule from "ajv-formats";
-import { citeAnchorsSchema, repositoryPinSchema, structureEvidenceSchema, surfaceInventorySchema } from "./schemas.js";
+import {
+  callGraphEvidenceSchema,
+  citeAnchorsSchema,
+  repositoryPinSchema,
+  screenBlueprintEvidenceSchema,
+  structureEvidenceSchema,
+  surfaceInventorySchema,
+} from "./schemas.js";
 import {
   componentFileSchema,
   contractsFileSchema,
@@ -61,6 +68,8 @@ export const validateRepositoryPin = makeValidator(ajv.compile(repositoryPinSche
 export const validateSurfaceInventory = makeValidator(ajv.compile(surfaceInventorySchema));
 export const validateCiteAnchors = makeValidator(ajv.compile(citeAnchorsSchema));
 export const validateStructureEvidence = makeValidator(ajv.compile(structureEvidenceSchema));
+export const validateCallGraphEvidence = makeValidator(ajv.compile(callGraphEvidenceSchema));
+export const validateScreenBlueprintEvidence = makeValidator(ajv.compile(screenBlueprintEvidenceSchema));
 
 export const validateWorkspacePointer = makeValidator(ajv.compile(workspacePointerSchema));
 export const validateWorkspaceFile = makeValidator(ajv.compile(workspaceFileSchema));
