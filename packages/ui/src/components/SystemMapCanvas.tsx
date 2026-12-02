@@ -130,6 +130,7 @@ interface Props {
   onCollapseAll?: () => void;
   diffByEntity?: ReadonlyMap<string, "added" | "modified" | "removed">;
   toolbarExtra?: React.ReactNode;
+  fullscreenSide?: React.ReactNode;
 }
 
 function plural(n: number, singular: string, pluralWord = `${singular}s`): string {
@@ -185,13 +186,14 @@ function NodeIcon({ kind }: { kind: GraphNodeMeta["kind"] }) {
   }
 }
 
-type EdgeLayer = "sync" | "async" | "data" | "depends";
+type EdgeLayer = "sync" | "async" | "data" | "depends" | "unresolved";
 
 function edgeLayerOf(kind: string): EdgeLayer | null {
   switch (kind) {
     case "call":
-    case "unresolved_call":
       return "sync";
+    case "unresolved_call":
+      return "unresolved";
     case "publish":
     case "consume":
       return "async";
@@ -225,6 +227,7 @@ export function SystemMapCanvas({
   onCollapseAll,
   diffByEntity,
   toolbarExtra,
+  fullscreenSide,
 }: Props) {
   const [nodes, setNodes] = useState<PositionedNode[]>([]);
   const [routedEdges, setRoutedEdges] = useState<PositionedEdge[]>([]);
@@ -250,8 +253,11 @@ export function SystemMapCanvas({
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [isCompactLod, setIsCompactLod] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [searchMatchIdx, setSearchMatchIdx] = useState(-1);
   const [focusTarget, setFocusTarget] = useState<ViewportFocusTarget | null>(null);
-  const [layoutSeq, setLayoutSeq] = useState(0);
+  const [fitSeq, setFitSeq] = useState(0);
+  const pendingFocusIdRef = useRef<string | null>(null);
+  const needsAutoFitRef = useRef(true);
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
   const [legendMenuOpen, setLegendMenuOpen] = useState(false);
   const displayMenuRef = useRef<HTMLDivElement>(null);
@@ -287,6 +293,28 @@ export function SystemMapCanvas({
       setFocusedSystemId(null);
     }
   }, [systems, focusedSystemId]);
+
+  // Auto-fit viewport on workspace switch or entering/exiting Focus mode,
+  // but preserve pan & zoom when expanding/collapsing individual nodes or toggling display options.
+  useEffect(() => {
+    needsAutoFitRef.current = true;
+  }, [systems, focusedSystemId]);
+
+  // If a system or child entity is selected externally (e.g., from Domain Inspector or Search),
+  // ensure its containing domain is expanded so it is visible on the canvas.
+  useEffect(() => {
+    if (!selectedId || selectedId.startsWith("edge:") || selectedId.startsWith("domain:") || selectedId.startsWith("unit:")) return;
+    const ownerSys = systems.find(
+      (s) =>
+        s.id === selectedId ||
+        s.components.some((c) => c.id === selectedId) ||
+        s.stores.some((st) => st.id === selectedId) ||
+        s.topics.some((t) => t.id === selectedId),
+    );
+    if (!ownerSys) return;
+    const domId = ownerSys.system.domain ?? "domain:general";
+    setExpandedDomains((curr) => (curr.has(domId) ? curr : new Set([...curr, domId])));
+  }, [selectedId, systems]);
 
   // Reset hover and 1-hop state when selection is cleared
   useEffect(() => {
@@ -458,6 +486,7 @@ export function SystemMapCanvas({
   const visibleModel = useMemo(() => {
     const metaById = new Map<string, GraphNodeMeta>();
     const compToVisible = new Map<string, string>();
+    const dockedOwnerById = new Map<string, string>();
     const elkChildren: Array<Record<string, unknown>> = [];
     let hiddenSupportCount = 0;
 
@@ -991,7 +1020,17 @@ export function SystemMapCanvas({
       count: e.count,
     }));
 
-    return { metaById, elkChildren, elkEdges, hiddenSupportCount, useDomainContainers };
+    for (const [nodeId, meta] of metaById) {
+      if (meta.docked) {
+        for (const d of meta.docked) {
+          if (!dockedOwnerById.has(d.id)) {
+            dockedOwnerById.set(d.id, nodeId);
+          }
+        }
+      }
+    }
+
+    return { metaById, compToVisible, dockedOwnerById, elkChildren, elkEdges, hiddenSupportCount, useDomainContainers };
   }, [systems, externals, unassignedStores, unassignedTopics, edges, expandedDomains, expandedSystems, expandedUnits, focusedSystemId, focusedNeighborIds, showExternals, hideSupportModules, connectedEntityIds, compactInfra, hideLibraries, hiddenEdgeLayers, diffByEntity, scannedTableNames, componentCodeInfo, incomingCountByComp, directDepsOnly]);
 
   useEffect(() => {
@@ -1085,7 +1124,19 @@ export function SystemMapCanvas({
 
       setNodes(positioned);
       setRoutedEdges(routed);
-      setLayoutSeq((s) => s + 1);
+      if (needsAutoFitRef.current && positioned.length > 0) {
+        needsAutoFitRef.current = false;
+        setFitSeq((s) => s + 1);
+      }
+      if (pendingFocusIdRef.current) {
+        const wantId = pendingFocusIdRef.current;
+        const resolvedId = visibleModel.dockedOwnerById.get(wantId) ?? visibleModel.compToVisible.get(wantId) ?? wantId;
+        const matchNode = positioned.find((n) => n.id === resolvedId);
+        if (matchNode) {
+          pendingFocusIdRef.current = null;
+          setFocusTarget({ x: matchNode.x, y: matchNode.y, width: matchNode.width, height: matchNode.height, seq: Date.now() });
+        }
+      }
     });
 
     return () => {
@@ -1158,22 +1209,44 @@ export function SystemMapCanvas({
     return posById;
   }, [routedEdges]);
 
+  // Resolve docked stores/topics/libraries to their owning visible node so 1-Hop and Spotlight work on docked chips
+  const effectiveSelectedId = useMemo(() => {
+    if (!selectedId) return null;
+    if (selectedId.startsWith("edge:")) return selectedId;
+    return visibleModel.dockedOwnerById.get(selectedId) ?? selectedId;
+  }, [selectedId, visibleModel.dockedOwnerById]);
+
+  // If the Inspector Drawer opens and covers a right-side selected card, gently pan it back into view
+  useEffect(() => {
+    if (!effectiveSelectedId || effectiveSelectedId.startsWith("edge:")) return;
+    const node = nodes.find((n) => n.id === effectiveSelectedId);
+    if (!node) return;
+    setFocusTarget({
+      x: node.x,
+      y: node.y,
+      width: node.width,
+      height: node.height,
+      onlyIfOffscreen: true,
+      seq: Date.now(),
+    });
+  }, [effectiveSelectedId]);
+
   const egoSet = useMemo(() => {
-    if (!isolateEgo || !selectedId) return null;
-    const set = new Set<string>([selectedId]);
+    if (!isolateEgo || !effectiveSelectedId || effectiveSelectedId.startsWith("edge:")) return null;
+    const set = new Set<string>([effectiveSelectedId]);
     for (const e of routedEdges) {
-      if (e.from === selectedId || e.to === selectedId) {
+      if (e.from === effectiveSelectedId || e.to === effectiveSelectedId) {
         set.add(e.from);
         set.add(e.to);
       }
     }
     return set;
-  }, [isolateEgo, selectedId, routedEdges]);
+  }, [isolateEgo, effectiveSelectedId, routedEdges]);
 
   // Unified spotlight: keeps nodes and edges consistent across hover and selection
   const spotlight = useMemo(
-    () => computeMapSpotlight(hoveredId, hoveredEdgeId, selectedId, routedEdges),
-    [hoveredId, hoveredEdgeId, selectedId, routedEdges],
+    () => computeMapSpotlight(hoveredId, hoveredEdgeId, effectiveSelectedId, routedEdges),
+    [hoveredId, hoveredEdgeId, effectiveSelectedId, routedEdges],
   );
   const hoverSpotlightSet = spotlight.nodeSpotlightSet;
 
@@ -1223,31 +1296,103 @@ export function SystemMapCanvas({
     if (selectedId) onClearSelection?.();
   }, [selectedId, onClearSelection]);
 
-  // Quick search filter across visible cards
+  const selectOrToggle = useCallback(
+    (id: string) => {
+      if (selectedId === id && onClearSelection) {
+        onClearSelection();
+      } else {
+        onSelect(id);
+      }
+    },
+    [selectedId, onSelect, onClearSelection],
+  );
+
+  // Quick search across ALL entities (including inside collapsed domains & systems)
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const searchMatchIds = useMemo(() => {
+  const allSearchMatches = useMemo(() => {
     if (!normalizedQuery) return null;
-    const matches = new Set<string>();
-    for (const n of nodes) {
-      if (n.isContainer) continue;
-      if (
-        n.meta.title.toLowerCase().includes(normalizedQuery) ||
-        n.id.toLowerCase().includes(normalizedQuery) ||
-        (n.meta.subtitle && n.meta.subtitle.toLowerCase().includes(normalizedQuery)) ||
-        n.meta.docked?.some((d) => d.title.toLowerCase().includes(normalizedQuery))
-      ) {
-        matches.add(n.id);
+    const hits: Array<{ id: string; visibleId: string; domainId?: string; systemId?: string }> = [];
+    const seen = new Set<string>();
+    const matchesText = (...vals: Array<string | undefined>) =>
+      vals.some((v) => v && v.toLowerCase().includes(normalizedQuery));
+
+    const pushHit = (id: string, domainId?: string, systemId?: string) => {
+      if (seen.has(id)) return;
+      seen.add(id);
+      const visibleId = visibleModel.dockedOwnerById.get(id) ?? visibleModel.compToVisible.get(id) ?? id;
+      hits.push({ id, visibleId, domainId, systemId });
+    };
+
+    for (const sys of systems) {
+      const domId = sys.system.domain ?? "domain:general";
+      if (matchesText(formatDomainLabel(domId), domId)) {
+        pushHit(domId, domId);
+      }
+      if (matchesText(sys.system.name, sys.id, sys.system.purpose)) {
+        pushHit(sys.id, domId);
+      }
+      for (const c of sys.components) {
+        if (matchesText(c.component.name, c.id, c.component.does, c.component.tech)) {
+          pushHit(c.id, domId, sys.id);
+        }
+      }
+      for (const s of sys.stores) {
+        if (matchesText(s.name, s.id, s.tech, s.notes)) {
+          pushHit(s.id, domId, sys.id);
+        }
+      }
+      for (const t of sys.topics) {
+        if (matchesText(t.name, t.id, t.tech)) {
+          pushHit(t.id, domId, sys.id);
+        }
       }
     }
-    return matches;
-  }, [normalizedQuery, nodes]);
+    for (const ext of externals) {
+      if (matchesText(ext.external.name, ext.id, ext.external.summary)) {
+        pushHit(ext.id);
+      }
+    }
+    for (const st of unassignedStores) {
+      if (matchesText(st.name, st.id, st.notes)) pushHit(st.id);
+    }
+    for (const top of unassignedTopics) {
+      if (matchesText(top.name, top.id, top.tech)) pushHit(top.id);
+    }
+    return hits;
+  }, [normalizedQuery, systems, externals, unassignedStores, unassignedTopics, visibleModel.compToVisible, visibleModel.dockedOwnerById]);
 
-  const jumpToFirstMatch = () => {
-    if (!searchMatchIds || searchMatchIds.size === 0) return;
-    const first = nodes.find((n) => searchMatchIds.has(n.id));
-    if (!first) return;
-    onSelect(first.id);
-    setFocusTarget({ x: first.x, y: first.y, width: first.width, height: first.height, seq: Date.now() });
+  useEffect(() => {
+    setSearchMatchIdx(-1);
+  }, [normalizedQuery]);
+
+  const searchMatchIds = useMemo(() => {
+    if (!allSearchMatches) return null;
+    const visibleMatches = new Set<string>();
+    for (const h of allSearchMatches) {
+      visibleMatches.add(h.visibleId);
+    }
+    return visibleMatches;
+  }, [allSearchMatches]);
+
+  const jumpToSearchMatch = (delta = 1) => {
+    if (!allSearchMatches || allSearchMatches.length === 0) return;
+    const base = searchMatchIdx < 0 ? (delta >= 0 ? -1 : 0) : searchMatchIdx;
+    const idx = (base + delta + allSearchMatches.length) % allSearchMatches.length;
+    setSearchMatchIdx(idx);
+    const hit = allSearchMatches[idx]!;
+    if (hit.domainId && !expandedDomains.has(hit.domainId)) {
+      setExpandedDomains((prev) => new Set([...prev, hit.domainId!]));
+    }
+    if (hit.systemId && !expandedSystems.has(hit.systemId) && focusedSystemId !== hit.systemId) {
+      onToggleExpand(hit.systemId);
+    }
+    onSelect(hit.id);
+    const existing = nodes.find((n) => n.id === hit.visibleId && (!hit.systemId || n.id === hit.id || visibleModel.dockedOwnerById.get(hit.id) === n.id));
+    if (existing) {
+      setFocusTarget({ x: existing.x, y: existing.y, width: existing.width, height: existing.height, seq: Date.now() });
+    } else {
+      pendingFocusIdRef.current = hit.id;
+    }
   };
 
   const minimapItems = useMemo<MinimapItem[]>(
@@ -1288,22 +1433,24 @@ export function SystemMapCanvas({
   const anyExpandedNow = focusedSystemId !== null || expandedSystems.size > 0;
   const hasLibraries = systems.some((s) => s.components.some((c) => c.component.kind === "module"));
   const hasDependsEdges = edges.some((e) => e.kind === "depends");
+  const hasUnresolvedEdges = edges.some((e) => e.kind === "unresolved_call");
   const focusedSystem = focusedSystemId ? systems.find((s) => s.id === focusedSystemId) : null;
 
   return (
     <InteractiveViewport
       bounds={bounds}
-      fitKey={layoutSeq}
+      fitKey={fitSeq}
       minZoom={0.12}
       maxFitZoom={1.04}
       focusTarget={focusTarget}
       minimapItems={minimapItems}
+      fullscreenSide={fullscreenSide}
       onBackgroundClick={handleBackgroundClick}
       onMouseOver={handleCanvasMouseOver}
       onMouseLeave={handleCanvasMouseLeave}
       onPanOrZoom={handleCanvasMouseLeave}
       onZoomChange={handleZoomChange}
-      hint="Two-finger pan · Pinch to zoom · Click empty canvas or Esc to deselect · Double-click any card for full view"
+      hint="Click any card to select & highlight relationships · Double-click containers to expand, leaves for full view · Two-finger pan · Pinch to zoom · Esc to deselect"
       breadcrumb={
         <div className="canvas-breadcrumb">
           <button
@@ -1360,7 +1507,7 @@ export function SystemMapCanvas({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter") jumpToFirstMatch();
+                if (e.key === "Enter") jumpToSearchMatch(e.shiftKey ? -1 : 1);
                 if (e.key === "Escape") setSearchQuery("");
               }}
               placeholder="Find node…"
@@ -1368,7 +1515,9 @@ export function SystemMapCanvas({
             />
             {searchQuery && (
               <>
-                <span className="canvas-search-count">{searchMatchIds?.size ?? 0}</span>
+                <span className="canvas-search-count" title="Press Enter for next match, Shift+Enter for previous">
+                  {allSearchMatches?.length ?? 0}
+                </span>
                 <button type="button" className="canvas-search-clear" onClick={() => setSearchQuery("")} title="Clear filter">
                   <X size={11} />
                 </button>
@@ -1661,21 +1810,19 @@ export function SystemMapCanvas({
                 <span>Data Access</span>
                 {!hiddenEdgeLayers.has("data") && <Check size={12} className="gw-popover-check" />}
               </button>
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 8,
-                  padding: "6px 10px",
-                  fontSize: 12,
-                  color: "var(--text-faint)",
-                  borderTop: "1px solid var(--border)",
-                  marginTop: 2,
-                }}
-              >
-                <span className="legend-line" style={{ borderTop: "2px dotted #d97706" }} />
-                <span>Unresolved</span>
-              </div>
+              {hasUnresolvedEdges && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={!hiddenEdgeLayers.has("unresolved")}
+                  className={`gw-popover-item ${!hiddenEdgeLayers.has("unresolved") ? "active" : ""}`}
+                  onClick={() => toggleEdgeLayer("unresolved")}
+                >
+                  <span className="legend-line" style={{ borderTop: "2px dotted #d97706" }} />
+                  <span>Unresolved</span>
+                  {!hiddenEdgeLayers.has("unresolved") && <Check size={12} className="gw-popover-check" />}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -1713,7 +1860,17 @@ export function SystemMapCanvas({
                     />
                     <foreignObject x={n.x} y={n.y} width={n.width} height={headerH}>
                       {isDomain ? (
-                        <div className="domain-container-header" data-no-pan>
+                        <div
+                          className="domain-container-header"
+                          data-no-pan
+                          data-node-id={n.id}
+                          style={{ cursor: "pointer" }}
+                          onClick={() => selectOrToggle(n.id)}
+                          onDoubleClick={() => {
+                            if (n.meta.expandable) toggleDomain(n.id);
+                          }}
+                          title={`${n.meta.title} — Click to select & highlight relationships${n.meta.expandable ? " · Double-click to collapse" : ""}`}
+                        >
                           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
                             <LayoutGrid size={12} color="var(--accent)" style={{ flexShrink: 0 }} />
                             <span className="domain-container-title">{n.meta.title}</span>
@@ -1735,23 +1892,27 @@ export function SystemMapCanvas({
                       ) : (
                         <div
                           data-no-pan
+                          data-node-id={n.id}
                           style={{
                             display: "flex",
                             flexDirection: "column",
                             justifyContent: "center",
                             gap: 4,
                             padding: "8px 14px",
-                            cursor: isUnit ? "default" : "pointer",
+                            cursor: "pointer",
                             width: "100%",
                             height: "100%",
                           }}
-                          onClick={() => {
-                            if (!isUnit) onSelect(n.id);
-                          }}
+                          onClick={() => selectOrToggle(n.id)}
                           onDoubleClick={() => {
-                            if (!isUnit) onOpenFullView?.(n.id);
+                            if (isUnit) toggleUnit(n.id);
+                            else onOpenFullView?.(n.id);
                           }}
-                          title={isUnit ? `${n.meta.title} — conceptual service group` : `${n.meta.title} (${n.id}) — Click to inspect · Double-click for full view`}
+                          title={
+                            isUnit
+                              ? `${n.meta.title} — Click to select · Double-click to collapse`
+                              : `${n.meta.title} (${n.id}) — Click to select · Double-click for full view`
+                          }
                         >
                           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, width: "100%" }}>
                             <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0, flex: 1 }}>
@@ -2046,28 +2207,26 @@ export function SystemMapCanvas({
                     <div
                       className={classes}
                       data-node-id={n.id}
-                      onClick={() => {
-                        if (n.meta.isDomain) toggleDomain(n.id);
-                        else if (n.meta.isUnit) toggleUnit(n.id);
-                        else onSelect(n.id);
-                      }}
+                      onClick={() => selectOrToggle(n.id)}
                       onDoubleClick={() => {
                         if (n.meta.isDomain) {
-                          return;
+                          toggleDomain(n.id);
+                        } else if (n.meta.isUnit) {
+                          toggleUnit(n.id);
                         } else if (n.meta.kind === "system" && n.meta.expandable) {
-                          setFocusedSystemId(n.id);
-                        } else if (!n.meta.isUnit) {
+                          onToggleExpand(n.id);
+                        } else {
                           onOpenFullView?.(n.id);
                         }
                       }}
                       title={
                         n.meta.isDomain
-                          ? "Click to expand domain and show its systems"
-                          : n.meta.kind === "system" && n.meta.expandable
-                            ? "Click to inspect · Double-click to focus this system"
-                            : n.meta.isUnit
-                              ? "Click to expand grouped repos"
-                              : "Click to inspect · Double-click for full view"
+                          ? "Click to select & highlight relationships · Double-click to expand domain"
+                          : n.meta.isUnit
+                            ? "Click to select & highlight relationships · Double-click to expand service group"
+                            : n.meta.kind === "system" && n.meta.expandable
+                              ? "Click to select & highlight relationships · Double-click to expand system"
+                              : "Click to select & highlight relationships · Double-click for full view"
                       }
                     >
                       <div>
@@ -2075,11 +2234,29 @@ export function SystemMapCanvas({
                           <span className="node-kind">
                             <NodeIcon kind={n.meta.kind} /> {n.meta.kind === "unit" ? "service group" : n.meta.kind}
                           </span>
-                          {n.meta.badge && (
-                            <span className={`badge ${n.meta.mapped === false || n.meta.kind === "unassigned" ? "amber" : ""}`}>
-                              {n.meta.badge}
-                            </span>
-                          )}
+                          <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                            {n.meta.badge && (
+                              <span className={`badge ${n.meta.mapped === false || n.meta.kind === "unassigned" ? "amber" : ""}`}>
+                                {n.meta.badge}
+                              </span>
+                            )}
+                            {isCompactLod && n.meta.expandable && (
+                              <button
+                                type="button"
+                                className="expand-btn"
+                                style={{ padding: "2px 5px" }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (n.meta.isDomain) toggleDomain(n.id);
+                                  else if (n.meta.isUnit) toggleUnit(n.id);
+                                  else onToggleExpand(n.id);
+                                }}
+                                title="Expand"
+                              >
+                                <ChevronRight size={11} />
+                              </button>
+                            )}
+                          </div>
                         </div>
                         <div className="node-title">{n.meta.title}</div>
                         {n.meta.subtitle && <div className="node-sub">{n.meta.subtitle}</div>}
@@ -2093,13 +2270,13 @@ export function SystemMapCanvas({
                               className={`dock-pill kind-${item.kind} ${selectedId === item.id ? "selected" : ""}`}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onSelect(item.id);
+                                selectOrToggle(item.id);
                               }}
                               onDoubleClick={(e) => {
                                 e.stopPropagation();
                                 onOpenFullView?.(item.id);
                               }}
-                              title={`${item.title} (${item.subtitle}) — Click to inspect · Double-click for full view`}
+                              title={`${item.title} (${item.subtitle}) — Click to select · Double-click for full view`}
                             >
                               {item.kind === "store" ? (
                                 <Database size={10} style={{ flexShrink: 0 }} />

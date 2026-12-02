@@ -63,7 +63,14 @@ export function computeMapSpotlight(
   }
 
   if (selectedId) {
-    return { focusNodeId: selectedId, focusEdgeId: null, nodeSpotlightSet: null };
+    const set = new Set<string>([selectedId]);
+    for (const e of routedEdges) {
+      if (e.from === selectedId || e.to === selectedId) {
+        set.add(e.from);
+        set.add(e.to);
+      }
+    }
+    return { focusNodeId: selectedId, focusEdgeId: null, nodeSpotlightSet: set };
   }
 
   return { focusNodeId: null, focusEdgeId: null, nodeSpotlightSet: null };

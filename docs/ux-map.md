@@ -17,11 +17,19 @@ Verified against `http://localhost:4173/` (static build of `site/dist/` + read-o
   - "Open Acme Studios" → `./demo/#/w/workspace%3Aacme-studios`
 
 ### Demo — System Map (`./demo/#/w/workspace%3Aacme-studios`)
-- **Shows:** Orthogonal ELK map across 7 domains, 12 systems (including 2 unmapped partner stubs), 6 externals, and 1 unassigned legacy store.
+- **Shows:** Orthogonal ELK map across domains, systems (including unmapped stubs), components, docked infra, externals, and unassigned stores.
+- **Interaction model:**
+  - **Single-click any card or expanded container header** (domain, system, service group, component, store, topic, external, edge) → selects it, locks 1-hop relationship spotlight (dimming unrelated nodes *and* edges), nudges the card into view if covered by the Inspector Drawer, and opens the Inspector Drawer (including dedicated Domain & Service Group views). Clicking the already-selected card toggles selection off.
+  - **`Expand` / `Collapse` button or double-click on containers** (domain, service group, collapsed system) → expands/collapses in place while preserving pan & zoom.
+  - **Double-click on leaf entities** (component, store, topic, external, docked chip) or expanded system header → opens Full View (`/entity/:id`).
+  - **Full-Screen** → renders Inspector Drawer inside the Full-Screen overlay (`fullscreenSide`).
+  - **`Find node…`** → searches across all entities (including inside collapsed domains/systems); `Enter` / `Shift+Enter` cycles matches, auto-expanding and panning to the match.
+  - **Legend** → independently toggles Sync Call, Module Dep, Async Event, Data Access, and Unresolved edge layers.
 - **Questions → Destinations:**
-  - "Inspect a system" → Click node → Inspector Drawer (`?select=system%3Acommerce`)
-  - "Take me back" → Browser Back closes drawer and restores `#/w/workspace%3Aacme-studios`
-- **Verified:** Light & Dark, 2026-12-02.
+  - "Highlight a domain's or system's relationships without expanding" → Single-click card → locks spotlight + opens Domain/System Inspector (`?select=...`)
+  - "Drill into a domain or system" → Click `Expand` or double-click card → expands in place without camera jump
+  - "Take me back" → Browser Back closes drawer / restores previous selection
+- **Verified:** Light & Dark, 2026-12-02 (0 console/page errors).
 
 ### Demo — 4-Pillar Plan Studio (`./demo/#/w/workspace%3Aacme-studios/plans/mixed-cart-split-fulfillment`)
 - **Shows:** Overview + Review Annotations (local demo persistence), `1. Architecture` (4 surgical ops + Before/Diff/After), `Walkthrough & Flows`, `2. Design` (sandboxed HTML prototype + client-side X-Ray + `default`/`loading`/`error-409` states), `3. Execution` (DAG), `4. Proof` (Given/When/Then tests).

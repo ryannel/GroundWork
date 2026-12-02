@@ -21,11 +21,18 @@ describe("computeMapSpotlight", () => {
     expect(res.nodeSpotlightSet).toEqual(new Set(["system:offer", "system:configurator"]));
   });
 
-  it("spotlights selected system's incident edges without dimming nodes when nothing is hovered", () => {
+  it("spotlights selected system's incident edges and direct neighbors when nothing is hovered", () => {
     const res = computeMapSpotlight(null, null, "system:ecommerce", edges);
     expect(res.focusNodeId).toBe("system:ecommerce");
     expect(res.focusEdgeId).toBeNull();
-    expect(res.nodeSpotlightSet).toBeNull();
+    expect(res.nodeSpotlightSet).toEqual(new Set(["system:ecommerce", "system:price", "system:payments"]));
+  });
+
+  it("dims unrelated nodes when a selected node has no incident edges", () => {
+    const res = computeMapSpotlight(null, null, "system:isolated", edges);
+    expect(res.focusNodeId).toBe("system:isolated");
+    expect(res.focusEdgeId).toBeNull();
+    expect(res.nodeSpotlightSet).toEqual(new Set(["system:isolated"]));
   });
 
   it("spotlights selected edge and its endpoints when nothing is hovered", () => {

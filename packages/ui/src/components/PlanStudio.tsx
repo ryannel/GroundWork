@@ -575,6 +575,7 @@ export function PlanStudio({
               componentCodeInfo={space.component_code_info}
               selectedId={selectedNode}
               onSelect={setSelectedNode}
+              onClearSelection={() => setSelectedNode(null)}
               onOpenFullView={(id) => onOpenEntity(id, undefined, plan.id)}
               expandedSystems={expanded}
               onToggleExpand={(id) =>

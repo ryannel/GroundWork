@@ -1,7 +1,8 @@
-import { ArrowUpRight, ExternalLink, GitBranch, GitFork, X } from "lucide-react";
+import { ArrowUpRight, ExternalLink, GitBranch, GitFork, Layers, Package, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { EntityNavOptions } from "../router";
 import type { HandlerDef, SpacePayload } from "../types";
+import { computeSystemGrouping } from "../utils/mapGrouping";
 import { getComponentRichEndpoints, getStoreTables } from "../utils/spaceLookup";
 import { buildRichEndpoints } from "./shared/ApiReferenceView";
 import { DrawerEndpointExplorer, DrawerTableExplorer } from "./shared/DrawerExplorers";
@@ -234,6 +235,230 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
         </div>
       </aside>
     );
+  }
+
+  // Dedicated Domain Inspector when selecting a Domain card or container header on the System Map
+  if (selectedId.startsWith("domain:")) {
+    const domSystems = space.systems.filter((s) => (s.system.domain ?? "domain:general") === selectedId);
+    const domSysIds = new Set(domSystems.map((s) => s.id));
+    const domTitle = selectedId
+      .replace(/^domain:/, "")
+      .split(/[-_]+/)
+      .map((w) => (w ? w[0]!.toUpperCase() + w.slice(1) : ""))
+      .join(" ");
+    const totalComps = domSystems.reduce((sum, s) => sum + s.components.length, 0);
+    const totalData = domSystems.reduce((sum, s) => sum + s.stores.length + s.topics.length, 0);
+
+    const rollUp = (dir: "out" | "in") => {
+      const map = new Map<string, { id: string; kind: string; count: number }>();
+      for (const e of space.edges) {
+        const fromInDom = Boolean(e.from_system && domSysIds.has(e.from_system));
+        const toInDom = Boolean(e.to_system && domSysIds.has(e.to_system));
+        if (dir === "out" && fromInDom && !toInDom) {
+          const target = e.to_system ?? e.to;
+          const k = `${target}|${e.kind}`;
+          const cur = map.get(k);
+          if (cur) cur.count += 1;
+          else map.set(k, { id: target, kind: e.kind, count: 1 });
+        } else if (dir === "in" && toInDom && !fromInDom) {
+          const source = e.from_system ?? e.from;
+          const k = `${source}|${e.kind}`;
+          const cur = map.get(k);
+          if (cur) cur.count += 1;
+          else map.set(k, { id: source, kind: e.kind, count: 1 });
+        }
+      }
+      return [...map.values()];
+    };
+    const outEdges = rollUp("out");
+    const inEdges = rollUp("in");
+
+    return (
+      <aside className="inspector">
+        <div className="inspector-header">
+          <div>
+            <div className="mono" style={{ color: "var(--accent)", marginBottom: 3 }}>{selectedId}</div>
+            <div style={{ fontWeight: 700, fontSize: 16 }}>{domTitle}</div>
+          </div>
+          <button className="icon-btn" onClick={onClose} title="Close inspector">
+            <X size={16} />
+          </button>
+        </div>
+
+        <div className="inspector-body">
+          <div className="section-card">
+            <div className="section-title">Domain Overview</div>
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+              <span className="badge indigo">{domSystems.length} {domSystems.length === 1 ? "system" : "systems"}</span>
+              <span className="badge">{totalComps} {totalComps === 1 ? "component" : "components"}</span>
+              {totalData > 0 && <span className="badge teal">{totalData} data</span>}
+            </div>
+          </div>
+
+          <div className="section-card">
+            <div className="section-title">Systems ({domSystems.length})</div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {domSystems.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  className="secondary-btn"
+                  style={{ justifyContent: "space-between", width: "100%", textAlign: "left", padding: "7px 10px" }}
+                  onClick={() => onSelect(s.id)}
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                    <Layers size={13} color="var(--accent)" style={{ flexShrink: 0 }} />
+                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{s.system.name}</span>
+                  </span>
+                  <span style={{ fontSize: 11, color: "var(--text-faint)", flexShrink: 0 }}>
+                    {s.components.length} comp
+                  </span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {outEdges.length > 0 && (
+            <div className="section-card">
+              <div className="section-title">Cross-Domain Outgoing ({outEdges.length})</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {outEdges.map((e) => (
+                  <div key={`do:${e.id}:${e.kind}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <EntityLink
+                      id={e.id}
+                      variant="neutral"
+                      onOpen={(id) => (id.startsWith("endpoint:") ? onOpenFullView(id) : onSelect(id))}
+                    />
+                    <span className="badge">{e.kind} ×{e.count}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {inEdges.length > 0 && (
+            <div className="section-card">
+              <div className="section-title">Cross-Domain Incoming ({inEdges.length})</div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {inEdges.map((e) => (
+                  <div key={`di:${e.id}:${e.kind}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <EntityLink id={e.id} variant="neutral" onOpen={(id) => onSelect(id)} />
+                    <span className="badge">{e.kind} ×{e.count}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </aside>
+    );
+  }
+
+  // Dedicated Service Group (conceptual unit) Inspector
+  if (selectedId.startsWith("unit:")) {
+    let matchedUnit: { name: string; reason: string; componentIds: readonly string[]; docked: readonly { id: string; title: string; kind: string }[] } | null = null;
+    let unitSys: SpacePayload["systems"][number] | null = null;
+    for (const s of space.systems) {
+      const grp = computeSystemGrouping(s, space.edges);
+      const found = grp.units.find((u) => u.id === selectedId);
+      if (found) {
+        matchedUnit = found;
+        unitSys = s;
+        break;
+      }
+    }
+    if (matchedUnit && unitSys) {
+      const memberSet = new Set(matchedUnit.componentIds);
+      const members = unitSys.components.filter((c) => memberSet.has(c.id));
+      const rollUpUnit = (dir: "out" | "in") => {
+        const map = new Map<string, { id: string; kind: string; count: number }>();
+        for (const e of space.edges) {
+          const fromIn = memberSet.has(e.from);
+          const toIn = memberSet.has(e.to);
+          if (dir === "out" && fromIn && !toIn) {
+            const k = `${e.to}|${e.kind}`;
+            const cur = map.get(k);
+            if (cur) cur.count += 1;
+            else map.set(k, { id: e.to, kind: e.kind, count: 1 });
+          } else if (dir === "in" && toIn && !fromIn) {
+            const k = `${e.from}|${e.kind}`;
+            const cur = map.get(k);
+            if (cur) cur.count += 1;
+            else map.set(k, { id: e.from, kind: e.kind, count: 1 });
+          }
+        }
+        return [...map.values()];
+      };
+      const outEdges = rollUpUnit("out");
+      const inEdges = rollUpUnit("in");
+
+      return (
+        <aside className="inspector">
+          <div className="inspector-header">
+            <div>
+              <div className="mono" style={{ color: "var(--accent)", marginBottom: 3 }}>service group</div>
+              <div style={{ fontWeight: 700, fontSize: 16 }}>{matchedUnit.name}</div>
+            </div>
+            <button className="icon-btn" onClick={onClose} title="Close inspector">
+              <X size={16} />
+            </button>
+          </div>
+          <div className="inspector-body">
+            <div className="section-card">
+              <div className="section-title">Group Members ({members.length})</div>
+              <p style={{ margin: "0 0 10px 0", fontSize: 12, color: "var(--text-muted)" }}>
+                {matchedUnit.reason === "shared_store"
+                  ? "Automatically grouped via shared captive data store."
+                  : "Explicitly grouped components."}
+              </p>
+              <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                {members.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className="secondary-btn"
+                    style={{ justifyContent: "space-between", width: "100%", textAlign: "left", padding: "7px 10px" }}
+                    onClick={() => onOpenFullView(m.id)}
+                  >
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: 6, minWidth: 0 }}>
+                      <Package size={13} color="var(--accent)" style={{ flexShrink: 0 }} />
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{m.component.name}</span>
+                    </span>
+                    <ArrowUpRight size={13} style={{ flexShrink: 0 }} />
+                  </button>
+                ))}
+              </div>
+            </div>
+            {outEdges.length > 0 && (
+              <div className="section-card">
+                <div className="section-title">Outgoing ({outEdges.length})</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {outEdges.map((e) => (
+                    <div key={`uo:${e.id}:${e.kind}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                      <EntityLink id={e.id} variant="neutral" onOpen={(id) => onSelect(id)} />
+                      <span className="badge">{e.kind} ×{e.count}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            {inEdges.length > 0 && (
+              <div className="section-card">
+                <div className="section-title">Incoming ({inEdges.length})</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                  {inEdges.map((e) => (
+                    <div key={`ui:${e.id}:${e.kind}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                      <EntityLink id={e.id} variant="neutral" onOpen={(id) => onSelect(id)} />
+                      <span className="badge">{e.kind} ×{e.count}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+      );
+    }
   }
 
   const title =

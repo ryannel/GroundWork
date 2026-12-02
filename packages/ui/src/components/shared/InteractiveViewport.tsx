@@ -24,6 +24,8 @@ export interface ViewportFocusTarget {
   readonly width?: number;
   readonly height?: number;
   readonly zoom?: number;
+  /** When true, pan only if the target box is clipped outside the visible viewport (preserves zoom). */
+  readonly onlyIfOffscreen?: boolean;
   readonly seq: number;
 }
 
@@ -173,11 +175,15 @@ export function InteractiveViewport({
     commitView({ x: nextX, y: nextY, zoom: nextZoom });
   }, [bounds.minX, bounds.minY, bounds.width, bounds.height, hasLegend, maxFitZoom, minZoom, commitView]);
 
-  // Fit on bounds/fitKey or fullscreen change
+  const fitToViewRef = useRef(fitToView);
+  fitToViewRef.current = fitToView;
+
+  // Fit only when fitKey or fullscreen mode changes (not on every bounds change),
+  // so expanding/collapsing individual nodes preserves the user's pan & zoom.
   useEffect(() => {
-    const raf = requestAnimationFrame(() => fitToView());
+    const raf = requestAnimationFrame(() => fitToViewRef.current());
     return () => cancelAnimationFrame(raf);
-  }, [fitToView, fitKey, isFullscreen]);
+  }, [fitKey, isFullscreen]);
 
   // Esc exits fullscreen
   useEffect(() => {
@@ -369,20 +375,45 @@ export function InteractiveViewport({
     zoomAroundPoint(rect.left + rect.width / 2, rect.top + rect.height / 2, transformRef.current.zoom + delta);
   };
 
-  // Pan/zoom smoothly to an explicit focusTarget (e.g. Quick Filter jump)
+  // Pan/zoom smoothly to an explicit focusTarget (e.g. Quick Filter jump or keeping selected card visible when Inspector opens)
   useEffect(() => {
     if (!focusTarget) return;
-    const el = containerRef.current;
-    if (!el) return;
-    const rect = el.getBoundingClientRect();
-    const viewW = rect.width || 960;
-    const viewH = rect.height || 540;
-    const nextZoom = clampZoom(focusTarget.zoom ?? Math.max(transformRef.current.zoom, 0.85));
-    const cx = focusTarget.x + (focusTarget.width ?? 0) / 2;
-    const cy = focusTarget.y + (focusTarget.height ?? 0) / 2;
-    const nextX = Math.round(viewW / 2 - cx * nextZoom);
-    const nextY = Math.round(viewH / 2 - cy * nextZoom);
-    commitView({ x: nextX, y: nextY, zoom: nextZoom });
+    const raf = requestAnimationFrame(() => {
+      const el = containerRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const viewW = rect.width || 960;
+      const viewH = rect.height || 540;
+      const cur = transformRef.current;
+      if (focusTarget.onlyIfOffscreen) {
+        const w = focusTarget.width ?? 0;
+        const h = focusTarget.height ?? 0;
+        const left = focusTarget.x * cur.zoom + cur.x;
+        const right = (focusTarget.x + w) * cur.zoom + cur.x;
+        const top = focusTarget.y * cur.zoom + cur.y;
+        const bottom = (focusTarget.y + h) * cur.zoom + cur.y;
+        const padX = 28;
+        const padTop = 64;
+        const padBottom = 48;
+        let dx = 0;
+        let dy = 0;
+        if (right > viewW - padX) dx = viewW - padX - right;
+        else if (left < padX) dx = padX - left;
+        if (bottom > viewH - padBottom) dy = viewH - padBottom - bottom;
+        else if (top < padTop) dy = padTop - top;
+        if (dx !== 0 || dy !== 0) {
+          commitView({ x: Math.round(cur.x + dx), y: Math.round(cur.y + dy), zoom: cur.zoom });
+        }
+        return;
+      }
+      const nextZoom = clampZoom(focusTarget.zoom ?? Math.max(cur.zoom, 0.85));
+      const cx = focusTarget.x + (focusTarget.width ?? 0) / 2;
+      const cy = focusTarget.y + (focusTarget.height ?? 0) / 2;
+      const nextX = Math.round(viewW / 2 - cx * nextZoom);
+      const nextY = Math.round(viewH / 2 - cy * nextZoom);
+      commitView({ x: nextX, y: nextY, zoom: nextZoom });
+    });
+    return () => cancelAnimationFrame(raf);
   }, [focusTarget, clampZoom, commitView]);
 
   // Interactive Minimap (bottom-right) for spatial orientation on large graphs

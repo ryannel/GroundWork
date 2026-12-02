@@ -467,62 +467,8 @@ export function App() {
                 })
               }
             />
-          ) : route.kind === "map" ? (
-            <>
-              <SystemMapCanvas
-                systems={space.systems}
-                externals={space.externals}
-                unassignedStores={space.unassigned_stores}
-                unassignedTopics={space.unassigned_topics}
-                edges={space.edges}
-                evidence={space.evidence}
-                componentCodeInfo={space.component_code_info}
-                selectedId={selectedMapId}
-                onSelect={(id) => navigate({ ...route, select: id }, false)}
-                onClearSelection={() =>
-                  navigate(
-                    {
-                      kind: "map",
-                      ws: route.ws,
-                      ...(route.project ? { project: route.project } : {}),
-                      ...(route.focus ? { focus: route.focus } : {}),
-                    },
-                    true,
-                  )
-                }
-                focusedSystemId={route.focus ?? null}
-                onFocusSystem={(sysId) =>
-                  navigate(
-                    {
-                      kind: "map",
-                      ws: route.ws,
-                      ...(route.project ? { project: route.project } : {}),
-                      ...(sysId ? { focus: sysId } : {}),
-                    },
-                    false,
-                  )
-                }
-                onOpenFullView={(id) => openEntity(id)}
-                expandedSystems={expandedSystems}
-                onToggleExpand={(sysId) =>
-                  setExpandedSystems((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(sysId)) next.delete(sysId);
-                    else next.add(sysId);
-                    return next;
-                  })
-                }
-                onExpandAll={() =>
-                  setExpandedSystems(
-                    new Set(
-                      space.systems
-                        .filter((s) => s.components.length + s.stores.length + s.topics.length > 0)
-                        .map((s) => s.id),
-                    ),
-                  )
-                }
-                onCollapseAll={() => setExpandedSystems(new Set())}
-              />
+          ) : route.kind === "map" ? (() => {
+            const inspectorNode = (
               <InspectorDrawer
                 space={space}
                 selectedId={selectedMapId}
@@ -549,8 +495,68 @@ export function App() {
                 }}
                 onOpenFullView={(id, t) => openEntity(id, t)}
               />
-            </>
-          ) : route.kind === "plans" ? (
+            );
+            return (
+              <>
+                <SystemMapCanvas
+                  systems={space.systems}
+                  externals={space.externals}
+                  unassignedStores={space.unassigned_stores}
+                  unassignedTopics={space.unassigned_topics}
+                  edges={space.edges}
+                  evidence={space.evidence}
+                  componentCodeInfo={space.component_code_info}
+                  selectedId={selectedMapId}
+                  onSelect={(id) => navigate({ ...route, select: id }, false)}
+                  onClearSelection={() =>
+                    navigate(
+                      {
+                        kind: "map",
+                        ws: route.ws,
+                        ...(route.project ? { project: route.project } : {}),
+                        ...(route.focus ? { focus: route.focus } : {}),
+                      },
+                      true,
+                    )
+                  }
+                  focusedSystemId={route.focus ?? null}
+                  onFocusSystem={(sysId) =>
+                    navigate(
+                      {
+                        kind: "map",
+                        ws: route.ws,
+                        ...(route.project ? { project: route.project } : {}),
+                        ...(sysId ? { focus: sysId } : {}),
+                      },
+                      false,
+                    )
+                  }
+                  onOpenFullView={(id) => openEntity(id)}
+                  expandedSystems={expandedSystems}
+                  onToggleExpand={(sysId) =>
+                    setExpandedSystems((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(sysId)) next.delete(sysId);
+                      else next.add(sysId);
+                      return next;
+                    })
+                  }
+                  onExpandAll={() =>
+                    setExpandedSystems(
+                      new Set(
+                        space.systems
+                          .filter((s) => s.components.length + s.stores.length + s.topics.length > 0)
+                          .map((s) => s.id),
+                      ),
+                    )
+                  }
+                  onCollapseAll={() => setExpandedSystems(new Set())}
+                  fullscreenSide={inspectorNode}
+                />
+                {inspectorNode}
+              </>
+            );
+          })() : route.kind === "plans" ? (
             activePlan ? (
               <PlanStudio
                 space={space}
