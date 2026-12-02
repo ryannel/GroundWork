@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "skills": [
+    {
+      "name": "groundwork-workspace-setup",
+      "description": "Bootstrap a new GroundWork workspace, register systems and repositories, run the initial deterministic scan, and verify the workspace.",
+      "path": "skills/groundwork-workspace-setup/SKILL.md",
+      "version": "1.0.0"
+    },
+    {
+      "name": "groundwork-refresh-sync",
+      "description": "Refresh scanned repository evidence after code changes, detect stale citations or drifted surfaces, reanchor moved citations, and sync the SQLite index.",
+      "path": "skills/groundwork-refresh-sync/SKILL.md",
+      "version": "1.0.0"
+    },
+    {
+      "name": "groundwork-map-close-gaps",
+      "description": "Systematically inspect and close blocking and warning gaps in the unified GapLedger (coverage, handlers, integrity, freshness, orientation, and UI screens).",
+      "path": "skills/groundwork-map-close-gaps/SKILL.md",
+      "version": "1.0.0"
+    },
+    {
+      "name": "groundwork-orient-component",
+      "description": "Author a high-signal orientation.yaml and improve mechanical does/invariants in component.yaml for a single GroundWork service, app, or module.",
+      "path": "skills/groundwork-orient-component/SKILL.md",
+      "version": "1.0.0"
+    },
+    {
+      "name": "groundwork-explore-system",
+      "description": "Answer architecture, blast-radius, data-flow, and UI questions using GroundWork's SQLite-backed query commands (find, impact, trace, context, gaps) before opening raw source files.",
+      "path": "skills/groundwork-explore-system/SKILL.md",
+      "version": "1.0.0"
+    },
+    {
+      "name": "groundwork-curate-flows",
+      "description": "Author and maintain curated end-to-end user and business journeys under flows/*.yaml anchored to real modeled screens, endpoints, handlers, and messages.",
+      "path": "skills/groundwork-curate-flows/SKILL.md",
+      "version": "1.0.0"
+    }
+  ]
+}

@@ -12,17 +12,26 @@ import {
   discoverWorkspaces,
   evaluateComponentHandlers,
   evaluatePlanGates,
+  findNearestWorkspaceDir,
   loadSpace,
   moveId,
+  queryContext,
+  queryFind,
+  queryImpact,
+  queryTrace,
+  reanchorMovedCitesInSpace,
   reconcilePlanAgainstSpace,
   refreshWorkspaceRepos,
   resolveSpaceDir,
   scaffoldComponentHandlers,
   syncComponentFromEvidence,
+  syncSkillsToWorkspace,
   syncSpaceFromEvidence,
+  withSpaceStore,
+  type ContextFocus,
 } from "@groundwork/core";
 import type { PlanGate } from "@groundwork/schema";
-import { scanRepository } from "@groundwork/scanner";
+import { checkCiteAnchors, scanRepository } from "@groundwork/scanner";
 import { startServer } from "./server.js";
 
 function printHelp(): void {
@@ -40,12 +49,18 @@ Usage:
   groundwork scan <repo-path> [--out <dir>] [--json]
   groundwork sync <component-id | --all> --workspace <ws> [--project <id>] [--write] [--json]
 
-  groundwork map find <query> --workspace <ws> [--project <id>] [--json]
-  groundwork map show <id> --workspace <ws> [--project <id>] [--json]
-  groundwork map calls <id> --workspace <ws> [--project <id>] [--json]
-  groundwork map callers <id> --workspace <ws> [--project <id>] [--json]
-  groundwork map gaps --workspace <ws> [--project <id>] [--json]
-  groundwork map completeness --workspace <ws> [--project <id>] [--json]
+  groundwork map find <query> [--workspace <ws>] [--kind <k>] [--system <id>] [--component <id>] [--limit <n>] [--json]
+  groundwork map show <id> [--workspace <ws>] [--json]
+  groundwork map calls <id> [--workspace <ws>] [--json]
+  groundwork map callers <id> [--workspace <ws>] [--json]
+  groundwork map impact <id> [--workspace <ws>] [--direction upstream|downstream|both] [--depth <n>] [--json]
+  groundwork map trace <from-id> [--to <to-id>] [--depth <n>] [--workspace <ws>] [--json]
+  groundwork map context <id> [--focus all|behavior|contracts|data|gaps|ui] [--budget <tokens>] [--workspace <ws>] [--json]
+  groundwork map gaps [--workspace <ws>] [--axis <axis>] [--severity <sev>] [--blocking] [--component <id>] [--system <id>] [--limit <n>] [--json]
+  groundwork map completeness [--workspace <ws>] [--json]
+
+  groundwork cites reanchor [--workspace <ws>] [--dry-run] [--json]
+  groundwork skills sync <dir> [--dry-run] [--json]
 
   groundwork orient list --workspace <ws> [--project <id>] [--missing] [--json]
   groundwork orient brief <component-id> --workspace <ws> [--project <id>] [--json]
@@ -84,9 +99,25 @@ function resolveSpaceFromArgs(args: string[], positionalWs?: string) {
   const wsArg = positionalWs ?? getFlag(args, "--workspace");
   const projectArg = getFlag(args, "--project");
   const all = discoverWorkspaces(root);
+
   if (!wsArg) {
+    // Auto-detect nearest workspace directory from cwd if present
+    const nearest = findNearestWorkspaceDir(root);
+    if (nearest) {
+      return { workspace: undefined, spaceDir: nearest, space: loadSpace(nearest) };
+    }
     throw new Error(`Missing --workspace <id>. Registered workspaces: ${all.map((w) => w.id).join(", ") || "(none)"}`);
   }
+
+  // Allow direct path to a space directory containing workspace.yaml or space.yaml
+  const maybeDir = path.resolve(wsArg);
+  if (
+    fs.existsSync(path.join(maybeDir, "workspace.yaml")) ||
+    fs.existsSync(path.join(maybeDir, "space.yaml"))
+  ) {
+    return { workspace: undefined, spaceDir: maybeDir, space: loadSpace(maybeDir) };
+  }
+
   const found = all.find((w) => w.id === wsArg || w.id === `workspace:${wsArg}`);
   if (!found) {
     throw new Error(`Workspace '${wsArg}' not found. Available: ${all.map((w) => w.id).join(", ")}`);
@@ -186,6 +217,11 @@ function main(): void {
           ptrFile,
           `schema_version: 1\nid: ${id}\nname: ${name}\nroot: ${path.relative(path.dirname(ptrFile), absDir)}\n`,
         );
+        try {
+          syncSkillsToWorkspace(absDir);
+        } catch {
+          // Best-effort skill sync if bundled skills directory is unavailable
+        }
         console.log(`Initialized ${mode} workspace ${id} at ${absDir} and registered pointer ${ptrFile}`);
         return;
       }
@@ -464,19 +500,108 @@ function main(): void {
 
     if (cmd === "map") {
       const sub = args[1];
-      const { space } = resolveSpaceFromArgs(args);
-      const index = buildIndex(space);
+      const { space, spaceDir } = resolveSpaceFromArgs(args);
 
       if (sub === "find") {
         const query = args[2] ?? "";
-        const hits = index.find(query);
+        const kind = getFlag(args, "--kind");
+        const system_id = getFlag(args, "--system");
+        const component_id = getFlag(args, "--component");
+        const limitStr = getFlag(args, "--limit");
+        const limit = limitStr ? Number(limitStr) : undefined;
+
+        const res = withSpaceStore(spaceDir, (store) =>
+          queryFind(store, query, { kind, system_id, component_id, limit }),
+        );
         if (asJson) {
-          console.log(JSON.stringify(hits.map((h) => ({ id: h.id, kind: h.kind, name: h.name, system_id: h.system_id })), null, 2));
+          console.log(JSON.stringify(res, null, 2));
           return;
         }
-        for (const h of hits) console.log(`${h.id}  [${h.kind}]  ${h.name}`);
+        for (const h of res.hits) {
+          console.log(`${h.id}  [${h.kind}]  ${h.name}${h.surface_key ? `  (${h.surface_key})` : ""}`);
+        }
         return;
       }
+
+      if (sub === "impact") {
+        const id = args[2];
+        if (!id) throw new Error("Missing <id>");
+        const direction = (getFlag(args, "--direction") ?? "both") as "upstream" | "downstream" | "both";
+        const depth = Number(getFlag(args, "--depth") ?? "4");
+        const res = withSpaceStore(spaceDir, (store) => queryImpact(store, id, { direction, depth }));
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        console.log(`Impact (${res.direction}, depth<=${res.depth}) for ${id}: ${res.impacted.length} entities across ${res.impacted_systems.length} systems`);
+        for (const r of res.impacted) {
+          console.log(`  d=${r.depth} [${r.via_edge_kind}] ${r.entity_id}${r.entity_name ? ` (${r.entity_name})` : ""}`);
+        }
+        return;
+      }
+
+      if (sub === "trace") {
+        const fromId = args[2];
+        if (!fromId) throw new Error("Missing <from-id>");
+        const to = getFlag(args, "--to");
+        const maxDepth = Number(getFlag(args, "--depth") ?? "6");
+        const res = withSpaceStore(spaceDir, (store) => queryTrace(store, fromId, { to, maxDepth }));
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        if (!res.found) {
+          console.log(`No trace found from ${fromId}${to ? ` to ${to}` : ""}.`);
+          return;
+        }
+        for (let i = 0; i < res.hops.length; i++) {
+          const hop = res.hops[i]!;
+          console.log(`  ${i + 1}. ${hop.entity_id} [${hop.kind ?? "?"}] ${hop.name ?? ""}`);
+        }
+        return;
+      }
+
+      if (sub === "context") {
+        const id = args[2];
+        if (!id) throw new Error("Missing <id>");
+        const focus = (getFlag(args, "--focus") ?? "all") as ContextFocus;
+        const budget = Number(getFlag(args, "--budget") ?? "4000");
+        const packet = withSpaceStore(spaceDir, (store) => queryContext(store, id, { focus, budget }));
+        if (!packet) throw new Error(`Entity not found: ${id}`);
+        if (asJson) {
+          console.log(JSON.stringify(packet, null, 2));
+          return;
+        }
+        console.log(`Context for ${packet.entity.id} [${packet.entity.kind}] (~${packet.estimated_tokens}/${packet.budget_tokens} tokens${packet.truncated ? ", truncated" : ""})`);
+        console.log(`  Edges: ${packet.edges.outgoing.length} outgoing, ${packet.edges.incoming.length} incoming`);
+        if (packet.steps) console.log(`  Steps: ${packet.steps.length}`);
+        if (packet.screens) console.log(`  Screen blueprints: ${packet.screens.length}`);
+        if (packet.gaps) console.log(`  Gaps: ${packet.gaps.length}`);
+        return;
+      }
+
+      if (sub === "gaps") {
+        const axis = getFlag(args, "--axis");
+        const severity = getFlag(args, "--severity");
+        const blocking = hasFlag(args, "--blocking") ? true : undefined;
+        const component_id = getFlag(args, "--component");
+        const system_id = getFlag(args, "--system");
+        const limitStr = getFlag(args, "--limit");
+        const limit = limitStr ? Number(limitStr) : undefined;
+        const rows = withSpaceStore(spaceDir, (store) =>
+          store.queryGaps({ axis, severity, blocking, component_id, system_id, limit }),
+        );
+        if (asJson) {
+          console.log(JSON.stringify(rows, null, 2));
+          return;
+        }
+        for (const g of rows) {
+          console.log(`[${g.blocking ? "BLOCK" : g.severity.toUpperCase()}][${g.axis}/${g.code}] ${g.subject_id}: ${g.message}`);
+        }
+        return;
+      }
+
+      const index = buildIndex(space);
 
       if (sub === "show") {
         const id = args[2];
@@ -499,15 +624,6 @@ function main(): void {
         return;
       }
 
-      if (sub === "gaps") {
-        if (asJson) {
-          console.log(JSON.stringify(index.gaps, null, 2));
-          return;
-        }
-        for (const g of index.gaps) console.log(`[${g.kind}] ${g.entity_id}: ${g.detail}`);
-        return;
-      }
-
       if (sub === "completeness") {
         const report = computeCompleteness(space);
         if (asJson) {
@@ -520,6 +636,62 @@ function main(): void {
         for (const c of report.components) {
           console.log(`  - ${c.component_id} [depth=${c.depth}] accounted=${c.accounted_pct}% deferred=${c.has_deferred} unpromoted_edges=${c.unpromoted_observed_edges}`);
         }
+        return;
+      }
+    }
+
+    if (cmd === "cites") {
+      const sub = args[1];
+      if (sub === "reanchor") {
+        const { space, spaceDir } = resolveSpaceFromArgs(args);
+        const dryRun = hasFlag(args, "--dry-run");
+        const moves: Array<{
+          code_file: string;
+          old_lines: readonly [number, number];
+          new_lines: readonly [number, number];
+        }> = [];
+        for (const [repoKey, ev] of Object.entries(space.evidence)) {
+          if (!ev.anchors) continue;
+          const repoCfg = space.config.repos?.[repoKey];
+          if (!repoCfg?.path) continue;
+          const repoDir = path.resolve(spaceDir, repoCfg.path);
+          if (!fs.existsSync(repoDir)) continue;
+          const results = checkCiteAnchors(repoDir, ev.anchors);
+          for (const r of results) {
+            if (r.status === "moved" && r.new_lines) {
+              const anchor = ev.anchors.anchors[r.cite_key];
+              if (anchor) {
+                moves.push({
+                  code_file: anchor.file,
+                  old_lines: r.old_lines,
+                  new_lines: r.new_lines,
+                });
+              }
+            }
+          }
+        }
+        const rewrites = reanchorMovedCitesInSpace(spaceDir, moves, !dryRun);
+        if (asJson) {
+          console.log(JSON.stringify({ dry_run: dryRun, moves_detected: moves.length, rewrites }, null, 2));
+          return;
+        }
+        console.log(`${dryRun ? "Dry-run reanchor" : "Reanchored"} ${rewrites.length} moved citation(s) (${moves.length} moved anchor(s) detected).`);
+        for (const rw of rewrites) console.log(`  - ${rw.yaml_file}: ${rw.old_range} -> ${rw.new_range}`);
+        return;
+      }
+    }
+
+    if (cmd === "skills") {
+      const sub = args[1];
+      if (sub === "sync") {
+        const targetDir = args[2] ?? process.cwd();
+        const dryRun = hasFlag(args, "--dry-run");
+        const res = syncSkillsToWorkspace(targetDir, { dryRun });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        console.log(`${dryRun ? "Dry-run skills sync" : "Synced"} ${res.total} GroundWork skills -> ${res.target_dir} (${res.written.length} written, ${res.unchanged.length} unchanged)`);
         return;
       }
     }

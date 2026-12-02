@@ -13,9 +13,16 @@ import {
   evaluatePlanGates,
   findTriggerSymbol,
   loadSpace,
+  openSpaceStore,
+  queryContext,
+  queryFind,
+  queryImpact,
+  queryTrace,
   reconcilePlanAgainstSpace,
   resolveComponentEvidence,
   resolveSpaceDir,
+  type ContextFocus,
+  type SpaceStore,
 } from "@groundwork/core";
 import type { CallGraphEdge, CallGraphEvidence, CallGraphLogicNode, CallGraphSymbol, ScreenBlueprintEvidence } from "@groundwork/schema";
 import yaml from "js-yaml";
@@ -210,7 +217,11 @@ function serializeSpace(groundworkRoot: string, wsId: string, projectId?: string
     completeness,
     evidence: lightEvidence,
     component_code_info,
-    problems: [...space.problems, ...index.problems],
+    problems: [
+      ...space.problems,
+      ...index.problems,
+      ...completeness.components.flatMap((c) => c.orientation?.problems ?? []),
+    ],
     plans,
   };
 }
@@ -457,28 +468,86 @@ function readCodeTree(rootDir: string, maxDepth = 2): CodeTreeNode[] {
 export function startServer(options: ServeOptions): http.Server {
   const { groundworkRoot, port, uiDistDir } = options;
   const sseClients = new Set<http.ServerResponse>();
+  const storePool = new Map<string, SpaceStore>();
 
-  // Watch examples/ and workspaces/ for live reload
+  const getStoreForSpaceDir = (spaceDir: string): SpaceStore => {
+    const abs = path.resolve(spaceDir);
+    let store = storePool.get(abs);
+    if (!store) {
+      store = openSpaceStore(abs, { sync: true });
+      storePool.set(abs, store);
+    } else {
+      store.sync();
+    }
+    return store;
+  };
+
+  const resolveRequestSpaceDir = (reqUrl: URL): { spaceDir: string; wsId: string } | null => {
+    const wsId = reqUrl.searchParams.get("workspace");
+    const projectId = reqUrl.searchParams.get("project") ?? undefined;
+    const workspaces = discoverWorkspaces(groundworkRoot);
+    const ws = wsId
+      ? workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`)
+      : workspaces[0];
+    if (!ws) return null;
+    const effectiveProject = projectId ?? (ws.mode === "multi-project" ? ws.projects[0] : undefined);
+    return { spaceDir: resolveSpaceDir(ws, effectiveProject), wsId: ws.id };
+  };
+
+  // Watch examples/, workspaces/, AND external pointer workspace roots for live reload + targeted space.delta
   const watchers: fs.FSWatcher[] = [];
+  const watchedDirs = new Set<string>();
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   const broadcastReload = () => {
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
+      for (const [spaceDir, store] of storePool.entries()) {
+        try {
+          const delta = store.sync();
+          if (delta.changed) {
+            const msg = JSON.stringify({
+              type: "space.delta",
+              space_dir: spaceDir,
+              revision: delta.revision,
+              changed_slices: delta.changed_slices,
+              changed_files: delta.changed_files,
+              at: Date.now(),
+            });
+            for (const client of sseClients) {
+              client.write(`data: ${msg}\n\n`);
+            }
+          }
+        } catch {
+          // ignore transient sync error while files are mid-write
+        }
+      }
       for (const client of sseClients) {
         client.write(`data: ${JSON.stringify({ type: "reload", at: Date.now() })}\n\n`);
       }
     }, 150);
   };
 
-  for (const dirName of ["examples", "workspaces"]) {
-    const watchPath = path.join(groundworkRoot, dirName);
-    if (fs.existsSync(watchPath)) {
-      try {
-        watchers.push(fs.watch(watchPath, { recursive: true }, broadcastReload));
-      } catch {
-        // Ignore watch errors on unsupported platforms
-      }
+  const addWatchDir = (dir: string) => {
+    const abs = path.resolve(dir);
+    if (watchedDirs.has(abs) || !fs.existsSync(abs)) return;
+    try {
+      watchers.push(
+        fs.watch(abs, { recursive: true }, (_event, filename) => {
+          if (filename && (filename.includes(".groundwork") || filename.includes(".git"))) return;
+          broadcastReload();
+        }),
+      );
+      watchedDirs.add(abs);
+    } catch {
+      // Ignore watch errors on unsupported platforms
     }
+  };
+
+  for (const dirName of ["examples", "workspaces"]) {
+    addWatchDir(path.join(groundworkRoot, dirName));
+  }
+  for (const ws of discoverWorkspaces(groundworkRoot)) {
+    addWatchDir(ws.root_dir);
   }
 
   const server = http.createServer(async (req, res) => {
@@ -571,6 +640,193 @@ export function startServer(options: ServeOptions): http.Server {
         }
         const payload = serializeSpace(groundworkRoot, chosenId, projectId);
         sendJson(res, 200, payload);
+        return;
+      }
+
+      // ── Sliced SQLite-backed read endpoints (fast UI & AI queries) ──────────
+      if (pathname === "/api/store/stats") {
+        const resolved = resolveRequestSpaceDir(reqUrl);
+        if (!resolved) {
+          sendJson(res, 404, { error: "Workspace not found" });
+          return;
+        }
+        const store = getStoreForSpaceDir(resolved.spaceDir);
+        sendJson(res, 200, store.getStats());
+        return;
+      }
+
+      if (pathname === "/api/graph") {
+        const resolved = resolveRequestSpaceDir(reqUrl);
+        if (!resolved) {
+          sendJson(res, 404, { error: "Workspace not found" });
+          return;
+        }
+        const store = getStoreForSpaceDir(resolved.spaceDir);
+        sendJson(res, 200, {
+          revision: store.getRevision(),
+          systems: store.listEntities({ kind: "system" }).map((r) => JSON.parse(r.payload_json)),
+          components: store.listEntities({ kind: "component" }).map((r) => JSON.parse(r.payload_json)),
+          externals: store.listEntities({ kind: "external" }).map((r) => JSON.parse(r.payload_json)),
+          stores: store.listEntities({ kind: "store" }).map((r) => JSON.parse(r.payload_json)),
+          topics: store.listEntities({ kind: "topic" }).map((r) => JSON.parse(r.payload_json)),
+          edges: store.getAllEdges(),
+          metrics: store.getComponentMetrics(),
+        });
+        return;
+      }
+
+      if (pathname === "/api/entity") {
+        const resolved = resolveRequestSpaceDir(reqUrl);
+        const id = reqUrl.searchParams.get("id") ?? "";
+        if (!resolved || !id) {
+          sendJson(res, 400, { error: "Missing workspace or entity id" });
+          return;
+        }
+        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const entity = store.getEntity(id);
+        if (!entity) {
+          sendJson(res, 404, { error: `Entity not found: ${id}` });
+          return;
+        }
+        const edges = store.getEdgesForEntity(id);
+        const steps =
+          entity.kind === "handler" || entity.kind === "procedure"
+            ? store.getStepsForContainer(id)
+            : store.getStepsTargeting(id);
+        const gaps =
+          entity.kind === "component"
+            ? store.queryGaps({ component_id: id, limit: 100 })
+            : entity.kind === "system"
+              ? store.queryGaps({ system_id: id, limit: 100 })
+              : [];
+        sendJson(res, 200, {
+          revision: store.getRevision(),
+          entity: { ...entity, payload: JSON.parse(entity.payload_json) },
+          edges,
+          steps,
+          gaps,
+        });
+        return;
+      }
+
+      if (pathname === "/api/component/surfaces") {
+        const resolved = resolveRequestSpaceDir(reqUrl);
+        const id = reqUrl.searchParams.get("id") ?? "";
+        if (!resolved || !id) {
+          sendJson(res, 400, { error: "Missing workspace or component id" });
+          return;
+        }
+        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const facet = reqUrl.searchParams.get("facet") ?? undefined;
+        const status = reqUrl.searchParams.get("status") ?? undefined;
+        sendJson(res, 200, {
+          revision: store.getRevision(),
+          component_id: id,
+          surfaces: store.getSurfacesForComponent(id, { facet, status }),
+        });
+        return;
+      }
+
+      if (pathname === "/api/component/screens") {
+        const resolved = resolveRequestSpaceDir(reqUrl);
+        const id = reqUrl.searchParams.get("id") ?? "";
+        if (!resolved || !id) {
+          sendJson(res, 400, { error: "Missing workspace or component id" });
+          return;
+        }
+        const store = getStoreForSpaceDir(resolved.spaceDir);
+        sendJson(res, 200, {
+          revision: store.getRevision(),
+          component_id: id,
+          screens: store.getScreenBlueprintsForComponent(id).map((r) => ({
+            ...r,
+            blueprint: JSON.parse(r.payload_json),
+          })),
+        });
+        return;
+      }
+
+      if (pathname === "/api/gaps") {
+        const resolved = resolveRequestSpaceDir(reqUrl);
+        if (!resolved) {
+          sendJson(res, 404, { error: "Workspace not found" });
+          return;
+        }
+        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const axis = reqUrl.searchParams.get("axis") ?? undefined;
+        const severity = reqUrl.searchParams.get("severity") ?? undefined;
+        const blockingParam = reqUrl.searchParams.get("blocking");
+        const blocking = blockingParam === "true" || blockingParam === "1" ? true : blockingParam === "false" ? false : undefined;
+        const component_id = reqUrl.searchParams.get("component") ?? undefined;
+        const system_id = reqUrl.searchParams.get("system") ?? undefined;
+        const limitParam = reqUrl.searchParams.get("limit");
+        const limit = limitParam ? Number.parseInt(limitParam, 10) || undefined : undefined;
+        const gaps = store.queryGaps({ axis, severity, blocking, component_id, system_id, limit });
+        sendJson(res, 200, { revision: store.getRevision(), total: gaps.length, gaps });
+        return;
+      }
+
+      if (pathname === "/api/search") {
+        const resolved = resolveRequestSpaceDir(reqUrl);
+        if (!resolved) {
+          sendJson(res, 404, { error: "Workspace not found" });
+          return;
+        }
+        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const q = reqUrl.searchParams.get("q") ?? "";
+        const kind = reqUrl.searchParams.get("kind") ?? undefined;
+        const system_id = reqUrl.searchParams.get("system") ?? undefined;
+        const component_id = reqUrl.searchParams.get("component") ?? undefined;
+        const limitParam = reqUrl.searchParams.get("limit");
+        const limit = limitParam ? Number.parseInt(limitParam, 10) || undefined : undefined;
+        sendJson(res, 200, queryFind(store, q, { kind, system_id, component_id, limit }));
+        return;
+      }
+
+      if (pathname === "/api/impact") {
+        const resolved = resolveRequestSpaceDir(reqUrl);
+        const id = reqUrl.searchParams.get("id") ?? "";
+        if (!resolved || !id) {
+          sendJson(res, 400, { error: "Missing workspace or entity id" });
+          return;
+        }
+        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const direction = (reqUrl.searchParams.get("direction") ?? "both") as "upstream" | "downstream" | "both";
+        const depth = Number.parseInt(reqUrl.searchParams.get("depth") ?? "4", 10) || 4;
+        sendJson(res, 200, queryImpact(store, id, { direction, depth }));
+        return;
+      }
+
+      if (pathname === "/api/trace") {
+        const resolved = resolveRequestSpaceDir(reqUrl);
+        const fromId = reqUrl.searchParams.get("from") ?? "";
+        if (!resolved || !fromId) {
+          sendJson(res, 400, { error: "Missing workspace or from id" });
+          return;
+        }
+        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const to = reqUrl.searchParams.get("to") ?? undefined;
+        const maxDepth = Number.parseInt(reqUrl.searchParams.get("depth") ?? "6", 10) || 6;
+        sendJson(res, 200, queryTrace(store, fromId, { to, maxDepth }));
+        return;
+      }
+
+      if (pathname === "/api/context") {
+        const resolved = resolveRequestSpaceDir(reqUrl);
+        const id = reqUrl.searchParams.get("id") ?? "";
+        if (!resolved || !id) {
+          sendJson(res, 400, { error: "Missing workspace or entity id" });
+          return;
+        }
+        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const focus = (reqUrl.searchParams.get("focus") ?? "all") as ContextFocus;
+        const budget = Number.parseInt(reqUrl.searchParams.get("budget") ?? "4000", 10) || 4000;
+        const packet = queryContext(store, id, { focus, budget });
+        if (!packet) {
+          sendJson(res, 404, { error: `Entity not found: ${id}` });
+          return;
+        }
+        sendJson(res, 200, packet);
         return;
       }
 
@@ -870,6 +1126,14 @@ export function startServer(options: ServeOptions): http.Server {
   server.on("close", () => {
     clearTimeout(debounceTimer);
     for (const w of watchers) w.close();
+    for (const store of storePool.values()) {
+      try {
+        store.close();
+      } catch {
+        // ignore
+      }
+    }
+    storePool.clear();
     for (const client of sseClients) client.end();
     sseClients.clear();
   });

@@ -506,17 +506,22 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
           });
         }
         walkSteps(h.steps, (step) => {
-          if (step.run) {
-            if (!byId.has(step.run)) {
+          const procRefs: string[] = [];
+          if (step.run) procRefs.push(step.run);
+          if (step.dispatch) {
+            for (const c of step.dispatch.cases) procRefs.push(c.run);
+          }
+          for (const pidRef of procRefs) {
+            if (!byId.has(pidRef)) {
               problems.push({
                 severity: "error",
                 code: "unresolved_procedure_ref",
                 entity_id: `${h.id}#${step.id}`,
                 file: h.source_file,
-                message: `Step '${h.id}#${step.id}' references unknown procedure '${step.run}'`,
+                message: `Step '${h.id}#${step.id}' references unknown procedure '${pidRef}'`,
               });
             } else {
-              enqueueProc(step.run);
+              enqueueProc(pidRef);
             }
           }
         });
@@ -527,17 +532,22 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
         const proc = procById.get(pid);
         if (!proc) continue;
         walkSteps(proc.steps, (step) => {
-          if (step.run) {
-            if (!byId.has(step.run)) {
+          const procRefs: string[] = [];
+          if (step.run) procRefs.push(step.run);
+          if (step.dispatch) {
+            for (const c of step.dispatch.cases) procRefs.push(c.run);
+          }
+          for (const pidRef of procRefs) {
+            if (!byId.has(pidRef)) {
               problems.push({
                 severity: "error",
                 code: "unresolved_procedure_ref",
                 entity_id: `${proc.id}#${step.id}`,
                 file: proc.source_file,
-                message: `Step '${proc.id}#${step.id}' references unknown procedure '${step.run}'`,
+                message: `Step '${proc.id}#${step.id}' references unknown procedure '${pidRef}'`,
               });
             } else {
-              enqueueProc(step.run);
+              enqueueProc(pidRef);
             }
           }
         });
@@ -594,9 +604,11 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
           }
           const readStoreTarget =
             step.from ??
-            (step.read && step.read.startsWith("record:")
-              ? `store:${step.read.slice("record:".length).split("/")[0]}`
-              : undefined);
+            (step.read && step.read.startsWith("schema:")
+              ? `store:${step.read.slice("schema:".length).split("/")[0]}`
+              : step.read && step.read.startsWith("record:")
+                ? `store:${step.read.slice("record:".length).split("/")[0]}`
+                : undefined);
           if (step.read && readStoreTarget) {
             edges.push({
               from: comp.id,
@@ -612,9 +624,11 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
           }
           const writeStoreTarget =
             step.to ??
-            (step.write && step.write.startsWith("record:")
-              ? `store:${step.write.slice("record:".length).split("/")[0]}`
-              : undefined);
+            (step.write && step.write.startsWith("schema:")
+              ? `store:${step.write.slice("schema:".length).split("/")[0]}`
+              : step.write && step.write.startsWith("record:")
+                ? `store:${step.write.slice("record:".length).split("/")[0]}`
+                : undefined);
           if (step.write && writeStoreTarget) {
             edges.push({
               from: comp.id,
