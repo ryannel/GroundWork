@@ -1,0 +1,4 @@
+interactions:
+  - id: confirm-booking
+    "on": screen:booking-web/book-session
+    action: Confirm showroom or virtual consultation booking

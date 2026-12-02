@@ -1,0 +1,27 @@
+lifecycle: >-
+  Receives gRPC ValidateSpec calls from Configurator API, evaluates compiled SAT clauses per market, and
+  returns violations + auto-repair patches.
+zones:
+  - id: solver
+    name: SAT/CSP Engine
+    role: core
+    summary: Constraint propagation and minimal unsat-core repair generator.
+    paths:
+      - src/solver
+  - id: grpc-server
+    name: Tonic gRPC Interface
+    role: contract
+    summary: Protobuf service handlers and health checks.
+    paths:
+      - src/grpc
+start_here:
+  - path: src/solver/engine.rs
+    symbol: solve_configuration
+    why: Core constraint solving pipeline.
+traps:
+  - title: Rule compilation timeout on unbounded spans
+    detail: Always clamp maximum room span to 18 meters before generating SAT clauses.
+    cite: studio-constraint-solver:src/solver/clauses.rs#L40-58
+tasks:
+  - label: Run solver benchmarks
+    command: cargo test --release

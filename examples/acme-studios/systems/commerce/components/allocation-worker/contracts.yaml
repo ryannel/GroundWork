@@ -1,5 +1,12 @@
 subscriptions:
   - id: on-order-cancelled
-    topic: topic:order-events
     message: message:order-events/order-cancelled
-    summary: Releases held warehouse stock when an order is cancelled.
+    group: allocation-worker-v1
+    delivery:
+      retries: 5
+      dead_letter: allocation-dlq
+jobs:
+  - id: sweep-expired-holds
+    name: Release Expired 48h Warehouse Holds
+    every: 15m
+    summary: Scans pending_auth orders older than 48 hours and releases their warehouse stock holds in Regional ERP.

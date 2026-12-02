@@ -1,0 +1,16 @@
+lifecycle: Fastify lead ingestion gateway enforcing market form schemas and GDPR consent before emitting LeadCaptured.
+zones:
+  - id: ingest
+    name: Lead Ingestion & Validation
+    role: core
+    summary: Schema validation, deduplication, and GDPR purge job.
+    paths:
+      - src/leads
+start_here:
+  - path: src/leads/capture.ts
+    symbol: captureLead
+    why: Main lead ingestion flow.
+traps: []
+tasks:
+  - label: Run Lead Ingestion tests
+    command: npm test --workspace=lead-ingestion-api

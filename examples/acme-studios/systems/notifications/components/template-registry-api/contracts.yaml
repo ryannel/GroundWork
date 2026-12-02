@@ -1,0 +1,25 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /v1
+    auth: Internal service JWT
+    entries:
+      - id: get-template
+        method: GET
+        path: /templates/{marketCode}/{templateKey}
+        summary: Resolve localized SendGrid/Twilio template definition.
+        response: schema:template-registry-api/template-response
+schemas:
+  - id: template-response
+    kind: dto
+    fields:
+      - name: templateKey
+        type: string
+        required: true
+      - name: providerTemplateId
+        type: string
+        required: true
+      - name: channel
+        type: string
+        required: true

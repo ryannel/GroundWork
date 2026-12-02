@@ -1,10 +1,28 @@
 id: configure-and-checkout
 name: Configure 3D Studio & Complete Checkout
-summary: End-to-end journey from 3D parametric configuration and BOM pricing through mixed-cart checkout, payment authorization, and fulfillment routing.
+summary: >-
+  End-to-end journey from 3D parametric configuration, constraint validation, and BOM pricing through
+  mixed-cart checkout, tax calculation, payment authorization, and fulfillment routing.
 actor: actor:customer
 steps:
-  - { id: build-3d, label: Customer configures modular studio in 3D, ref: screen:configurator-web/studio-canvas }
-  - { id: save-bom, label: Configurator API computes BOM and market price, ref: handler:configurator-api/save-design }
-  - { id: review-checkout, label: Customer reviews Checkout Summary, ref: screen:checkout-web/summary }
-  - { id: create-order, label: Orders API reserves stock, authorizes payment, and emits OrderCreated, ref: handler:orders-api/create-order }
-  - { id: route-fulfillment, label: Fulfillment Router submits build order, books freight, and schedules installer, ref: handler:fulfillment-router/route-order }
+  - id: build-3d
+    label: Customer configures modular acoustic studio in 3D canvas
+    ref: screen:configurator-web/studio-canvas
+  - id: save-bom
+    label: Configurator API validates constraints, computes BOM & price, and queues render
+    ref: handler:configurator-api/save-design
+  - id: add-cart
+    label: Storefront BFF adds custom studio design to shopping cart
+    ref: handler:storefront-bff/add-cart-item
+  - id: review-checkout
+    label: Customer reviews Checkout Summary, legal terms, and eligible offers
+    ref: screen:checkout-web/summary
+  - id: create-order
+    label: Orders API calculates tax, reserves stock, authorizes payment, and emits OrderCreated
+    ref: handler:orders-api/create-order
+  - id: route-fulfillment
+    label: Fulfillment Router submits build order, books DHL Freight, and schedules white-glove installer
+    ref: handler:fulfillment-router/route-order
+  - id: notify-customer
+    label: Notification Dispatcher emails localized order confirmation via SendGrid
+    ref: handler:notification-dispatcher/send-order-confirmation

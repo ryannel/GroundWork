@@ -1,0 +1,49 @@
+id: risk-events
+name: Credit Risk & KYB Events
+form: stream
+tech: Kafka
+owner: service:risk-decision-api
+summary: Emitted when order fraud assessments complete or B2B trade credit limits are assigned.
+data_classes:
+  - financial
+retention:
+  period: P30D
+  basis: Downstream underwriting sync
+  mechanism: hard-delete
+messages:
+  - id: risk-assessment-completed
+    name: RiskAssessmentCompleted
+    semantics: event
+    key: decision_id
+    summary: Emitted after synchronous checkout fraud scoring completes.
+    schema:
+      id: risk-assessment-payload
+      kind: payload
+      fields:
+        - name: decision_id
+          type: uuid
+          required: true
+        - name: decision
+          type: string
+          required: true
+        - name: score
+          type: integer
+          required: true
+  - id: trade-limit-updated
+    name: TradeLimitUpdated
+    semantics: event
+    key: account_id
+    summary: Emitted when KYB underwriting verifies an architectural studio and assigns a net-30 credit limit.
+    schema:
+      id: trade-limit-payload
+      kind: payload
+      fields:
+        - name: account_id
+          type: uuid
+          required: true
+        - name: approved_credit_cents
+          type: integer
+          required: true
+        - name: trade_tier
+          type: string
+          required: true

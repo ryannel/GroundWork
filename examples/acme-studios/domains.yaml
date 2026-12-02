@@ -2,32 +2,36 @@ schema_version: 1
 domains:
   - id: configurator
     name: 3D Studio Configurator
-    aka: ["Parametric Builder", "BOM"]
-    summary: Interactive 3D modular studio configuration, structural rules, bill-of-materials calculation, and photorealistic renders.
+    aka: ["Parametric Builder", "BOM", "Constraint Solver"]
+    summary: Interactive 3D modular studio configuration, structural & electrical constraint solving, BOM calculation, policy matrices, and photorealistic renders.
   - id: catalog-pricing
-    name: Catalog, Pricing & Offers
-    aka: ["Merchandising", "Promotions"]
-    summary: Regional SKU catalog, finish matrices, trade discount tiers, and promotional bundle rules.
+    name: Catalog, Enrichment & Pricing
+    aka: ["Merchandising", "Assortment", "Tax"]
+    summary: Regional SKU assortment, acoustic and material enrichment, dynamic market pricing, ERP cost sync, and VAT/sales tax calculation.
+  - id: offers-promotions
+    name: Offers, Rules & Trade Discounts
+    aka: ["Commercial Offers", "Eligibility", "Rebates"]
+    summary: Commercial offer authoring, seasonal bundle rules, trade tier discounts, and market/channel eligibility evaluation.
   - id: commerce
-    name: Commerce & Checkout
-    aka: ["OMS", "Cart & Orders"]
-    summary: Storefront discovery, mixed-cart management (ready-to-ship + custom builds), stock allocation, and order orchestration.
+    name: Commerce, Cart & Order Orchestration
+    aka: ["OMS", "Cart & Orders", "Search"]
+    summary: Storefront discovery, faceted search, mixed-cart management (ready-to-ship + custom builds), terms & consent ledger, stock allocation, and saga order orchestration.
   - id: payments-financing
-    name: Payments & Trade Financing
-    aka: ["Checkout Payments", "Installments"]
-    summary: Card and wallet payment capture, reconciliation, and B2B/consumer installment financing.
+    name: Payments, Trade Financing & Credit Risk
+    aka: ["Checkout Payments", "Installments", "Underwriting"]
+    summary: Card and wallet payment capture, webhook reconciliation, multi-lender B2B/consumer financing, and real-time fraud & KYB credit risk decisioning.
   - id: consultations-crm
-    name: Consultations & Lead Capture
-    aka: ["Showroom Bookings", "Leads"]
-    summary: Design consultation scheduling, multi-market lead forms, and CRM pipeline synchronization.
+    name: Consultations, Lead Capture & CRM
+    aka: ["Showroom Bookings", "Leads", "Forms Platform"]
+    summary: Showroom locator, design consultation scheduling, omnichannel lead ingestion, market-specific forms configuration, and Salesforce CRM synchronization.
   - id: fulfillment
-    name: Fulfillment & Installation
-    aka: ["Logistics", "White-Glove Delivery"]
-    summary: Warehouse stock reservation, factory build-order dispatch, freight carrier booking, and on-site installation scheduling.
+    name: Fulfillment, Factory Dispatch & Installation
+    aka: ["Logistics", "White-Glove Delivery", "ERP"]
+    summary: Warehouse stock reservation, factory build-order dispatch, freight carrier booking and tracking, ops dispatch console, and on-site installation scheduling.
   - id: platform-identity
-    name: Identity, Federation & Edge
-    aka: ["Platform", "Supergraph"]
-    summary: Customer and trade accounts, federated GraphQL edge gateway, and transactional notifications.
+    name: Identity, Supergraph & Platform Shell
+    aka: ["Platform", "Supergraph", "Design System", "Notifications"]
+    summary: Customer and trade accounts, OIDC auth gateway, federated GraphQL supergraph subgraphs, shared web design system, transactional notifications, and core SDKs.
 
 glossary:
   - term: Studio Build
@@ -39,6 +43,11 @@ glossary:
     definition: Deterministic list of panels, frames, fasteners, acoustic tiles, and power modules derived from a 3D configuration.
     refers_to: service:bom-calculator
     system_id: system:studio-configurator
+  - term: Structural Constraint Solver
+    definition: CSP/SAT engine that verifies panel load spans, door clearances, ventilation airflow, and electrical bus capacity before a 3D build can be saved.
+    aka: ["Constraint Engine", "CSP Solver"]
+    refers_to: service:constraint-solver
+    system_id: system:studio-configurator
   - term: Mixed Cart
     definition: A shopping cart containing both ready-to-ship catalog items and made-to-order custom studio builds.
     refers_to: system:commerce
@@ -47,11 +56,32 @@ glossary:
     definition: A fulfillment subdivision of an order grouping items that ship together (e.g. parcel warehouse stock vs. scheduled freight build).
     refers_to: store:orders-db
     system_id: system:commerce
+  - term: Order Saga
+    definition: Long-running orchestration state machine coordinating warehouse holds, payment captures, factory build dispatch, and compensation on cancellation.
+    refers_to: service:order-orchestrator
+    system_id: system:commerce
+  - term: Commercial Offer
+    definition: Market-scoped bundle, trade volume rebate, or financing promotion evaluated against eligibility rules during catalog browsing and checkout.
+    refers_to: service:offers-api
+    system_id: system:offers-rules
   - term: Warehouse Hold
     definition: Temporary 48-hour inventory reservation placed in Regional ERP during checkout and financing approval.
     refers_to: system:regional-erp
     system_id: system:regional-erp
   - term: Trade Account
-    definition: Verified architectural studio or commercial buyer eligible for tiered trade pricing and net-30 financing.
+    definition: Verified architectural studio or commercial buyer eligible for tiered trade pricing, team workspaces, and net-30 financing.
+    aka: ["B2B Studio Account", "Architect Account"]
     refers_to: system:identity
     system_id: system:identity
+  - term: KYB Underwriting
+    definition: Know-Your-Business verification and automated credit limit assignment performed via Dun & Bradstreet when an architectural studio applies for a Trade Account.
+    refers_to: service:kyb-verification-worker
+    system_id: system:credit-risk
+  - term: White-Glove Installation
+    definition: Scheduled two-person regional installer crew visit that uncrates, assembles, levels, and tests acoustic studio builds on site.
+    refers_to: service:installer-scheduler
+    system_id: system:fulfillment
+  - term: Supergraph Subgraph
+    definition: Domain-owned Apollo Federation GraphQL service composed behind Storefront BFF to serve web and trade portals.
+    refers_to: system:edge-federation
+    system_id: system:edge-federation

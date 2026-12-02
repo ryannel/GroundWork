@@ -1,0 +1,55 @@
+interfaces:
+  - id: grpc-v1
+    kind: grpc
+    known_from: implementation
+    auth: mTLS internal mesh
+    entries:
+      - id: validate-spec
+        rpc: acme.configurator.v1.ConstraintSolver/ValidateSpec
+        summary: Validate structural, acoustic, and electrical constraints for a 3D studio configuration.
+        request: schema:constraint-solver/validate-spec-request
+        response: schema:constraint-solver/validate-spec-response
+      - id: reload-policies
+        rpc: acme.configurator.v1.ConstraintSolver/ReloadPolicies
+        summary: Hot-reload market constraint matrices from Designs DB after merchandiser edits.
+        response: schema:constraint-solver/reload-response
+schemas:
+  - id: validate-spec-request
+    kind: dto
+    fields:
+      - name: market_code
+        type: string
+        required: true
+      - name: parametric_spec
+        type: object
+        required: true
+      - name: acoustic_class
+        type:
+          enum:
+            - class_a
+            - class_b
+            - broadcast
+        required: true
+  - id: validate-spec-response
+    kind: dto
+    fields:
+      - name: valid
+        type: boolean
+        required: true
+      - name: violations
+        type:
+          array: object
+        required: true
+      - name: suggested_patches
+        type:
+          array: object
+        required: false
+  - id: reload-response
+    kind: dto
+    fields:
+      - name: rules_loaded
+        type: integer
+        required: true
+      - name: version_etag
+        type: string
+        required: true

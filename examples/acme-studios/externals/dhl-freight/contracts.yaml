@@ -2,12 +2,97 @@ interfaces:
   - id: rest-api
     kind: rest
     known_from: vendor-doc
+    auth: OAuth2 client credentials
     entries:
       - id: quote-freight
         method: POST
         path: /v1/quotes
-        summary: Calculate palletized freight cost and lead time.
+        summary: Calculate palletized freight cost and regional transit lead time.
+        request: schema:dhl-freight/freight-quote-request
+        response: schema:dhl-freight/freight-quote-response
       - id: book-consignment
         method: POST
         path: /v1/consignments
-        summary: Book freight pickup from regional depot.
+        summary: Book freight pickup from regional depot and reserve tail-lift delivery.
+        idempotent: true
+        request: schema:dhl-freight/consignment-request
+        response: schema:dhl-freight/consignment-response
+      - id: get-tracking
+        method: GET
+        path: /v1/consignments/{consignmentId}/tracking
+        summary: Retrieve live depot scan milestones and updated delivery ETA.
+        response: schema:dhl-freight/tracking-response
+schemas:
+  - id: freight-quote-request
+    kind: dto
+    fields:
+      - name: origin_depot
+        type: string
+        required: true
+      - name: destination_postal
+        type: string
+        required: true
+      - name: pallet_count
+        type: integer
+        required: true
+      - name: total_weight_kg
+        type: number
+        required: true
+  - id: freight-quote-response
+    kind: dto
+    fields:
+      - name: quote_id
+        type: string
+        required: true
+      - name: cost_cents
+        type: integer
+        required: true
+      - name: estimated_transit_days
+        type: integer
+        required: true
+  - id: consignment-request
+    kind: dto
+    fields:
+      - name: order_id
+        type: string
+        required: true
+      - name: quote_id
+        type: string
+        required: true
+      - name: pickup_date
+        type: string
+        required: true
+      - name: tail_lift_required
+        type: boolean
+        required: true
+  - id: consignment-response
+    kind: dto
+    fields:
+      - name: consignment_id
+        type: string
+        required: true
+      - name: tracking_number
+        type: string
+        required: true
+      - name: estimated_delivery_date
+        type: string
+        required: true
+  - id: tracking-response
+    kind: dto
+    fields:
+      - name: consignment_id
+        type: string
+        required: true
+      - name: status
+        type:
+          enum:
+            - booked
+            - picked_up
+            - in_transit
+            - out_for_delivery
+            - delivered
+            - exception
+        required: true
+      - name: eta
+        type: datetime
+        required: false

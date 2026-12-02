@@ -1,0 +1,14 @@
+handlers:
+  - id: evaluate-offers
+    trigger: endpoint:promotions-api/evaluate-offers
+    status: verified
+    summary: Fetches active commercial offers and evaluates eligibility rules to compute best stackable discount.
+    steps:
+      - id: list-offers
+        say: Load active market offers
+        call: endpoint:offers-api/list-active-offers
+      - id: check-rules
+        say: Evaluate market, trade-tier, and bundle eligibility
+        call: endpoint:eligibility-rules-engine/evaluate-rules
+      - id: respond
+        return: 200

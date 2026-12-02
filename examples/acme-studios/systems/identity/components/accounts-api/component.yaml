@@ -1,9 +1,16 @@
 id: accounts-api
-name: Accounts API
+name: Customer & Trade Accounts API
 kind: service
-tech: Go / Chi
-home: accounts-platform
+tech: TypeScript / Fastify
+home: accounts-api
 depth: full
-does: "Verifies Okta JWTs, manages customer and trade firm profiles, and resolves trade discount tiers."
+depends_on:
+  - module:acme-http-kit
+summary: >-
+  Authoritative profile and B2B trade account service; handles KYB onboarding submission and trade tier
+  activation.
+does: >-
+  Resolves customer profiles via Okta CIAM, initiates B2B KYB checks with Credit Risk, and updates trade tier
+  status.
 cites:
-  - accounts-platform:cmd/accounts/main.go#L1-48
+  - accounts-api:src/server.ts#L1-55

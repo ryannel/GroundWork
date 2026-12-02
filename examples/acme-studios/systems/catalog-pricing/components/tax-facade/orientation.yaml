@@ -1,0 +1,18 @@
+lifecycle: >-
+  Receives POST /v1/tax/calculate from Pricing Engine, maps SKU tax codes, and calls Avalara Tax with static
+  VAT fallback.
+zones:
+  - id: avalara
+    name: Avalara Client
+    role: adapter
+    summary: HTTP client and EU reverse-charge logic.
+    paths:
+      - src/avalara
+start_here:
+  - path: src/avalara/client.ts
+    symbol: calculateTransactionTax
+    why: Tax code mapping and fallback logic.
+traps: []
+tasks:
+  - label: Run Tax Facade tests
+    command: npm test --workspace=tax-facade

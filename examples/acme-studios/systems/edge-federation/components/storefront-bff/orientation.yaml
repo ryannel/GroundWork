@@ -1,0 +1,16 @@
+lifecycle: Apollo Router supergraph federating Catalog Subgraph and Commerce Subgraph behind Redis response caching.
+zones:
+  - id: supergraph
+    name: Supergraph Router & Plugins
+    role: core
+    summary: Persisted queries, session context injection, and Redis caching.
+    paths:
+      - src/router
+start_here:
+  - path: src/router/index.ts
+    symbol: createSupergraphRouter
+    why: Subgraph routing and auth plugin wiring.
+traps: []
+tasks:
+  - label: Run Storefront BFF tests
+    command: npm test --workspace=storefront-bff

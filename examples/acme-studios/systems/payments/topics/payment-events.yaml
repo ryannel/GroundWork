@@ -1,12 +1,67 @@
 id: payment-events
-name: Payment Events
+name: Payment Lifecycle Events
+form: stream
 tech: Kafka
 owner: service:payments-api
-summary: Emits payment authorization, capture, and settlement events.
+summary: Published on payment authorization, incremental capture, failure, and refund completion.
+data_classes:
+  - financial
+retention:
+  period: P30D
+  basis: Financial event replay
+  mechanism: hard-delete
 messages:
+  - id: payment-authorized
+    name: PaymentAuthorized
+    semantics: event
+    key: order_id
+    summary: Emitted when Stripe authorizes funds for an order.
+    schema:
+      id: payment-authorized-payload
+      kind: payload
+      fields:
+        - name: payment_id
+          type: uuid
+          required: true
+        - name: order_id
+          type: uuid
+          required: true
+        - name: amount_cents
+          type: integer
+          required: true
   - id: payment-captured
     name: PaymentCaptured
-    summary: Emitted when Stripe confirms fund capture.
-    fields:
-      - { name: order_id, type: uuid, required: true }
-      - { name: amount_cents, type: integer, required: true }
+    semantics: event
+    key: order_id
+    summary: Emitted when funds are captured for a dispatched shipment group.
+    schema:
+      id: payment-captured-payload
+      kind: payload
+      fields:
+        - name: payment_id
+          type: uuid
+          required: true
+        - name: order_id
+          type: uuid
+          required: true
+        - name: captured_cents
+          type: integer
+          required: true
+  - id: refund-issued
+    name: RefundIssued
+    semantics: event
+    key: order_id
+    summary: Emitted when a full or partial refund is confirmed by Stripe.
+    schema:
+      id: refund-issued-payload
+      kind: payload
+      fields:
+        - name: payment_id
+          type: uuid
+          required: true
+        - name: order_id
+          type: uuid
+          required: true
+        - name: refund_cents
+          type: integer
+          required: true

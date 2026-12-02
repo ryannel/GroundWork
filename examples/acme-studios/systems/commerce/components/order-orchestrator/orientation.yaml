@@ -1,0 +1,18 @@
+lifecycle: >-
+  Event-driven saga coordinator backed by order_saga_instances; captures funds on shipment dispatch and
+  compensates on cancel.
+zones:
+  - id: sagas
+    name: Saga State Machine
+    role: core
+    summary: Idempotent step transitions and compensation logic.
+    paths:
+      - src/main/kotlin/com/acme/saga/engine
+start_here:
+  - path: src/main/kotlin/com/acme/saga/engine/OrderSaga.kt
+    symbol: onShipmentDispatched
+    why: Incremental capture orchestration.
+traps: []
+tasks:
+  - label: Run saga tests
+    command: ./gradlew test

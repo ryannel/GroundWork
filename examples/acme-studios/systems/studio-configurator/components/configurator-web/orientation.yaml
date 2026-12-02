@@ -1,0 +1,24 @@
+lifecycle: >-
+  Next.js + Three.js SPA; loads catalog finishes via Storefront BFF, runs snap-grid math via
+  studio-geometry-sdk, saves via Configurator API.
+zones:
+  - id: webgl
+    name: Three.js Scene & Controls
+    role: core
+    summary: Parametric 3D mesh assembly, PBR textures, and camera presets.
+    paths:
+      - src/scene
+  - id: panels
+    name: Inspector & BOM UI
+    role: feature
+    summary: Finish selector, acoustic class picker, and add-to-cart bar.
+    paths:
+      - src/components
+start_here:
+  - path: src/scene/StudioViewport.tsx
+    symbol: StudioViewport
+    why: Main 3D canvas component.
+traps: []
+tasks:
+  - label: Start 3D Configurator dev server
+    command: npm run dev --workspace=studio-configurator-web

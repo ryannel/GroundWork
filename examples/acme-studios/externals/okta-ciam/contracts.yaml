@@ -2,12 +2,62 @@ interfaces:
   - id: rest-api
     kind: rest
     known_from: vendor-doc
+    auth: Okta SSWS / OAuth2
     entries:
       - id: introspect-token
         method: POST
         path: /oauth2/v1/introspect
-        summary: Validate customer or trade JWT claims.
+        summary: Validate customer or trade architect OIDC JWT claims and revocation status.
+        request: schema:okta-ciam/introspect-request
+        response: schema:okta-ciam/introspect-response
+      - id: exchange-code
+        method: POST
+        path: /oauth2/v1/token
+        summary: Exchange PKCE authorization code for OIDC ID and access tokens.
+        request: schema:okta-ciam/token-exchange-request
+        response: schema:okta-ciam/token-exchange-response
       - id: sync-org-membership
         method: POST
         path: /api/v1/groups/{id}/users
-        summary: Assign trade architect to firm organisation group.
+        summary: Assign verified trade architect to their firm organisation group.
+schemas:
+  - id: introspect-request
+    kind: dto
+    fields:
+      - name: token
+        type: string
+        required: true
+  - id: introspect-response
+    kind: dto
+    fields:
+      - name: active
+        type: boolean
+        required: true
+      - name: sub
+        type: string
+        required: false
+      - name: groups
+        type:
+          array: string
+        required: false
+  - id: token-exchange-request
+    kind: dto
+    fields:
+      - name: code
+        type: string
+        required: true
+      - name: code_verifier
+        type: string
+        required: true
+  - id: token-exchange-response
+    kind: dto
+    fields:
+      - name: access_token
+        type: string
+        required: true
+      - name: id_token
+        type: string
+        required: true
+      - name: expires_in
+        type: integer
+        required: true

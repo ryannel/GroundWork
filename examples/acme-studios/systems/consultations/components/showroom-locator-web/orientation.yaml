@@ -1,0 +1,18 @@
+lifecycle: >-
+  Next.js showroom finder reading showroom locations from Showroom POS and submitting sample requests to Lead
+  Ingestion API.
+zones:
+  - id: map
+    name: Showroom Map & Sample Form
+    role: feature
+    summary: Geospatial showroom cards and lead capture drawer.
+    paths:
+      - src/app/showrooms
+start_here:
+  - path: src/app/showrooms/page.tsx
+    symbol: ShowroomLocatorPage
+    why: Main showroom directory and map.
+traps: []
+tasks:
+  - label: Start Showroom Locator dev server
+    command: npm run dev --workspace=showroom-locator-web

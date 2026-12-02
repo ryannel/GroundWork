@@ -1,8 +1,16 @@
 id: notifications
-name: Transactional Notifications
+name: Customer & Trade Notifications
+aka:
+  - Comms Platform
+  - Email & SMS
 domain: domain:platform-identity
 team: team:platform
 mapped: true
-summary: Event-driven email and SMS notifications for order confirmation, dispatch milestones, and consultation reminders.
+summary: >-
+  Multi-channel transactional email (SendGrid) and delivery SMS (Twilio) dispatch with versioned
+  market-localized templates.
 homes:
-  - repo: notification-dispatcher
+  notification-dispatcher:
+    repo: notification-dispatcher
+  template-registry-api:
+    repo: template-registry-api

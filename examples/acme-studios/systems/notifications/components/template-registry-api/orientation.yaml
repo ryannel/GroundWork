@@ -1,0 +1,16 @@
+lifecycle: Fastify template metadata API queried by Notification Dispatcher.
+zones:
+  - id: templates
+    name: Template Lookup
+    role: core
+    summary: Market fallback resolution for email and SMS templates.
+    paths:
+      - src/templates
+start_here:
+  - path: src/templates/get.ts
+    symbol: getTemplate
+    why: Localized template lookup.
+traps: []
+tasks:
+  - label: Run template registry tests
+    command: npm test --workspace=template-registry-api

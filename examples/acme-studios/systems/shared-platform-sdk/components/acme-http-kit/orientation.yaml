@@ -1,0 +1,17 @@
+lifecycle: Shared internal HTTP/observability library.
+zones:
+  - id: middleware
+    name: Middleware & Clients
+    role: core
+    summary: Tracing, retries, and auth header propagation.
+    paths:
+      - src/middleware
+      - src/client
+start_here:
+  - path: src/index.ts
+    symbol: createHttpClient
+    why: Standard resilient HTTP client factory.
+traps: []
+tasks:
+  - label: Run HTTP kit tests
+    command: npm test --workspace=acme-http-kit

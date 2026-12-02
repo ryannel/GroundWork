@@ -3,8 +3,43 @@ interfaces:
     kind: rest
     known_from: implementation
     base_path: /v1
+    auth: Internal service JWT
     entries:
       - id: evaluate-offers
         method: POST
         path: /offers/evaluate
-        summary: Evaluate applicable discounts and trade offers for a basket.
+        summary: Evaluate eligible promotional discounts and trade rebates for a set of line items.
+        request: schema:promotions-api/evaluate-offers-request
+        response: schema:promotions-api/evaluate-offers-response
+schemas:
+  - id: evaluate-offers-request
+    kind: dto
+    fields:
+      - name: marketCode
+        type: string
+        required: true
+      - name: tradeTier
+        type:
+          enum:
+            - none
+            - studio_silver
+            - studio_gold
+            - enterprise
+        required: false
+      - name: promoCode
+        type: string
+        required: false
+      - name: items
+        type:
+          array: object
+        required: true
+  - id: evaluate-offers-response
+    kind: dto
+    fields:
+      - name: discountTotalCents
+        type: integer
+        required: true
+      - name: appliedOffers
+        type:
+          array: object
+        required: true

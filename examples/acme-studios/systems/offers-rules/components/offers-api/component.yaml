@@ -1,0 +1,12 @@
+id: offers-api
+name: Commercial Offers API
+kind: service
+tech: Kotlin / Spring Boot
+home: offers-api
+depth: full
+summary: Manages commercial offers, studio bundle campaigns, and financing subsidies across markets.
+does: >-
+  Provides active offer lookups for Promotions API and Financing API, plus authoring CRUD for Offers Admin
+  Web.
+cites:
+  - offers-api:src/main/kotlin/com/acme/offers/OffersApp.kt#L1-45

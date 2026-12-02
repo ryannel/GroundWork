@@ -1,0 +1,47 @@
+id: consent-db
+name: Terms & Consent Ledger DB
+form: database
+tech: PostgreSQL 16
+owner: service:terms-consent-service
+summary: >-
+  Append-only legal ledger recording accepted terms-of-sale versions, custom-build non-cancellation
+  acknowledgments, and GDPR marketing consents.
+data_classes:
+  - pii
+  - internal
+retention:
+  period: P7Y
+  basis: GDPR proof-of-consent and commercial contract law
+  mechanism: archive
+records:
+  - id: consent-record
+    kind: record
+    table: consent_acceptances
+    data_classes:
+      - pii
+    fields:
+      - name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: subject_id
+        type: string
+        db_type: text
+        required: true
+      - name: document_slug
+        type:
+          enum:
+            - terms_of_sale
+            - custom_build_waiver
+            - marketing_email
+            - trade_credit_terms
+        db_type: text
+        required: true
+      - name: version
+        type: string
+        db_type: text
+        required: true
+      - name: accepted_at
+        type: datetime
+        db_type: timestamptz
+        required: true

@@ -1,9 +1,16 @@
 id: allocation-worker
 name: Stock Allocation Worker
-kind: worker
+kind: service
 tech: Go
 home: allocation-worker
 depth: full
-does: "Reconciles expiring 48-hour warehouse holds and releases uncaptured reservations back to Regional ERP."
+depends_on:
+  - module:acme-event-contracts
+summary: >-
+  Reconciles expiring 48-hour warehouse holds and releases uncaptured reservations back to Regional ERP on
+  cancellation.
+does: >-
+  Consumes OrderCancelled events and runs a 15-minute sweep job to release expired or cancelled warehouse
+  holds in Regional ERP.
 cites:
   - allocation-worker:cmd/worker/main.go#L1-40

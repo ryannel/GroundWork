@@ -1,0 +1,32 @@
+handlers:
+  - id: list-active-offers
+    trigger: endpoint:offers-api/list-active-offers
+    status: verified
+    summary: Queries currently valid commercial offers for the requested market.
+    steps:
+      - id: query-offers
+        say: Query active offers from Offers DB
+        read: schema:offers-db/offer-record
+        from: store:offers-db
+      - id: respond
+        return: 200
+  - id: publish-offer
+    trigger: endpoint:offers-api/publish-offer
+    status: verified
+    summary: Persists offer and CEL eligibility rule in a transaction and publishes OfferPublished.
+    steps:
+      - id: write-offer
+        say: Persist commercial offer
+        write: schema:offers-db/offer-record
+        to: store:offers-db
+        transaction: true
+      - id: write-rule
+        say: Persist CEL eligibility rule
+        write: schema:offers-db/eligibility-rule-record
+        to: store:offers-db
+        transaction: true
+      - id: emit-published
+        say: Publish OfferPublished event
+        publish: message:offer-events/offer-published
+      - id: respond
+        return: 201

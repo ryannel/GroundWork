@@ -1,0 +1,15 @@
+interfaces:
+  - id: graphql-v1
+    kind: graphql
+    known_from: implementation
+    base_path: /graphql
+    auth: Internal supergraph token
+    entries:
+      - id: mutate-cart
+        operation: mutation
+        name: mutateCart
+        summary: Delegate cart line additions to Cart API.
+      - id: resolve-checkout
+        operation: query
+        name: resolveCheckout
+        summary: Hydrate active cart, eligible offers, and market legal terms for checkout.

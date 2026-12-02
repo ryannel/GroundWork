@@ -1,0 +1,35 @@
+handlers:
+  - id: mutate-cart
+    trigger: endpoint:commerce-subgraph/mutate-cart
+    status: verified
+    summary: Calls Cart API to add a standard SKU or custom studio build line.
+    steps:
+      - id: add-item
+        say: Add line item in Cart API
+        call: endpoint:cart-api/add-item
+      - id: respond
+        return: 200
+  - id: resolve-checkout
+    trigger: endpoint:commerce-subgraph/resolve-checkout
+    status: verified
+    summary: Fetches cart snapshot, eligible offers, and active market terms in parallel.
+    steps:
+      - id: fanout-checkout
+        parallel:
+          - lane: get-cart
+            steps:
+              - id: get-cart
+                say: Fetch active cart snapshot
+                call: endpoint:cart-api/get-cart
+          - lane: get-offers
+            steps:
+              - id: get-offers
+                say: Resolve eligible offers for cart
+                call: endpoint:offers-api/resolve-offers
+          - lane: get-terms
+            steps:
+              - id: get-terms
+                say: Fetch active market legal terms
+                call: endpoint:terms-consent-service/get-active-terms
+      - id: respond
+        return: 200

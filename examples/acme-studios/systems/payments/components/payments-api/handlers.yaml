@@ -2,13 +2,59 @@ handlers:
   - id: authorize-payment
     trigger: endpoint:payments-api/authorize-payment
     status: verified
-    summary: Calls Stripe PaymentIntents API and records ledger entry.
+    summary: Creates Stripe payment intent with manual capture, persists ledger row, and emits PaymentAuthorized.
     steps:
       - id: call-stripe
-        say: Create Stripe payment intent
+        say: Create manual-capture PaymentIntent in Stripe
         call: endpoint:stripe/create-payment-intent
-      - id: record-ledger
-        say: Persist transaction in Payments Ledger
-        write: schema:payments-db/payment-record
+      - id: save-intent
+        say: Persist payment intent record
+        write: schema:payments-db/payment-intent-record
+        to: store:payments-db
+      - id: emit-auth
+        say: Publish PaymentAuthorized event
+        publish: message:payment-events/payment-authorized
       - id: respond
         return: 201
+  - id: capture-payment
+    trigger: endpoint:payments-api/capture-payment
+    status: verified
+    summary: Captures authorized Stripe funds for a dispatched shipment group and emits PaymentCaptured.
+    steps:
+      - id: read-intent
+        say: Load payment intent record
+        read: schema:payments-db/payment-intent-record
+        from: store:payments-db
+      - id: stripe-capture
+        say: Capture funds in Stripe
+        call: endpoint:stripe/capture-payment
+      - id: update-intent
+        say: Increment captured_cents in Payments DB
+        write: schema:payments-db/payment-intent-record
+        to: store:payments-db
+      - id: emit-captured
+        say: Publish PaymentCaptured event
+        publish: message:payment-events/payment-captured
+      - id: respond
+        return: 200
+  - id: refund-payment
+    trigger: endpoint:payments-api/refund-payment
+    status: verified
+    summary: Issues Stripe refund, updates ledger, and emits RefundIssued.
+    steps:
+      - id: read-intent
+        say: Load payment intent record
+        read: schema:payments-db/payment-intent-record
+        from: store:payments-db
+      - id: stripe-refund
+        say: Create refund in Stripe
+        call: endpoint:stripe/refund-payment
+      - id: update-refunded
+        say: Record refunded status in Payments DB
+        write: schema:payments-db/payment-intent-record
+        to: store:payments-db
+      - id: emit-refund
+        say: Publish RefundIssued event
+        publish: message:payment-events/refund-issued
+      - id: respond
+        return: 200

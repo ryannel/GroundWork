@@ -1,0 +1,74 @@
+id: offers-db
+name: Commercial Offers & Rules DB
+form: database
+tech: PostgreSQL 16
+owner: service:offers-api
+summary: >-
+  Stores active commercial offers, bundle definitions, financing subsidy campaigns, and eligibility rule
+  expressions.
+data_classes:
+  - internal
+  - financial
+retention:
+  period: P5Y
+  basis: Commercial campaign audit history
+  mechanism: archive
+records:
+  - id: offer-record
+    kind: record
+    table: commercial_offers
+    data_classes:
+      - internal
+      - financial
+    fields:
+      - name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: code
+        type: string
+        db_type: text
+        required: true
+      - name: market_code
+        type: string
+        db_type: text
+        required: true
+      - name: offer_kind
+        type:
+          enum:
+            - percentage_off
+            - bundle_credit
+            - zero_apr_financing
+            - trade_volume_rebate
+        db_type: text
+        required: true
+      - name: discount_bps
+        type: integer
+        db_type: int4
+        required: true
+      - name: valid_from
+        type: datetime
+        db_type: timestamptz
+        required: true
+      - name: valid_until
+        type: datetime
+        db_type: timestamptz
+        required: true
+  - id: eligibility-rule-record
+    kind: record
+    table: eligibility_rules
+    data_classes:
+      - internal
+    fields:
+      - name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: offer_id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: cel_expression
+        type: string
+        db_type: text
+        required: true

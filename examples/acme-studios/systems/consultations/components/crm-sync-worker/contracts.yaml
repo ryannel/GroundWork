@@ -1,5 +1,13 @@
 subscriptions:
   - id: on-consultation-booked
-    topic: topic:lead-events
     message: message:lead-events/consultation-booked
-    summary: Syncs booked studio consultations to Salesforce CRM.
+    group: crm-sync-worker-v1
+    delivery:
+      retries: 5
+      dead_letter: crm-sync-dlq
+  - id: on-lead-captured
+    message: message:lead-events/lead-captured
+    group: crm-sync-worker-v1
+    delivery:
+      retries: 5
+      dead_letter: crm-sync-dlq

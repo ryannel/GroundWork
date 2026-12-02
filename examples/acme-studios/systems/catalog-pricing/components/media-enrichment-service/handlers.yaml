@@ -1,0 +1,19 @@
+handlers:
+  - id: enrich-sku
+    trigger: endpoint:media-enrichment-service/enrich-sku
+    status: verified
+    summary: Stores PBR media in S3 bucket, updates enrichment row in Catalog DB, and emits SkuUpdated.
+    steps:
+      - id: store-media
+        say: Upload optimized PBR texture to S3 CDN
+        write: schema:media-assets-bucket/media-asset
+        to: store:media-assets-bucket
+      - id: save-enrichment
+        say: Persist localized enrichment metadata
+        write: schema:catalog-db/enrichment-record
+        to: store:catalog-db
+      - id: emit-sku-updated
+        say: Publish SkuUpdated for search re-indexing
+        publish: message:catalog-updates/sku-updated
+      - id: respond
+        return: 200

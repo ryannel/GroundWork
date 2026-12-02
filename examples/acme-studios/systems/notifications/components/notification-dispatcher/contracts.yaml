@@ -1,9 +1,31 @@
 subscriptions:
   - id: on-order-created
-    topic: topic:order-events
     message: message:order-events/order-created
-    summary: Sends localized order confirmation email.
+    group: notification-dispatcher-v1
+    delivery:
+      retries: 5
+      dead_letter: notifications-dlq
   - id: on-shipment-dispatched
-    topic: topic:fulfillment-events
     message: message:fulfillment-events/shipment-dispatched
-    summary: Sends freight tracking and installation date email.
+    group: notification-dispatcher-v1
+    delivery:
+      retries: 5
+      dead_letter: notifications-dlq
+  - id: on-installation-scheduled
+    message: message:fulfillment-events/installation-scheduled
+    group: notification-dispatcher-v1
+    delivery:
+      retries: 5
+      dead_letter: notifications-dlq
+  - id: on-financing-approved
+    message: message:financing-events/financing-approved
+    group: notification-dispatcher-v1
+    delivery:
+      retries: 5
+      dead_letter: notifications-dlq
+  - id: on-send-command
+    message: message:notification-queue/send-notification
+    group: notification-dispatcher-sqs
+    delivery:
+      retries: 5
+      dead_letter: notifications-dlq

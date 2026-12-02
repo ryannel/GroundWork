@@ -1,0 +1,22 @@
+lifecycle: Fastify payment ledger service wrapping Stripe PaymentIntents with manual capture for split shipments.
+zones:
+  - id: psp
+    name: Stripe Adapter
+    role: adapter
+    summary: Idempotent Stripe SDK wrapper.
+    paths:
+      - src/psp
+  - id: ledger
+    name: Payment Ledger
+    role: core
+    summary: Authorization, partial capture, and refund state machine.
+    paths:
+      - src/ledger
+start_here:
+  - path: src/ledger/capture.ts
+    symbol: captureIncremental
+    why: Split-shipment incremental capture logic.
+traps: []
+tasks:
+  - label: Run Payments API tests
+    command: npm test --workspace=payments-api

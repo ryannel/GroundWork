@@ -1,12 +1,20 @@
 screens:
   - id: studio-canvas
-    name: 3D Studio Builder
+    name: 3D Studio Canvas
+    kind: page
     route: /configure/:templateId
-    summary: Real-time 3D layout editor with acoustic panels, desks, lighting, and live BOM pricing.
     regions:
-      - { id: price-summary, name: Live Price & Lead Time }
-      - { id: add-to-cart-bar, name: Add Build to Cart }
-    interactions:
-      - id: save-design
-        label: Save & Add to Cart
-        calls: endpoint:configurator-api/save-design
+      - id: viewport-3d
+        name: Interactive WebGL 3D Viewport
+      - id: finish-panel
+        name: Materials, Finishes & Acoustic Rating Picker
+      - id: bom-price-bar
+        name: Live BOM Price & Lead Time Bar
+  - id: render-preview-modal
+    name: 4K Render & CAD Export Modal
+    kind: modal
+    regions:
+      - id: render-gallery
+        name: 4K Ray-Traced Views
+      - id: cad-downloads
+        name: DXF / IFC Architectural Downloads

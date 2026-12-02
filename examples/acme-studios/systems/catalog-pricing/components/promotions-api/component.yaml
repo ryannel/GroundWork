@@ -1,9 +1,14 @@
 id: promotions-api
-name: Promotions & Offers API
+name: Promotions & Discount API
 kind: service
-tech: TypeScript / Fastify
+tech: Go / Chi
 home: promotions-api
 depth: full
-does: "Evaluates voucher codes, seasonal campaigns, and trade-volume bundle rules."
+depends_on:
+  - module:acme-http-kit
+summary: Evaluates promo codes, bundle discounts, and trade volume rebates against active commercial offers.
+does: >-
+  Resolves stackable and exclusive discount lines by delegating eligibility checks to Offers API and
+  Eligibility Rules Engine.
 cites:
-  - promotions-api:src/app.ts#L1-40
+  - promotions-api:cmd/server/main.go#L1-50

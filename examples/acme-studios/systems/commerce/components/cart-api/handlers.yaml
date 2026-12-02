@@ -1,14 +1,39 @@
 handlers:
+  - id: get-cart
+    trigger: endpoint:cart-api/get-cart
+    status: verified
+    summary: Loads cart from Redis and refreshes authoritative pricing.
+    steps:
+      - id: load-cart
+        say: Read cart state from Redis
+        read: schema:cart-redis/cart-record
+        from: store:cart-redis
+      - id: price-cart
+        say: Compute fresh regional totals
+        call: endpoint:pricing-engine/price-items
+      - id: respond
+        return: 200
   - id: add-item
     trigger: endpoint:cart-api/add-item
     status: verified
-    summary: Validates SKU or design, recalculates totals via Pricing Engine, and saves cart in Redis.
+    summary: Validates SKU or saved 3D design, updates cart in Redis, and recalculates regional totals.
     steps:
-      - id: fetch-price
-        say: Reprice cart line items
-        call: endpoint:pricing-engine/price-items
+      - id: validate-item
+        if: item references a custom 3D designId
+        then:
+          - id: check-design
+            say: Verify saved 3D design exists
+            call: endpoint:configurator-api/get-design
+        else:
+          - id: check-sku
+            say: Verify ready-to-ship SKU metadata
+            call: endpoint:catalog-api/get-sku
       - id: save-cart
-        say: Persist updated cart snapshot
+        say: Persist updated cart lines in Redis
         write: schema:cart-redis/cart-record
+        to: store:cart-redis
+      - id: reprice
+        say: Recalculate cart pricing, promotions, and tax
+        call: endpoint:pricing-engine/price-items
       - id: respond
         return: 200

@@ -1,0 +1,18 @@
+lifecycle: >-
+  Accepts merchandiser media uploads, optimizes PBR maps into S3, updates sku_enrichments, and triggers
+  SkuUpdated.
+zones:
+  - id: pipeline
+    name: Texture & Cert Processor
+    role: core
+    summary: Validates PBR texture dimensions and stores CDN assets.
+    paths:
+      - internal/enrich
+start_here:
+  - path: internal/enrich/handler.go
+    symbol: EnrichSku
+    why: Main enrichment handler.
+traps: []
+tasks:
+  - label: Run enrichment tests
+    command: go test ./...

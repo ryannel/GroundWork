@@ -3,8 +3,54 @@ interfaces:
     kind: rest
     known_from: implementation
     base_path: /v1
+    auth: Optional customer JWT or anonymous session
     entries:
       - id: create-booking
         method: POST
-        path: /bookings
-        summary: Book a design consultation linked to an optional saved 3D design.
+        path: /consultations
+        summary: Book a showroom or virtual consultation attached to an optional saved 3D studio build.
+        request: schema:consultations-api/create-booking-request
+        response: schema:consultations-api/booking-response
+      - id: list-slots
+        method: GET
+        path: /consultations/slots
+        summary: List available consultant time slots for a showroom or virtual region.
+        response: schema:consultations-api/slots-response
+schemas:
+  - id: create-booking-request
+    kind: dto
+    fields:
+      - name: customerEmail
+        type: string
+        required: true
+      - name: showroomCode
+        type: string
+        required: true
+      - name: designId
+        type: uuid
+        required: false
+      - name: slotIso
+        type: datetime
+        required: true
+  - id: booking-response
+    kind: dto
+    fields:
+      - name: consultationId
+        type: uuid
+        required: true
+      - name: status
+        type: string
+        required: true
+      - name: existingPosQuoteId
+        type: string
+        required: false
+  - id: slots-response
+    kind: dto
+    fields:
+      - name: showroomCode
+        type: string
+        required: true
+      - name: slots
+        type:
+          array: datetime
+        required: true

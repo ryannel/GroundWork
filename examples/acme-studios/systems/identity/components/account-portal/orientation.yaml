@@ -1,0 +1,16 @@
+lifecycle: Next.js customer portal authenticated through Session Auth Gateway.
+zones:
+  - id: portal
+    name: Account & Order Views
+    role: feature
+    summary: Profile, saved builds, and order cancellation UI.
+    paths:
+      - src/app/account
+start_here:
+  - path: src/app/account/page.tsx
+    symbol: AccountOverviewPage
+    why: Customer dashboard entry.
+traps: []
+tasks:
+  - label: Start Account Portal dev server
+    command: npm run dev --workspace=account-portal

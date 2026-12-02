@@ -1,0 +1,16 @@
+lifecycle: Lightweight Fastify config service returning market-specific form schemas.
+zones:
+  - id: config
+    name: Form Schema Store
+    role: core
+    summary: Market fallback and localization resolution.
+    paths:
+      - src/forms
+start_here:
+  - path: src/forms/getConfig.ts
+    symbol: getFormConfig
+    why: Market fallback lookup.
+traps: []
+tasks:
+  - label: Run Forms Config tests
+    command: npm test --workspace=forms-config-api

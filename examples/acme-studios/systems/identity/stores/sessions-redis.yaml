@@ -1,0 +1,33 @@
+id: sessions-redis
+name: OIDC Session & Refresh Token Store
+form: cache
+tech: Redis 7
+owner: service:session-auth-gateway
+summary: Stores encrypted BFF session cookies, PKCE state, and Okta CIAM token introspection caches.
+data_classes:
+  - pii
+  - secret
+retention:
+  period: PT24H
+  basis: Sliding web session TTL
+  mechanism: ttl
+records:
+  - id: session-entry
+    kind: record
+    data_classes:
+      - pii
+      - secret
+    fields:
+      - name: session_id
+        type: string
+        required: true
+      - name: account_id
+        type: uuid
+        required: true
+      - name: scopes
+        type:
+          array: string
+        required: true
+      - name: expires_at
+        type: datetime
+        required: true

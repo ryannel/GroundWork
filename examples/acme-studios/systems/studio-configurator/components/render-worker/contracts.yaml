@@ -1,10 +1,50 @@
 interfaces:
-  - id: rest-v1
+  - id: internal-rest
     kind: rest
     known_from: implementation
     base_path: /internal
+    auth: Internal service JWT
     entries:
       - id: enqueue-render
         method: POST
         path: /renders
-        summary: Queue an asynchronous render job for a saved design ID.
+        summary: Enqueue an on-demand 4K render or CAD export job for a saved design.
+        request: schema:render-worker/enqueue-render-request
+        response: schema:render-worker/enqueue-render-response
+subscriptions:
+  - id: on-design-saved
+    message: message:design-events/design-saved
+    group: render-worker-v1
+    concurrency: 4
+    delivery:
+      retries: 3
+      dead_letter: render-jobs-dlq
+schemas:
+  - id: enqueue-render-request
+    kind: dto
+    fields:
+      - name: design_id
+        type: uuid
+        required: true
+      - name: camera_preset
+        type:
+          enum:
+            - hero_isometric
+            - interior_desk
+            - floorplan_2d
+        required: true
+      - name: include_cad
+        type: boolean
+        required: false
+  - id: enqueue-render-response
+    kind: dto
+    fields:
+      - name: job_id
+        type: uuid
+        required: true
+      - name: status
+        type:
+          enum:
+            - queued
+            - rendering
+        required: true

@@ -1,0 +1,31 @@
+interfaces:
+  - id: rest-api
+    kind: rest
+    known_from: vendor-doc
+    auth: OAuth2 Bearer
+    entries:
+      - id: verify-company
+        method: GET
+        path: /v1/data/duns/{dunsNumber}
+        summary: Verify architectural studio registration status, tax ID match, and commercial credit rating.
+        response: schema:dun-and-bradstreet/company-profile-response
+schemas:
+  - id: company-profile-response
+    kind: dto
+    fields:
+      - name: duns_number
+        type: string
+        required: true
+      - name: legal_name
+        type: string
+        required: true
+      - name: operating_status
+        type:
+          enum:
+            - active
+            - inactive
+            - insolvent
+        required: true
+      - name: failure_risk_score
+        type: integer
+        required: true

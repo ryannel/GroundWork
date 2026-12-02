@@ -1,0 +1,7 @@
+interactions:
+  - id: save-and-add-to-cart
+    "on": screen:configurator-web/studio-canvas
+    action: Save 3D design and add custom build to mixed cart
+    summary: >-
+      Persists validated 3D build via Configurator API and adds the custom line item to cart through
+      Storefront BFF.

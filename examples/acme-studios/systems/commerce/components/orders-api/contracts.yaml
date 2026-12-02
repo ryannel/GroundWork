@@ -8,27 +8,90 @@ interfaces:
       - id: create-order
         method: POST
         path: /orders
-        summary: Create a confirmed order from a validated cart.
+        summary: Create a confirmed order from a validated mixed cart.
         idempotent: true
         request: schema:orders-api/create-order-request
         response: schema:orders-api/create-order-response
         errors:
-          - { status: 409, when: Requested warehouse SKU is out of stock }
-          - { status: 402, when: Payment or financing authorization declined }
+          - status: 409
+            when: Requested warehouse SKU is out of stock
+          - status: 402
+            when: Payment or financing authorization declined
+          - status: 403
+            when: Credit risk assessment declined or required terms not accepted
       - id: get-order
         method: GET
         path: /orders/{orderId}
-        summary: Retrieve order details, line items, and fulfillment status.
+        summary: Retrieve order details, line items, and live fulfillment status.
+        response: schema:orders-api/order-detail-response
+      - id: cancel-order
+        method: POST
+        path: /orders/{orderId}/cancel
+        summary: Cancel an order prior to factory build cut-off and emit OrderCancelled.
+        idempotent: true
+        request: schema:orders-api/cancel-order-request
+        response: schema:orders-api/order-detail-response
 schemas:
   - id: create-order-request
     kind: dto
     fields:
-      - { id: cart-id, name: cartId, type: string, required: true }
-      - { id: payment-mode, name: paymentMode, type: string, required: true }
-      - { id: financing-session-id, name: financingSessionId, type: string, required: false }
+      - id: cart-id
+        name: cartId
+        type: string
+        required: true
+      - id: payment-mode
+        name: paymentMode
+        type:
+          enum:
+            - card
+            - trade_financing
+            - installments
+        required: true
+      - id: financing-session-id
+        name: financingSessionId
+        type: string
+        required: false
+      - id: consent-version
+        name: consentVersion
+        type: string
+        required: true
   - id: create-order-response
     kind: dto
     fields:
-      - { id: order-id, name: orderId, type: string, required: true }
-      - { id: status, name: status, type: string, required: true }
-      - { id: total-cents, name: totalCents, type: integer, required: true }
+      - id: order-id
+        name: orderId
+        type: string
+        required: true
+      - id: status
+        name: status
+        type: string
+        required: true
+      - id: total-cents
+        name: totalCents
+        type: integer
+        required: true
+  - id: order-detail-response
+    kind: dto
+    fields:
+      - name: orderId
+        type: uuid
+        required: true
+      - name: status
+        type: string
+        required: true
+      - name: totalCents
+        type: integer
+        required: true
+      - name: lines
+        type:
+          array: object
+        required: true
+      - name: fulfillmentStatus
+        type: string
+        required: false
+  - id: cancel-order-request
+    kind: dto
+    fields:
+      - name: reason
+        type: string
+        required: true

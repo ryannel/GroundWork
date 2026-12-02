@@ -1,0 +1,8 @@
+interfaces:
+  - id: npm-pkg
+    kind: sdk
+    known_from: implementation
+    entries:
+      - id: ui-primitives
+        name: "@acme/design-system-ui"
+        summary: Design tokens, buttons, modals, drawers, and form controls.

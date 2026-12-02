@@ -1,0 +1,18 @@
+lifecycle: >-
+  Go multi-channel dispatcher consuming Kafka domain events and SQS commands to send SendGrid emails and
+  Twilio SMS.
+zones:
+  - id: dispatch
+    name: Channel Dispatchers
+    role: core
+    summary: Idempotent SendGrid and Twilio delivery adapters.
+    paths:
+      - internal/dispatch
+start_here:
+  - path: internal/dispatch/router.go
+    symbol: DispatchEvent
+    why: Event-to-channel routing table.
+traps: []
+tasks:
+  - label: Run dispatcher tests
+    command: go test ./...

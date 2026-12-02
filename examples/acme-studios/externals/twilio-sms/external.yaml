@@ -1,0 +1,4 @@
+id: twilio-sms
+name: Twilio SMS
+organisation: organisation:twilio
+summary: Transactional SMS alerts for delivery time-windows and white-glove installer arrival updates.

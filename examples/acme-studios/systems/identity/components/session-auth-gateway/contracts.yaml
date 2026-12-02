@@ -1,0 +1,30 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /auth
+    auth: Public OAuth2 callback / Session cookie
+    entries:
+      - id: exchange-session
+        method: POST
+        path: /callback
+        summary: Complete OIDC PKCE callback with Okta CIAM and establish a Redis-backed web session.
+        response: schema:session-auth-gateway/session-response
+      - id: verify-session
+        method: GET
+        path: /session
+        summary: Validate session cookie and return signed internal user context for Storefront BFF.
+        response: schema:session-auth-gateway/session-response
+schemas:
+  - id: session-response
+    kind: dto
+    fields:
+      - name: authenticated
+        type: boolean
+        required: true
+      - name: accountId
+        type: uuid
+        required: false
+      - name: tradeTier
+        type: string
+        required: false

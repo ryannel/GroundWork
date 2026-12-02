@@ -1,0 +1,12 @@
+id: terms-consent-service
+name: Terms & Consent Service
+kind: service
+tech: TypeScript / Fastify
+home: terms-consent-service
+depth: full
+summary: Versioned legal terms-of-sale, custom-build non-cancellation waiver, and GDPR marketing consent ledger.
+does: >-
+  Records immutable proof-of-consent rows during checkout and lead capture and serves active market legal
+  documents.
+cites:
+  - terms-consent-service:src/server.ts#L1-45

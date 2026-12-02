@@ -1,0 +1,21 @@
+interfaces:
+  - id: rest-api
+    kind: rest
+    known_from: vendor-doc
+    auth: HTTP Basic (Account SID + Auth Token)
+    entries:
+      - id: send-sms
+        method: POST
+        path: /2010-04-01/Accounts/{sid}/Messages.json
+        summary: Send localized SMS notification to customer or site contact.
+        request: schema:twilio-sms/sms-request
+schemas:
+  - id: sms-request
+    kind: dto
+    fields:
+      - name: to_phone
+        type: string
+        required: true
+      - name: body
+        type: string
+        required: true

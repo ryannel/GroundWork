@@ -1,0 +1,46 @@
+id: pricing-db
+name: Regional Pricing & Cost DB
+form: database
+tech: PostgreSQL 16
+owner: service:pricing-engine
+summary: >-
+  Stores regional base price lists, trade-tier discount multipliers, FX rates, and ERP raw-material cost
+  snapshots.
+data_classes:
+  - financial
+  - internal
+retention:
+  period: P7Y
+  basis: Financial audit trail for historical quotes and invoices
+  mechanism: archive
+records:
+  - id: price-list-record
+    kind: record
+    table: market_price_lists
+    data_classes:
+      - financial
+    fields:
+      - name: sku_code
+        type: string
+        db_type: text
+        required: true
+      - name: market_code
+        type: string
+        db_type: text
+        required: true
+      - name: currency
+        type: string
+        db_type: text
+        required: true
+      - name: unit_price_cents
+        type: integer
+        db_type: bigint
+        required: true
+      - name: trade_tier_bps
+        type: integer
+        db_type: int4
+        required: true
+      - name: effective_from
+        type: datetime
+        db_type: timestamptz
+        required: true

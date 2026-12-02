@@ -2,13 +2,23 @@ handlers:
   - id: price-items
     trigger: endpoint:pricing-engine/price-items
     status: verified
-    summary: Loads regional price book, applies active promotions, and returns line-item totals.
+    summary: Reads base market prices, evaluates promotions and tax in parallel, and returns authoritative totals.
     steps:
       - id: load-prices
-        say: Read regional price book entries
-        read: schema:catalog-db/price-book-record
-      - id: eval-promos
-        say: Evaluate eligible campaign and bundle discounts
-        call: endpoint:promotions-api/evaluate-offers
+        say: Read base regional unit prices
+        read: schema:pricing-db/price-list-record
+        from: store:pricing-db
+      - id: discounts-and-tax
+        parallel:
+          - lane: promotions
+            steps:
+              - id: eval-promos
+                say: Evaluate eligible promotional offers and trade rebates
+                call: endpoint:promotions-api/evaluate-offers
+          - lane: tax
+            steps:
+              - id: calc-tax
+                say: Calculate regional VAT/sales tax
+                call: endpoint:tax-facade/calculate-tax
       - id: respond
         return: 200

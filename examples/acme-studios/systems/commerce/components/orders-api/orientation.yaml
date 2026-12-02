@@ -1,0 +1,27 @@
+lifecycle: >-
+  Spring Boot order gateway; executes synchronous checkout checks (cart, consent, risk, stock hold,
+  payment/financing) and emits OrderCreated/OrderCancelled.
+zones:
+  - id: checkout
+    name: Order Creation Flow
+    role: core
+    summary: Idempotent order placement and payment/financing branching.
+    paths:
+      - src/main/kotlin/com/acme/orders/checkout
+  - id: persistence
+    name: Orders Repository
+    role: adapter
+    summary: Transactional PostgreSQL persistence for orders and order_lines.
+    paths:
+      - src/main/kotlin/com/acme/orders/repo
+start_here:
+  - path: src/main/kotlin/com/acme/orders/checkout/CreateOrderService.kt
+    symbol: createOrder
+    why: Authoritative checkout transaction.
+traps:
+  - title: Idempotency key is mandatory on POST /v1/orders
+    detail: Retries without Idempotency-Key header will be rejected with 400 to prevent duplicate ERP holds.
+    cite: orders-api:src/main/kotlin/com/acme/orders/checkout/IdempotencyFilter.kt#L22-40
+tasks:
+  - label: Run Orders API tests
+    command: ./gradlew test

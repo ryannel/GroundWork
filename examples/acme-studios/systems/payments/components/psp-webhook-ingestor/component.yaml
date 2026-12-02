@@ -1,0 +1,13 @@
+id: psp-webhook-ingestor
+name: PSP Webhook Ingestor
+kind: service
+tech: Go
+home: psp-webhook-ingestor
+depth: full
+depends_on:
+  - module:acme-http-kit
+  - module:acme-event-contracts
+summary: Receives and HMAC-verifies asynchronous Stripe webhooks for captures, chargebacks, and refunds.
+does: Validates Stripe signatures, updates payment_intents idempotently, and emits canonical payment events.
+cites:
+  - psp-webhook-ingestor:cmd/server/main.go#L1-45

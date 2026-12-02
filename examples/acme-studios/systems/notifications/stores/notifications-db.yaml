@@ -1,0 +1,68 @@
+id: notifications-db
+name: Notifications Delivery & Templates DB
+form: database
+tech: PostgreSQL 16
+owner: service:notification-dispatcher
+summary: Stores localized email/SMS templates and idempotent delivery receipts for customer communications.
+data_classes:
+  - pii
+  - internal
+retention:
+  period: P1Y
+  basis: Customer support delivery troubleshooting
+  mechanism: hard-delete
+records:
+  - id: delivery-receipt-record
+    kind: record
+    table: notification_deliveries
+    data_classes:
+      - pii
+    fields:
+      - name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: channel
+        type:
+          enum:
+            - email
+            - sms
+        db_type: text
+        required: true
+      - name: template_key
+        type: string
+        db_type: text
+        required: true
+      - name: recipient_hash
+        type: string
+        db_type: text
+        required: true
+      - name: provider_message_id
+        type: string
+        db_type: text
+        required: true
+  - id: template-record
+    kind: record
+    table: notification_templates
+    data_classes:
+      - internal
+    fields:
+      - name: template_key
+        type: string
+        db_type: text
+        required: true
+      - name: market_code
+        type: string
+        db_type: text
+        required: true
+      - name: channel
+        type:
+          enum:
+            - email
+            - sms
+        db_type: text
+        required: true
+      - name: provider_template_id
+        type: string
+        db_type: text
+        required: true

@@ -1,9 +1,12 @@
 id: render-worker
-name: Photoreal Render Worker
-kind: worker
-tech: Python / Blender Headless
+name: 4K Studio Render Worker
+kind: service
+tech: Rust / Blender Headless
 home: studio-render-worker
 depth: full
-does: "Generates studio-lit PNG/WebP previews and spec-sheet elevation drawings for saved designs."
+summary: GPU worker generating 4K photorealistic studio renders and architectural CAD packages from saved 3D builds.
+does: >-
+  Consumes design-saved events and direct render requests, executes headless ray-tracing, uploads outputs to
+  S3, and emits RenderCompleted.
 cites:
-  - studio-render-worker:worker/main.py#L1-42
+  - studio-render-worker:src/worker.rs#L1-55

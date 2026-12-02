@@ -1,12 +1,56 @@
 id: lead-events
-name: Lead & Consultation Events
+name: Consultation & Lead Events
+form: stream
 tech: Kafka
 owner: service:consultations-api
-summary: Streams consultation bookings and trade inquiries to CRM sync and notifications.
+summary: Published when a customer books a showroom consultation or submits a lead inquiry.
+data_classes:
+  - pii
+retention:
+  period: P14D
+  basis: CRM sync retry and analytics replay
+  mechanism: hard-delete
 messages:
   - id: consultation-booked
     name: ConsultationBooked
-    summary: Emitted when a customer or architect books a design consultation.
-    fields:
-      - { name: booking_id, type: uuid, required: true }
-      - { name: showroom_code, type: string, required: true }
+    semantics: event
+    key: consultation_id
+    summary: Emitted when a customer books a showroom or video design consultation.
+    data_classes:
+      - pii
+    schema:
+      id: consultation-booked-payload
+      kind: payload
+      fields:
+        - name: consultation_id
+          type: uuid
+          required: true
+        - name: showroom_code
+          type: string
+          required: true
+        - name: design_id
+          type: uuid
+          required: false
+        - name: scheduled_at
+          type: datetime
+          required: true
+  - id: lead-captured
+    name: LeadCaptured
+    semantics: event
+    key: lead_id
+    summary: Emitted when an omnichannel lead inquiry or sample kit request is validated and stored.
+    data_classes:
+      - pii
+    schema:
+      id: lead-captured-payload
+      kind: payload
+      fields:
+        - name: lead_id
+          type: uuid
+          required: true
+        - name: market_code
+          type: string
+          required: true
+        - name: channel
+          type: string
+          required: true

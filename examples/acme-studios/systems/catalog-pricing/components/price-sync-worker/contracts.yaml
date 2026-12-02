@@ -1,0 +1,5 @@
+jobs:
+  - id: sync-erp-prices
+    name: Nightly ERP Cost & Price Sync
+    cron: 0 2 * * *
+    summary: Pulls updated manufacturing cost lists from Regional ERP and publishes refreshed regional price lists.

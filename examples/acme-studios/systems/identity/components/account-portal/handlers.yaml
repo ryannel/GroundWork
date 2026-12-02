@@ -1,0 +1,23 @@
+handlers:
+  - id: load-account-overview
+    trigger: screen:account-portal/account-overview
+    status: verified
+    summary: Loads customer profile, order details, and fulfillment tracking milestones.
+    steps:
+      - id: get-profile
+        say: Load customer profile
+        call: endpoint:accounts-api/get-profile
+      - id: get-order
+        say: Load recent order summary
+        call: endpoint:orders-api/get-order
+      - id: get-fulfillment
+        say: Load live freight & installation status
+        call: endpoint:fulfillment-router/get-fulfillment-status
+  - id: on-cancel-order
+    trigger: interaction:account-portal/cancel-order-btn
+    status: verified
+    summary: Submits customer order cancellation request to Orders API.
+    steps:
+      - id: cancel-order
+        say: Cancel order via Orders API
+        call: endpoint:orders-api/cancel-order

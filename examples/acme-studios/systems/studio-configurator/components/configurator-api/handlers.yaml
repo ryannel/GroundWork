@@ -2,19 +2,66 @@ handlers:
   - id: save-design
     trigger: endpoint:configurator-api/save-design
     status: verified
-    summary: Expands BOM, prices parts for market, persists design snapshot, and queues render preview.
+    summary: >-
+      Validates structural constraints, calculates BOM and market pricing, persists design, enqueues render,
+      and emits DesignSaved.
     steps:
-      - id: expand-bom
-        say: Compute deterministic Bill of Materials
+      - id: validate-constraints
+        say: Validate structural and electrical rules
+        call: endpoint:constraint-solver/validate-spec
+      - id: calc-bom
+        say: Calculate deterministic Bill of Materials
         call: endpoint:bom-calculator/calculate-bom
       - id: price-bom
-        say: Resolve market & trade pricing for BOM parts
+        say: Compute regional price for BOM parts
         call: endpoint:pricing-engine/price-items
       - id: persist-design
-        say: Save design and BOM snapshot
+        say: Persist validated design record
         write: schema:designs-db/design-record
-      - id: queue-render
-        say: Trigger high-res render preview
+        to: store:designs-db
+      - id: trigger-render
+        say: Enqueue priority 4K hero render
         call: endpoint:render-worker/enqueue-render
+        async: true
+      - id: publish-saved
+        say: Publish DesignSaved event
+        publish: message:design-events/design-saved
       - id: respond
         return: 201
+    failures:
+      - id: constraint-violation
+        when: Constraint Solver returns structural or electrical violations
+        return: 422
+  - id: get-design
+    trigger: endpoint:configurator-api/get-design
+    status: verified
+    summary: Reads saved design from Designs DB and attaches latest 4K render asset URL if available.
+    steps:
+      - id: read-design
+        say: Load studio design record
+        read: schema:designs-db/design-record
+        from: store:designs-db
+      - id: read-render
+        say: Lookup latest 4K render artifact
+        read: schema:renders-bucket/render-artifact
+        from: store:renders-bucket
+      - id: respond
+        return: 200
+    failures:
+      - id: not-found
+        when: No design exists for ID
+        return: 404
+  - id: update-policy-rule
+    trigger: endpoint:configurator-api/update-policy-rule
+    status: verified
+    summary: Persists updated policy rule and triggers live reload in Constraint Solver.
+    steps:
+      - id: save-rule
+        say: Upsert config policy rule
+        write: schema:designs-db/policy-rule-record
+        to: store:designs-db
+      - id: reload-solver
+        say: Hot-reload policies in Constraint Solver
+        call: endpoint:constraint-solver/reload-policies
+      - id: respond
+        return: 200

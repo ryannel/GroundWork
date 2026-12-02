@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>CLI Reference | Groundwork</title>
+    <meta
+      name="description"
+      content="Complete Groundwork CLI reference for querying architecture maps, running multi-repo scans, checking code citations, managing change plans, and syncing AI agent skills."
+    />
+    <link rel="canonical" href="https://ryannel.github.io/GroundWork/cli.html" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="CLI Reference | Groundwork" />
+    <meta property="og:description" content="Categorized CLI reference for Groundwork: map queries, workspace management, scanning, citation checks, planning, and skills." />
+    <meta property="og:url" content="https://ryannel.github.io/GroundWork/cli.html" />
+    <meta property="og:image" content="https://ryannel.github.io/GroundWork/media/showcase-map.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="CLI Reference | Groundwork" />
+    <meta name="twitter:description" content="Every Groundwork CLI command for humans, CI pipelines, and AI coding agents." />
+    <meta name="twitter:image" content="https://ryannel.github.io/GroundWork/media/showcase-map.png" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("gw-site-theme");
+          if (saved === "light" || saved === "dark") {
+            document.documentElement.setAttribute("data-theme", saved);
+          } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+            document.documentElement.setAttribute("data-theme", "dark");
+          }
+        } catch {}
+      })();
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+    <div id="a11y-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a class="brand" href="./">
+          <svg class="brand-mark" width="26" height="26" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect width="32" height="32" rx="7" fill="#09090b" />
+            <rect x="6" y="7" width="8" height="6" rx="1.5" stroke="#ffffff" stroke-width="1.75" />
+            <rect x="18" y="7" width="8" height="6" rx="1.5" stroke="#ffffff" stroke-width="1.75" />
+            <rect x="12" y="19" width="8" height="6" rx="1.5" fill="#4f46e5" stroke="#818cf8" stroke-width="1.5" />
+            <path d="M10 13V16H16V19M22 13V16H16" stroke="#a1a1aa" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Groundwork</span>
+        </a>
+        <div class="nav-controls">
+          <nav id="primary-nav" class="nav" aria-label="Primary navigation">
+            <a href="./">Overview</a>
+            <a href="./getting-started.html">Getting Started</a>
+            <a href="./skills.html">Agent Skills</a>
+            <a href="./cli.html" aria-current="page">CLI Reference</a>
+            <a class="nav-demo" href="./demo/">Live Demo &rarr;</a>
+            <a href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">GitHub</a>
+          </nav>
+          <button id="theme-toggle" class="theme-btn" type="button" aria-label="Switch color theme" aria-pressed="false">Theme</button>
+          <button id="nav-toggle" class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Open navigation menu">Menu</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="main-content">
+      <section class="page-hero">
+        <div class="container">
+          <p class="eyebrow">CLI Reference</p>
+          <h1>Explore, scan, and validate from your terminal</h1>
+          <p class="lead">
+            Every command works via <code>npm run groundwork -- &lt;command&gt;</code> and supports <code>--json</code> for scripting, CI checks, and AI coding agents. Read-only and write-affecting command groups are labeled clearly below.
+          </p>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="container">
+          <div class="cli-search-wrap">
+            <label for="cli-filter" class="sr-only">Filter CLI commands</label>
+            <input id="cli-filter" class="cli-search" type="search" placeholder="Filter commands (e.g. impact, cites, scan, plan, skills)..." />
+          </div>
+
+          <p id="cli-count" class="sample-note" style="margin-bottom: 14px;">Showing all 4 command groups · Prefix with <code>npm run groundwork --</code> when running from a cloned repo.</p>
+          <p id="cli-empty" class="section-lead" hidden>No CLI commands matched your filter.</p>
+
+          <div class="cli-grid">
+            <div class="cli-card">
+              <div class="cli-card-head">
+                <h3>Query &amp; Understand the Map</h3>
+                <span class="badge teal">Read-only</span>
+              </div>
+              <pre><code>groundwork map overview --workspace &lt;ws&gt;
+groundwork map find &lt;query&gt; --workspace &lt;ws&gt;
+groundwork map context &lt;entity-id&gt; --workspace &lt;ws&gt;
+groundwork map impact &lt;entity-id&gt; --hops 2 --workspace &lt;ws&gt;
+groundwork map trace &lt;from-id&gt; &lt;to-id&gt; --workspace &lt;ws&gt;
+groundwork map gaps --workspace &lt;ws&gt;</code></pre>
+            </div>
+
+            <div class="cli-card">
+              <div class="cli-card-head">
+                <h3>Workspace Setup &amp; Validation</h3>
+                <span class="badge warn">Writes workspace</span>
+              </div>
+              <pre><code>groundwork workspace list
+groundwork workspace add &lt;owner/repo | url | local-dir&gt;
+groundwork workspace check &lt;ws&gt;          # read-only CI check
+groundwork workspace refresh &lt;ws&gt;        # dry-run scan
+groundwork workspace refresh &lt;ws&gt; --fetch --sync  # updates YAML
+groundwork workspace index &lt;ws&gt;          # rebuilds SQLite index</code></pre>
+            </div>
+
+            <div class="cli-card">
+              <div class="cli-card-head">
+                <h3>Scanning &amp; Citation Health</h3>
+                <span class="badge teal">Read-only unless --write</span>
+              </div>
+              <pre><code>groundwork scan --repo &lt;dir&gt; --workspace &lt;ws&gt;
+groundwork cites check --workspace &lt;ws&gt;
+groundwork cites reanchor --workspace &lt;ws&gt;        # dry-run preview
+groundwork cites reanchor --workspace &lt;ws&gt; --write # updates shifted lines
+groundwork orient list --workspace &lt;ws&gt;
+groundwork orient brief &lt;component-id&gt; --workspace &lt;ws&gt;</code></pre>
+            </div>
+
+            <div class="cli-card">
+              <div class="cli-card-head">
+                <h3>Planning, Flows, Skills &amp; Schemas</h3>
+                <span class="badge warn">Writes workspace</span>
+              </div>
+              <pre><code>groundwork plan init &lt;slug&gt; --workspace &lt;ws&gt;
+groundwork plan check &lt;slug&gt; --workspace &lt;ws&gt;     # validates plan
+groundwork plan land &lt;slug&gt; --workspace &lt;ws&gt;      # merges validated plan into model
+groundwork handlers scaffold &lt;id&gt; --write         # writes handler stubs
+groundwork skills list
+groundwork skills sync                            # installs SKILL.md files
+groundwork schema export                          # writes JSON Schemas</code></pre>
+            </div>
+          </div>
+
+          <div class="bottom-cta">
+            <div>
+              <h2>Want to see these commands in action?</h2>
+              <p>Walk through a real scanner &rarr; YAML &rarr; blast-radius trace in Getting Started, or explore the Acme Studios demo live.</p>
+            </div>
+            <div class="cta-row no-margin">
+              <a class="btn primary" href="./getting-started.html">Getting Started</a>
+              <a class="btn secondary" href="./demo/">Open Live Demo</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>Groundwork · Local-first architecture intelligence · MIT License · Built by Ryan Nel</span>
+        <div class="footer-links">
+          <a href="./">Overview</a>
+          <a href="./getting-started.html">Getting Started</a>
+          <a href="./skills.html">Agent Skills</a>
+          <a href="./demo/">Live Demo</a>
+          <a href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="./site.js"></script>
+  </body>
+</html>

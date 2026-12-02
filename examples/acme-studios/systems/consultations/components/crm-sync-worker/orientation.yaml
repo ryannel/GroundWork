@@ -1,0 +1,16 @@
+lifecycle: Kafka consumer syncing consultation bookings and omnichannel leads to Salesforce CRM with retry/DLQ.
+zones:
+  - id: salesforce
+    name: Salesforce Client
+    role: adapter
+    summary: OAuth2 JWT Bearer client and sObject mappers.
+    paths:
+      - internal/salesforce
+start_here:
+  - path: internal/salesforce/sync.go
+    symbol: SyncConsultation
+    why: Lead + Opportunity upsert orchestration.
+traps: []
+tasks:
+  - label: Run CRM sync tests
+    command: go test ./...

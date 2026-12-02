@@ -3,8 +3,63 @@ interfaces:
     kind: rest
     known_from: implementation
     base_path: /v1
+    auth: Okta CIAM Bearer JWT or internal service JWT
     entries:
       - id: get-profile
         method: GET
-        path: /accounts/{id}
-        summary: Retrieve customer or trade architect profile and tier entitlements.
+        path: /accounts/me
+        summary: Resolve authenticated customer or trade account profile and saved studio addresses.
+        response: schema:accounts-api/account-profile-response
+      - id: submit-trade-onboarding
+        method: POST
+        path: /accounts/trade-onboarding
+        summary: Submit an architecture firm's company registration and VAT ID for KYB verification.
+        request: schema:accounts-api/trade-onboarding-request
+        response: schema:accounts-api/account-profile-response
+      - id: update-trade-status
+        method: PATCH
+        path: /accounts/{accountId}/trade-status
+        summary: Internal endpoint called by KYB Verification Worker to activate or reject a B2B trade account.
+        request: schema:accounts-api/update-trade-status-request
+        response: schema:accounts-api/account-profile-response
+schemas:
+  - id: account-profile-response
+    kind: dto
+    fields:
+      - name: accountId
+        type: uuid
+        required: true
+      - name: email
+        type: string
+        required: true
+      - name: accountType
+        type: string
+        required: true
+      - name: tradeTier
+        type: string
+        required: true
+  - id: trade-onboarding-request
+    kind: dto
+    fields:
+      - name: companyName
+        type: string
+        required: true
+      - name: registrationNumber
+        type: string
+        required: true
+      - name: countryCode
+        type: string
+        required: true
+  - id: update-trade-status-request
+    kind: dto
+    fields:
+      - name: tradeTier
+        type:
+          enum:
+            - verified_trade
+            - premier_trade
+            - none
+        required: true
+      - name: kybDecisionId
+        type: uuid
+        required: true

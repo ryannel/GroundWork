@@ -1,0 +1,24 @@
+lifecycle: >-
+  Triggered by Kafka DesignSaved or POST /internal/renders; loads design spec, renders via headless Blender
+  GPU pool, uploads to S3, and emits RenderCompleted.
+zones:
+  - id: gpu-runner
+    name: Headless Ray-Tracer
+    role: core
+    summary: Blender scene builder and PBR material loader.
+    paths:
+      - src/blender
+  - id: storage
+    name: S3 Asset Publisher
+    role: adapter
+    summary: Uploads rendered PNG/WebP and DXF/IFC artifacts.
+    paths:
+      - src/storage
+start_here:
+  - path: src/worker.rs
+    symbol: process_render_job
+    why: Main job loop handling both Kafka events and HTTP triggers.
+traps: []
+tasks:
+  - label: Render sample fixture locally
+    command: cargo run -- --fixture acoustic-booth-4p

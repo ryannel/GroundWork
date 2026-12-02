@@ -1,9 +1,12 @@
 id: cart-api
-name: Cart API
+name: Mixed Cart API
 kind: service
 tech: TypeScript / Fastify
 home: cart-api
 depth: full
-does: "Manages mixed shopping carts combining ready-to-ship SKUs and custom 3D studio design IDs."
+summary: Manages mixed shopping carts containing ready-to-ship catalog items and saved 3D custom studio builds.
+does: >-
+  Reads and mutates carts in Redis, resolves live totals via Pricing Engine, and verifies custom design IDs
+  with Configurator API.
 cites:
-  - cart-api:src/server.ts#L1-45
+  - cart-api:src/server.ts#L1-60

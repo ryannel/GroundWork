@@ -1,9 +1,17 @@
 id: fulfillment-router
-name: Fulfillment Router
+name: Fulfillment & Freight Router
 kind: service
 tech: Go / Chi
 home: fulfillment-router
 depth: full
-does: "Consumes OrderCreated events, submits factory build orders to Regional ERP, books DHL Freight, and triggers installer scheduling."
+depends_on:
+  - module:acme-http-kit
+  - module:acme-event-contracts
+summary: >-
+  Routes confirmed orders into factory manufacturing queues, books DHL Freight consignments, and coordinates
+  white-glove installers.
+does: >-
+  Consumes OrderCreated events, submits custom BOM build orders to Regional ERP, books DHL Freight, schedules
+  installation, and serves fulfillment status.
 cites:
-  - fulfillment-router:cmd/router/main.go#L1-60
+  - fulfillment-router:cmd/server/main.go#L1-65

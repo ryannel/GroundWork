@@ -1,9 +1,16 @@
 id: pricing-engine
-name: Pricing Engine
+name: Regional Pricing Engine
 kind: service
-tech: Rust / Tonic
+tech: Go / Chi
 home: pricing-engine
 depth: full
-does: "Computes multi-currency totals, VAT/tax rules, trade-tier discounts, and bundle savings."
+depends_on:
+  - module:acme-http-kit
+summary: >-
+  Authoritative pricing calculator combining base market price lists, trade tiers, promotional offers, and
+  VAT/sales tax.
+does: >-
+  Computes deterministic subtotal, discount, tax, and grand total for individual SKUs, 3D BOMs, and mixed
+  shopping carts.
 cites:
-  - pricing-engine:src/server.rs#L1-60
+  - pricing-engine:cmd/server/main.go#L1-65

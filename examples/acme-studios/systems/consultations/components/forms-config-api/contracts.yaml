@@ -1,0 +1,28 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /v1
+    auth: Public read
+    entries:
+      - id: get-form-config
+        method: GET
+        path: /forms/{marketCode}/{formSlug}
+        summary: Retrieve localized field schema and legal consent document slug for a market form.
+        response: schema:forms-config-api/form-config-response
+schemas:
+  - id: form-config-response
+    kind: dto
+    fields:
+      - name: formSlug
+        type: string
+        required: true
+      - name: marketCode
+        type: string
+        required: true
+      - name: fieldsSchema
+        type: object
+        required: true
+      - name: consentDocSlug
+        type: string
+        required: true

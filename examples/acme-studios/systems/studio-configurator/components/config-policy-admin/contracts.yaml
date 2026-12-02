@@ -1,0 +1,4 @@
+interactions:
+  - id: publish-policy-rule
+    "on": screen:config-policy-admin/policy-matrix
+    action: Save and publish updated structural policy rule

@@ -1,0 +1,16 @@
+lifecycle: Cron worker comparing Stripe payout ledger against Payments DB every night at 03:30 UTC.
+zones:
+  - id: recon
+    name: Settlement Matcher
+    role: core
+    summary: Matches PSP references and flags fee/FX discrepancies.
+    paths:
+      - internal/reconcile
+start_here:
+  - path: internal/reconcile/job.go
+    symbol: RunReconciliation
+    why: Nightly matching job.
+traps: []
+tasks:
+  - label: Run reconciliation tests
+    command: go test ./...

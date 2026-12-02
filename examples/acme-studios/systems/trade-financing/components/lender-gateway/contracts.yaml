@@ -1,0 +1,72 @@
+interfaces:
+  - id: internal-rest
+    kind: rest
+    known_from: implementation
+    base_path: /internal/v1
+    auth: mTLS internal mesh
+    entries:
+      - id: quote-lender
+        method: POST
+        path: /lenders/quote
+        summary: Route financing quote request to Klarna Trade or Nordic Bank Finance.
+        request: schema:lender-gateway/lender-quote-request
+        response: schema:lender-gateway/lender-quote-response
+      - id: commit-lender
+        method: POST
+        path: /lenders/commit
+        summary: Commit approved credit authorization with the selected lender.
+        idempotent: true
+        request: schema:lender-gateway/lender-commit-request
+        response: schema:lender-gateway/lender-commit-response
+schemas:
+  - id: lender-quote-request
+    kind: dto
+    fields:
+      - name: lender
+        type:
+          enum:
+            - klarna_trade
+            - nordic_bank
+        required: true
+      - name: amountCents
+        type: integer
+        required: true
+      - name: marketCode
+        type: string
+        required: true
+  - id: lender-quote-response
+    kind: dto
+    fields:
+      - name: lenderSessionId
+        type: string
+        required: true
+      - name: aprBps
+        type: integer
+        required: true
+  - id: lender-commit-request
+    kind: dto
+    fields:
+      - name: lender
+        type:
+          enum:
+            - klarna_trade
+            - nordic_bank
+        required: true
+      - name: sessionId
+        type: string
+        required: true
+      - name: orderId
+        type: uuid
+        required: true
+  - id: lender-commit-response
+    kind: dto
+    fields:
+      - name: lenderAuthId
+        type: string
+        required: true
+      - name: status
+        type:
+          enum:
+            - approved
+            - declined
+        required: true

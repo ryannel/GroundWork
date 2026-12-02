@@ -3,8 +3,43 @@ interfaces:
     kind: rest
     known_from: implementation
     base_path: /v1
+    auth: Internal service JWT
     entries:
       - id: calculate-bom
         method: POST
         path: /bom/calculate
-        summary: Expand a 3D studio module graph into discrete manufacturable SKUs and lead times.
+        summary: Compute deterministic Bill of Materials, total weight, and pallet count for a 3D studio spec.
+        request: schema:bom-calculator/calculate-bom-request
+        response: schema:bom-calculator/calculate-bom-response
+schemas:
+  - id: calculate-bom-request
+    kind: dto
+    fields:
+      - name: spec_hash
+        type: string
+        required: true
+      - name: market_code
+        type: string
+        required: true
+      - name: parametric_spec
+        type: object
+        required: true
+  - id: calculate-bom-response
+    kind: dto
+    fields:
+      - name: bom_hash
+        type: string
+        required: true
+      - name: parts
+        type:
+          array: object
+        required: true
+      - name: total_weight_kg
+        type: number
+        required: true
+      - name: pallet_count
+        type: integer
+        required: true
+      - name: lead_time_days
+        type: integer
+        required: true

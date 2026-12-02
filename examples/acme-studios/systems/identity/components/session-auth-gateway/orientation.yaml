@@ -1,0 +1,16 @@
+lifecycle: Go OIDC gateway insulating browser apps from raw Okta refresh tokens.
+zones:
+  - id: oidc
+    name: OIDC & Session Store
+    role: core
+    summary: PKCE exchange, Redis cookie encryption, and JWT minting.
+    paths:
+      - internal/auth
+start_here:
+  - path: internal/auth/callback.go
+    symbol: ExchangeSession
+    why: OIDC callback handler.
+traps: []
+tasks:
+  - label: Run auth gateway tests
+    command: go test ./...

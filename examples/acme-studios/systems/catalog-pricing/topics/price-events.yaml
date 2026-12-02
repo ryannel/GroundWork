@@ -1,0 +1,31 @@
+id: price-events
+name: Regional Price List Events
+form: stream
+tech: Kafka
+owner: service:pricing-engine
+summary: Published when regional price lists are recalculated from ERP cost feeds.
+data_classes:
+  - financial
+retention:
+  period: P14D
+  basis: Downstream cache and search index refresh
+  mechanism: hard-delete
+messages:
+  - id: price-list-published
+    name: PriceListPublished
+    semantics: event
+    key: market_code
+    summary: Emitted after ERP cost sync publishes updated regional unit prices.
+    schema:
+      id: price-list-published-payload
+      kind: payload
+      fields:
+        - name: market_code
+          type: string
+          required: true
+        - name: currency
+          type: string
+          required: true
+        - name: sku_count
+          type: integer
+          required: true

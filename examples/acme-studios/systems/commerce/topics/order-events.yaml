@@ -1,19 +1,60 @@
 id: order-events
 name: Order Lifecycle Events
+form: stream
 tech: Kafka
 owner: service:orders-api
-summary: Authoritative order events consumed by fulfillment, notifications, and CRM.
+summary: >-
+  Authoritative order lifecycle stream consumed by order orchestrator, fulfillment, allocation worker,
+  notifications, and analytics.
+data_classes:
+  - pii
+  - financial
+retention:
+  period: P30D
+  basis: Order saga replay and lakehouse ingestion window
+  mechanism: hard-delete
 messages:
   - id: order-created
     name: OrderCreated
-    summary: Emitted after payment or financing authorization succeeds and order rows commit.
-    fields:
-      - { name: order_id, type: uuid, required: true }
-      - { name: market_code, type: string, required: true }
-      - { name: total_cents, type: integer, required: true }
+    semantics: event
+    key: order_id
+    summary: Emitted after risk approval and payment or financing authorization succeeds and order rows commit.
+    data_classes:
+      - pii
+      - financial
+    schema:
+      id: order-created-payload
+      kind: payload
+      fields:
+        - name: order_id
+          type: uuid
+          required: true
+        - name: market_code
+          type: string
+          required: true
+        - name: total_cents
+          type: integer
+          required: true
+        - name: payment_mode
+          type: string
+          required: true
   - id: order-cancelled
     name: OrderCancelled
+    semantics: event
+    key: order_id
     summary: Emitted when an order is cancelled prior to factory cut-off.
-    fields:
-      - { name: order_id, type: uuid, required: true }
-      - { name: reason, type: string, required: true }
+    data_classes:
+      - financial
+    schema:
+      id: order-cancelled-payload
+      kind: payload
+      fields:
+        - name: order_id
+          type: uuid
+          required: true
+        - name: reason
+          type: string
+          required: true
+        - name: payment_mode
+          type: string
+          required: true

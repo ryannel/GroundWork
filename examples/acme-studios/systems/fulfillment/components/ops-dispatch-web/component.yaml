@@ -1,0 +1,17 @@
+id: ops-dispatch-web
+name: Fulfillment Ops Dispatch Console
+kind: app
+form: admin
+tech: React / Vite
+home: ops-dispatch-web
+depth: full
+depends_on:
+  - module:design-system-ui
+summary: >-
+  Operations portal for fulfillment coordinators to inspect delayed factory builds, trigger manual dispatch,
+  and reschedule white-glove crews.
+does: >-
+  Reads order fulfillment status from Fulfillment Router and allows ops coordinators to dispatch consignments
+  or rebook installation slots.
+cites:
+  - ops-dispatch-web:src/App.tsx#L1-40

@@ -1,0 +1,27 @@
+lifecycle: >-
+  Imported at build time by configurator-web and bom-calculator to guarantee identical snap-grid math and spec
+  hashing.
+zones:
+  - id: core-math
+    name: Parametric Geometry Core
+    role: core
+    summary: 300mm grid snapping, wall intersections, and acoustic seal offsets.
+    paths:
+      - src/geometry
+  - id: hashing
+    name: Canonical Spec Hasher
+    role: contract
+    summary: Stable JSON canonicalizer and SHA-256 hasher for BOM cache keys.
+    paths:
+      - src/hash
+start_here:
+  - path: src/index.ts
+    symbol: computeSpecHash
+    why: Entry point for deterministic geometry hashing shared with BOM Cache.
+traps:
+  - title: Floating-point rounding drift across JS and Rust
+    detail: All dimensions must be quantized to integer millimeters before hashing or serialization.
+    cite: studio-geometry-sdk:src/geometry/quantize.ts#L12-30
+tasks:
+  - label: Run geometry determinism tests
+    command: npm test --workspace=@acme/studio-geometry-sdk

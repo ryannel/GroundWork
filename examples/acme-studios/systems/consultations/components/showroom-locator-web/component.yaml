@@ -1,0 +1,15 @@
+id: showroom-locator-web
+name: Showroom & Acoustic Studio Locator
+kind: app
+form: web
+tech: Next.js / React
+home: showroom-locator-web
+depth: full
+depends_on:
+  - module:design-system-ui
+summary: Interactive map of Acme acoustic listening rooms and regional showrooms with sample-kit request capture.
+does: >-
+  Lists showrooms from Showroom POS, shows live consultation slots, and submits sample-kit lead inquiries to
+  Lead Ingestion API.
+cites:
+  - showroom-locator-web:src/app/showrooms/page.tsx#L1-45

@@ -1,14 +1,58 @@
 handlers:
+  - id: catalog-query
+    trigger: endpoint:storefront-bff/catalog-query
+    status: verified
+    summary: Checks BFF Response Cache and delegates cache misses to Catalog Subgraph.
+    steps:
+      - id: check-cache
+        say: Check BFF GraphQL response cache
+        read: schema:bff-response-cache/graphql-cache-entry
+        from: store:bff-response-cache
+      - id: resolve-catalog
+        say: Resolve federated catalog products from Catalog Subgraph
+        call: endpoint:catalog-subgraph/resolve-catalog
+      - id: fill-cache
+        say: Cache federated response in Redis
+        write: schema:bff-response-cache/graphql-cache-entry
+        to: store:bff-response-cache
+      - id: respond
+        return: 200
+  - id: search-catalog
+    trigger: endpoint:storefront-bff/search-catalog
+    status: verified
+    summary: Delegates storefront search query to Hybrid Search Service.
+    steps:
+      - id: call-search
+        say: Execute hybrid search query
+        call: endpoint:search-service/search-products
+      - id: respond
+        return: 200
   - id: add-cart-item
     trigger: endpoint:storefront-bff/add-cart-item
     status: verified
-    summary: Resolves caller profile and forwards item addition to Cart API.
+    summary: Verifies user session and delegates cart mutation to Commerce Subgraph.
     steps:
-      - id: check-account
-        say: Resolve customer or trade tier
+      - id: verify-auth
+        say: Verify session cookie via Session Auth Gateway
+        call: endpoint:session-auth-gateway/verify-session
+      - id: mutate-cart
+        say: Add item via Commerce Subgraph
+        call: endpoint:commerce-subgraph/mutate-cart
+      - id: respond
+        return: 200
+  - id: get-checkout-context
+    trigger: endpoint:storefront-bff/get-checkout-context
+    status: verified
+    summary: Authenticates session and fans out to Commerce Subgraph and Accounts API to hydrate checkout.
+    steps:
+      - id: verify-auth
+        say: Verify browser session
+        call: endpoint:session-auth-gateway/verify-session
+      - id: fetch-checkout-sub
+        say: Resolve cart and eligible offers from Commerce Subgraph
+        call: endpoint:commerce-subgraph/resolve-checkout
+      - id: fetch-account
+        say: Resolve customer/trade profile from Accounts API
         call: endpoint:accounts-api/get-profile
-      - id: forward-cart
-        say: Add item to Cart API
-        call: endpoint:cart-api/add-item
       - id: respond
         return: 200

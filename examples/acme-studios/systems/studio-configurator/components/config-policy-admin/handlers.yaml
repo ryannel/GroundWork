@@ -1,0 +1,17 @@
+handlers:
+  - id: load-policy-matrix
+    trigger: screen:config-policy-admin/policy-matrix
+    status: verified
+    summary: Loads regional SKUs for policy matrix authoring.
+    steps:
+      - id: load-skus
+        say: Fetch catalog SKUs for matrix columns
+        call: endpoint:catalog-api/list-skus
+  - id: on-publish-policy-rule
+    trigger: interaction:config-policy-admin/publish-policy-rule
+    status: verified
+    summary: Submits edited policy rule to Configurator API.
+    steps:
+      - id: save-rule
+        say: Update policy rule and reload solver
+        call: endpoint:configurator-api/update-policy-rule

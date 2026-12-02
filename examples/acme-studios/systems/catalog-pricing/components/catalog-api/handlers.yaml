@@ -1,13 +1,40 @@
 handlers:
+  - id: list-skus
+    trigger: endpoint:catalog-api/list-skus
+    status: verified
+    summary: Queries active SKU records filtered by market and category.
+    steps:
+      - id: query-skus
+        say: Query SKU records from Catalog DB
+        read: schema:catalog-db/sku-record
+        from: store:catalog-db
+      - id: respond
+        return: 200
+  - id: get-sku
+    trigger: endpoint:catalog-api/get-sku
+    status: verified
+    summary: Loads SKU record and localized enrichment metadata.
+    steps:
+      - id: read-sku
+        say: Read SKU record
+        read: schema:catalog-db/sku-record
+        from: store:catalog-db
+      - id: read-enrichment
+        say: Read localized enrichment and PBR texture URLs
+        read: schema:catalog-db/enrichment-record
+        from: store:catalog-db
+      - id: respond
+        return: 200
   - id: update-sku
     trigger: endpoint:catalog-api/update-sku
     status: verified
-    summary: Updates SKU record and publishes SkuUpdated event.
+    summary: Persists SKU changes and publishes SkuUpdated event.
     steps:
       - id: save-sku
-        say: Persist SKU changes
+        say: Upsert SKU record in Catalog DB
         write: schema:catalog-db/sku-record
-      - id: emit-update
+        to: store:catalog-db
+      - id: emit-updated
         say: Publish SkuUpdated event
         publish: message:catalog-updates/sku-updated
       - id: respond

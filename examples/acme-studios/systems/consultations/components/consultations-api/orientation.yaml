@@ -1,0 +1,16 @@
+lifecycle: Fastify booking API linking customer 3D designs and Showroom POS quotes to consultant calendars.
+zones:
+  - id: bookings
+    name: Booking Service
+    role: core
+    summary: Slot availability and POS quote reconciliation.
+    paths:
+      - src/bookings
+start_here:
+  - path: src/bookings/create.ts
+    symbol: createConsultation
+    why: Full booking + POS lookup + Kafka publish.
+traps: []
+tasks:
+  - label: Run Consultations API tests
+    command: npm test --workspace=consultations-api

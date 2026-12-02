@@ -1,0 +1,34 @@
+handlers:
+  - id: load-studio-canvas
+    trigger: screen:configurator-web/studio-canvas
+    status: verified
+    summary: Bootstraps 3D canvas with catalog material finishes and optional saved design.
+    steps:
+      - id: fetch-catalog
+        say: Load regional finishes and panel modules via Storefront BFF
+        call: endpoint:storefront-bff/catalog-query
+      - id: maybe-load-design
+        if: URL contains an existing designId
+        then:
+          - id: load-saved
+            say: Fetch saved 3D design
+            call: endpoint:configurator-api/get-design
+  - id: load-render-modal
+    trigger: screen:configurator-web/render-preview-modal
+    status: verified
+    summary: Loads 4K render URLs and CAD links for the active saved design.
+    steps:
+      - id: fetch-design
+        say: Fetch design detail with render URLs
+        call: endpoint:configurator-api/get-design
+  - id: on-save-and-add-to-cart
+    trigger: interaction:configurator-web/save-and-add-to-cart
+    status: verified
+    summary: Saves validated 3D studio build and adds it to the active shopping cart.
+    steps:
+      - id: save-design
+        say: Persist validated 3D design and compute BOM
+        call: endpoint:configurator-api/save-design
+      - id: add-cart
+        say: Add custom studio build to cart via BFF
+        call: endpoint:storefront-bff/add-cart-item

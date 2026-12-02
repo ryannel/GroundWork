@@ -1,0 +1,49 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /v1
+    auth: Public read
+    entries:
+      - id: search-catalog
+        method: POST
+        path: /search
+        summary: Execute hybrid full-text and faceted search across SKUs, acoustic NRC ratings, and prices.
+        request: schema:search-service/search-request
+        response: schema:search-service/search-response
+subscriptions:
+  - id: on-sku-updated
+    message: message:catalog-updates/sku-updated
+    group: search-indexer-v1
+  - id: on-price-published
+    message: message:price-events/price-list-published
+    group: search-indexer-v1
+schemas:
+  - id: search-request
+    kind: dto
+    fields:
+      - name: query
+        type: string
+        required: false
+      - name: marketCode
+        type: string
+        required: true
+      - name: minAcousticNrc
+        type: number
+        required: false
+      - name: readyToShipOnly
+        type: boolean
+        required: false
+  - id: search-response
+    kind: dto
+    fields:
+      - name: hits
+        type:
+          array: object
+        required: true
+      - name: facets
+        type: object
+        required: true
+      - name: totalHits
+        type: integer
+        required: true

@@ -1,0 +1,21 @@
+id: constraint-solver
+name: Structural Constraint Solver
+aka:
+  - CSP Solver
+  - Load Validator
+kind: service
+tech: Rust / Tonic gRPC
+home: studio-constraint-solver
+depth: full
+summary: >-
+  CSP/SAT solver validating structural load spans, acoustic seals, ventilation airflow, and regional
+  electrical codes.
+does: >-
+  Evaluates 3D studio specifications against market-specific building rules and returns feasible auto-fix
+  suggestions when constraints fail.
+invariants:
+  - >-
+    Never allows a studio configuration exceeding regional roof-span or electrical load limits to reach
+    validated status.
+cites:
+  - studio-constraint-solver:src/main.rs#L1-55

@@ -1,0 +1,10 @@
+screens:
+  - id: account-overview
+    name: My Account & Orders
+    kind: page
+    route: /account
+    regions:
+      - id: profile-card
+        name: Customer Profile & Addresses
+      - id: order-tracker
+        name: Order & White-Glove Delivery Status

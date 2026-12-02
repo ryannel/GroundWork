@@ -1,0 +1,14 @@
+id: acme-event-contracts
+name: Acme Event Contracts Registry
+kind: module
+form: library
+tech: JSON Schema / TypeScript / Go
+home: acme-event-contracts
+depth: module-boundary
+infrastructure: true
+summary: >-
+  Versioned CloudEvents envelope schemas and typed Kafka producer/consumer codecs shared across all
+  event-driven Acme services.
+does: Defines canonical CloudEvents headers, correlation IDs, and schema compatibility checks for Kafka topics.
+cites:
+  - acme-event-contracts:schemas/envelope.json#L1-35

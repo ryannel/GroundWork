@@ -1,0 +1,21 @@
+lifecycle: >-
+  Loads base unit prices from Pricing DB, runs Promotions API + Tax Facade in parallel, and returns
+  authoritative totals.
+zones:
+  - id: calc
+    name: Price Calculator
+    role: core
+    summary: Minor-unit currency math and trade tier rounding.
+    paths:
+      - internal/pricing
+start_here:
+  - path: internal/pricing/calculate.go
+    symbol: CalculateTotals
+    why: Authoritative pricing pipeline.
+traps:
+  - title: Never use floating-point for currency
+    detail: All amounts are integer minor units (cents/öre) rounded half-even.
+    cite: pricing-engine:internal/pricing/money.go#L10-28
+tasks:
+  - label: Run Pricing Engine tests
+    command: go test ./...

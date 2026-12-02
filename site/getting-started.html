@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Install &amp; Set Up Groundwork | Getting Started</title>
+    <meta
+      name="description"
+      content="Install Groundwork with Node.js 24+, explore the bundled Acme Studios demo, or scan your own multi-repo codebase using Tree-sitter static analysis into a code-cited architecture map."
+    />
+    <link rel="canonical" href="https://ryannel.github.io/GroundWork/getting-started.html" />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Install &amp; Set Up Groundwork | Getting Started" />
+    <meta property="og:description" content="Try the bundled demo or scan your own multi-repo codebase into a code-cited architecture map. Full trust boundary and CI guide." />
+    <meta property="og:url" content="https://ryannel.github.io/GroundWork/getting-started.html" />
+    <meta property="og:image" content="https://ryannel.github.io/GroundWork/media/showcase-map.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Getting Started &amp; How It Works | Groundwork" />
+    <meta name="twitter:description" content="Scan your multi-repo codebase into a local-first, code-cited architecture map." />
+    <meta name="twitter:image" content="https://ryannel.github.io/GroundWork/media/showcase-map.png" />
+    <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "HowTo",
+        "name": "Map a multi-repo codebase with Groundwork",
+        "description": "Clone Groundwork, explore the bundled example workspace or scan your own repositories, validate code citations, and install agent skills.",
+        "step": [
+          {
+            "@type": "HowToStep",
+            "name": "Install and launch the bundled demo",
+            "text": "Clone ryannel/GroundWork with Node.js 24+, run npm install, and run npm run serve to inspect the bundled Acme Studios workspace locally."
+          },
+          {
+            "@type": "HowToStep",
+            "name": "Register your repositories or workspace",
+            "text": "Run npm run groundwork -- workspace add with a local directory or Git repository to initialize and index your workspace."
+          },
+          {
+            "@type": "HowToStep",
+            "name": "Scan code and validate citations",
+            "text": "Run workspace refresh to extract services, endpoints, data stores, and topics, then run workspace check and cites check to verify every reference."
+          },
+          {
+            "@type": "HowToStep",
+            "name": "Install agent skills and query the model",
+            "text": "Run groundwork skills sync to install SKILL.md workflows for Copilot, Claude Code, or Codex, and query dependencies with groundwork map impact."
+          }
+        ]
+      }
+    </script>
+    <script>
+      (() => {
+        try {
+          const saved = localStorage.getItem("gw-site-theme");
+          if (saved === "light" || saved === "dark") {
+            document.documentElement.setAttribute("data-theme", saved);
+          } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+            document.documentElement.setAttribute("data-theme", "dark");
+          }
+        } catch {}
+      })();
+    </script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">Skip to main content</a>
+    <div id="a11y-live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <a class="brand" href="./">
+          <svg class="brand-mark" width="26" height="26" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <rect width="32" height="32" rx="7" fill="#09090b" />
+            <rect x="6" y="7" width="8" height="6" rx="1.5" stroke="#ffffff" stroke-width="1.75" />
+            <rect x="18" y="7" width="8" height="6" rx="1.5" stroke="#ffffff" stroke-width="1.75" />
+            <rect x="12" y="19" width="8" height="6" rx="1.5" fill="#4f46e5" stroke="#818cf8" stroke-width="1.5" />
+            <path d="M10 13V16H16V19M22 13V16H16" stroke="#a1a1aa" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Groundwork</span>
+        </a>
+        <div class="nav-controls">
+          <nav id="primary-nav" class="nav" aria-label="Primary navigation">
+            <a href="./">Overview</a>
+            <a href="./getting-started.html" aria-current="page">Getting Started</a>
+            <a href="./skills.html">Agent Skills</a>
+            <a href="./cli.html">CLI Reference</a>
+            <a class="nav-demo" href="./demo/">Live Demo &rarr;</a>
+            <a href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">GitHub</a>
+          </nav>
+          <button id="theme-toggle" class="theme-btn" type="button" aria-label="Switch color theme" aria-pressed="false">Theme</button>
+          <button id="nav-toggle" class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Open navigation menu">Menu</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="main-content">
+      <section class="page-hero">
+        <div class="container">
+          <p class="eyebrow">Getting Started &amp; How It Works</p>
+          <h1>From raw repositories to a code-cited architecture map</h1>
+          <p class="lead">
+            Try the bundled <strong>Acme Studios</strong> sample workspace locally in two minutes, or point Groundwork at your own repositories. Below is the exact setup, a real scanner-to-YAML-to-answer trace, what is automated vs. curated, and the local-first trust boundary.
+          </p>
+          <div class="cta-row no-margin">
+            <a class="btn primary" href="#track-demo">Track A: Run Bundled Demo</a>
+            <a class="btn secondary" href="#track-own">Track B: Map Your Own Repos</a>
+            <a class="btn ghost" href="./demo/">Open Browser Demo (No Install)</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- TRACK A: BUNDLED DEMO (FIRST QUICK WIN) -->
+      <section class="section" id="track-demo">
+        <div class="container">
+          <p class="eyebrow">Track A · Quick Start</p>
+          <h2>Run the bundled Acme Studios workspace locally</h2>
+          <p class="section-lead">
+            Requires <strong>Node.js 24+</strong>. Clones Groundwork, launches the local UI, and lets you run a real blast-radius query against the included 16-system sample workspace—no accounts or API keys required.
+          </p>
+
+          <ol class="guide-steps">
+            <li class="guide-step">
+              <div class="guide-num">Step 01</div>
+              <div class="guide-body">
+                <h3>Clone, install, and start the local UI</h3>
+                <p>Starts the local API and interactive UI at <code>http://localhost:4321</code> with the Acme Studios sample workspace preloaded.</p>
+                <div class="code-wrap">
+                  <button class="copy-btn" type="button" data-copy-target="code-demo-1">Copy</button>
+                  <pre class="code-block"><code id="code-demo-1">git clone https://github.com/ryannel/GroundWork.git
+cd GroundWork
+npm install
+npm run serve</code></pre>
+                </div>
+              </div>
+            </li>
+
+            <li class="guide-step">
+              <div class="guide-num">Step 02</div>
+              <div class="guide-body">
+                <h3>Run your first blast-radius query from the terminal</h3>
+                <p>Validates the entire sample workspace (0 errors, 0 warnings) and prints every caller, downstream dependency, database, and topic connected to <code>orders-api</code>.</p>
+                <div class="code-wrap">
+                  <button class="copy-btn" type="button" data-copy-target="code-demo-2">Copy</button>
+                  <pre class="code-block"><code id="code-demo-2">npm run groundwork -- workspace check examples/acme-studios
+npm run groundwork -- map impact orders-api --hops 1 --workspace acme-studios</code></pre>
+                </div>
+              </div>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- BEFORE / AFTER MODEL WALKTHROUGH -->
+      <section class="section alt" id="how-it-works">
+        <div class="container">
+          <p class="eyebrow">Tree-sitter Static Analysis · Under the Hood</p>
+          <h2>One real trace: Scanner &rarr; Git YAML &rarr; Cited Answer</h2>
+          <p class="section-lead">
+            Groundwork's deterministic scanner parses real ASTs via <strong>Tree-sitter</strong> (TypeScript/JS, Go, Python, Rust, Java, C#, Salesforce Apex) alongside declarative specs (OpenAPI, AsyncAPI, GraphQL, SQL DDL, Kubernetes, Terraform, Salesforce metadata, UI routes, and cron schedules)—with zero LLM token cost.
+          </p>
+
+          <div class="trace-grid">
+            <div class="trace-card">
+              <div class="card-kicker">1 · Tree-sitter &amp; Static Scan</div>
+              <h3>Extract contracts &amp; call graphs</h3>
+              <p>Parses AST symbols, HTTP/RPC handlers, outbound calls, schemas, and commit-pinned line anchors locally:</p>
+              <pre class="code-block compact-code"><code>$ npm run groundwork -- scan \
+  --repo ../orders-api \
+  --workspace acme-studios
+
+Tree-sitter AST: Java / Spring Boot + OpenAPI
+Found: 3 REST endpoints (/v1/orders*)
+Found: 4 DTO schemas, 1 Postgres DB,
+       2 Kafka topics (orders.created)
+Pinned citations at commit 9f4c2a1</code></pre>
+            </div>
+
+            <div class="trace-card">
+              <div class="card-kicker">2 · Git-Versioned YAML</div>
+              <h3>Inspectable, diffable model</h3>
+              <p>Extracted facts live in clean YAML files in Git (real excerpt from the bundled <code>orders-api</code> component):</p>
+              <pre class="code-block compact-code"><code>id: orders-api
+kind: service
+cites:
+  - orders-api:src/main/kotlin/com/acme/orders/OrdersApp.kt#L1-70
+# contracts.yaml
+interfaces:
+  - id: rest-v1
+    kind: rest
+    base_path: /v1
+    entries:
+      - method: POST
+        path: /orders
+        request: schema:orders-api/create-order-request</code></pre>
+            </div>
+
+            <div class="trace-card">
+              <div class="card-kicker">3 · Cited Query &amp; Rot Detection</div>
+              <h3>Query &amp; verify citations in CI</h3>
+              <p>Local SQLite answers dependency queries fast, and <code>cites check</code> catches moved or deleted code:</p>
+              <pre class="code-block compact-code"><code>$ npm run groundwork -- cites check --workspace acme-studios
+
+  PASS  orders-api:OrdersApp.kt#L1-70 (hash match)
+  DRIFT payments-api:ChargeHandler.ts#L42-68
+        ↳ shifted +14 lines (run `cites reanchor --write`)</code></pre>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TRACK B: YOUR OWN REPOS -->
+      <section class="section" id="track-own">
+        <div class="container">
+          <p class="eyebrow">Track B · Your Codebase</p>
+          <h2>Map your own multi-repo architecture</h2>
+          <p class="section-lead">
+            A Groundwork workspace is a lightweight Git repository containing a <code>workspace.yaml</code> manifest and YAML files for your domains, systems, components, and flows. Your service repositories stay completely untouched.
+          </p>
+
+          <ol class="guide-steps">
+            <li class="guide-step">
+              <div class="guide-num">Step 01</div>
+              <div class="guide-body">
+                <h3>Create a minimal <code>workspace.yaml</code> and register your repos</h3>
+                <p>Point <code>repos:</code> at your local service checkouts (or Git remotes), then register the workspace directory with <code>workspace add</code>:</p>
+                <div class="code-wrap">
+                  <button class="copy-btn" type="button" data-copy-target="code-own-1">Copy</button>
+                  <pre class="code-block"><code id="code-own-1"># my-arch-workspace/workspace.yaml
+schema_version: 1
+id: workspace:my-platform
+name: My Platform
+repos:
+  orders-api: { path: ../orders-api, remote: org/orders-api, default_branch: main }
+  checkout-web: { path: ../checkout-web, remote: org/checkout-web, default_branch: main }
+
+# Register it with Groundwork:
+npm run groundwork -- workspace add /path/to/my-arch-workspace</code></pre>
+                </div>
+              </div>
+            </li>
+
+            <li class="guide-step">
+              <div class="guide-num">Step 02</div>
+              <div class="guide-body">
+                <h3>Scan configured repositories and build the SQLite index</h3>
+                <p><code>workspace refresh</code> runs deterministic scanners over the local checkouts listed in <code>workspace.yaml</code>. Add <code>--fetch</code> to run <code>git fetch</code> first, and <code>--sync</code> to write updated evidence into the workspace YAML.</p>
+                <div class="code-wrap">
+                  <button class="copy-btn" type="button" data-copy-target="code-own-2">Copy</button>
+                  <pre class="code-block"><code id="code-own-2"># Dry-run refresh against local checkouts
+npm run groundwork -- workspace refresh my-arch-workspace
+
+# Fetch latest commits and sync extracted evidence into YAML
+npm run groundwork -- workspace refresh my-arch-workspace --fetch --sync</code></pre>
+                </div>
+              </div>
+            </li>
+
+            <li class="guide-step">
+              <div class="guide-num">Step 03</div>
+              <div class="guide-body">
+                <h3>Validate schemas, edges, and code citations (and wire into CI)</h3>
+                <p>Run both checks locally or in GitHub Actions so broken links, invalid YAML, or drifted line citations fail fast on pull requests.</p>
+                <div class="code-wrap">
+                  <button class="copy-btn" type="button" data-copy-target="code-own-3">Copy</button>
+                  <pre class="code-block"><code id="code-own-3">npm run groundwork -- workspace check my-arch-workspace
+npm run groundwork -- cites check --workspace my-arch-workspace</code></pre>
+                </div>
+              </div>
+            </li>
+
+            <li class="guide-step">
+              <div class="guide-num">Step 04</div>
+              <div class="guide-body">
+                <h3>Install agent skills for Copilot, Claude Code, or Codex</h3>
+                <p>Copies the bundled <code>SKILL.md</code> workflows into your editor/agent skill directories so AI assistants query Groundwork automatically instead of guessing.</p>
+                <div class="code-wrap">
+                  <button class="copy-btn" type="button" data-copy-target="code-own-4">Copy</button>
+                  <pre class="code-block"><code id="code-own-4">npm run groundwork -- skills sync</code></pre>
+                </div>
+              </div>
+            </li>
+          </ol>
+        </div>
+      </section>
+
+      <!-- AUTO-EXTRACTED VS CURATED -->
+      <section class="section alt" id="coverage">
+        <div class="container">
+          <p class="eyebrow">Honest Coverage</p>
+          <h2>What is auto-extracted vs. human- or agent-curated</h2>
+          <p class="section-lead">
+            Deterministic scanners do the heavy lifting for structure and contracts; engineers (assisted by Groundwork's agent skills) add architectural intent, domain boundaries, and cross-system flows.
+          </p>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Layer</th>
+                  <th>Source</th>
+                  <th>How it stays fresh</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Services, call graphs, APIs, schemas, UI screens, K8s/Terraform</strong></td>
+                  <td>Auto-extracted via Tree-sitter AST &amp; declarative scanners (TypeScript/JS, Go, Python, Rust, Java, C#, Apex, OpenAPI, AsyncAPI, GraphQL, SQL DDL, K8s, Terraform, Salesforce)</td>
+                  <td>Re-run <code>workspace refresh</code> locally or on a CI schedule; diffs review cleanly in Git.</td>
+                </tr>
+                <tr>
+                  <td><strong>Code citations &amp; line hashes</strong></td>
+                  <td>Commit-pinned file/line references + content hashes</td>
+                  <td><code>cites check</code> flags drifted references; <code>cites reanchor</code> updates shifted line numbers automatically.</td>
+                </tr>
+                <tr>
+                  <td><strong>Component orientation &amp; invariants</strong></td>
+                  <td>Curated with <code>groundwork-orient-component</code> skill (stored in <code>orientation.yaml</code>)</td>
+                  <td>Reviewed once per service during onboarding, updated when major invariants change.</td>
+                </tr>
+                <tr>
+                  <td><strong>End-to-end flows &amp; change plans</strong></td>
+                  <td>Authored by engineers or agents (<code>flows/*.yaml</code>, <code>plans/*</code>)</td>
+                  <td>Validated by <code>workspace check</code> so every referenced service, store, and topic must exist in the model.</td>
+                </tr>
+                <tr>
+                  <td><strong>Unmapped or legacy systems</strong></td>
+                  <td>Explicit gap entries (<code>depth: stub</code>, <code>unassigned/</code>)</td>
+                  <td>Tracked openly instead of hidden—never silently guessed by an AI agent.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TRUST BOUNDARY -->
+      <section class="section" id="trust-boundary">
+        <div class="container">
+          <p class="eyebrow">Privacy &amp; Security</p>
+          <h2>Local-first trust boundary</h2>
+          <p class="section-lead">
+            Groundwork has no hosted SaaS backend, no telemetry, and no proprietary vector database. Your source code and architecture model stay on your machine and in your Git repositories.
+          </p>
+
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Component</th>
+                  <th>Where it runs</th>
+                  <th>Network &amp; LLM access</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Scanners, SQLite index, CLI, &amp; Local UI</strong></td>
+                  <td>100% local on your laptop or CI runner</td>
+                  <td>Zero LLM calls. Only touches Git remotes when you explicitly pass <code>--fetch</code> or clone a repo.</td>
+                </tr>
+                <tr>
+                  <td><strong>Architecture Model (YAML)</strong></td>
+                  <td>Plain files in your own Git repository</td>
+                  <td>Uses your existing Git auth (SSH / HTTPS / GitHub Enterprise) for private repos.</td>
+                </tr>
+                <tr>
+                  <td><strong>Agent Skills (<code>SKILL.md</code>)</strong></td>
+                  <td>Invoked by <em>your</em> chosen coding agent (Copilot, Claude Code, Codex, Cursor)</td>
+                  <td>Groundwork itself makes no external calls; any LLM requests follow your chosen coding agent's own provider and enterprise data-governance policy.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="bottom-cta">
+            <div>
+              <h2>Next: Teach your AI agents to use the map</h2>
+              <p>See all 6 bundled agent skills, where <code>skills sync</code> installs them, and example prompts to run on day one.</p>
+            </div>
+            <div class="cta-row no-margin">
+              <a class="btn primary" href="./skills.html">Explore Agent Skills</a>
+              <a class="btn secondary" href="./cli.html">CLI Reference</a>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <div class="container footer-inner">
+        <span>Groundwork · Local-first architecture intelligence · MIT License · Built by Ryan Nel</span>
+        <div class="footer-links">
+          <a href="./">Overview</a>
+          <a href="./skills.html">Agent Skills</a>
+          <a href="./cli.html">CLI Reference</a>
+          <a href="./demo/">Live Demo</a>
+          <a href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">GitHub</a>
+        </div>
+      </div>
+    </footer>
+
+    <script src="./site.js"></script>
+  </body>
+</html>

@@ -1,0 +1,14 @@
+id: carrier-tracking-worker
+name: Carrier Tracking & ETA Worker
+kind: service
+tech: Go
+home: carrier-tracking-worker
+depth: full
+depends_on:
+  - module:acme-event-contracts
+summary: Polls DHL Freight tracking milestones for active consignments and emits DeliveryCompleted when signed off.
+does: >-
+  Runs every 30 minutes to sync DHL Freight depot scans into Fulfillment DB and trigger delivery
+  notifications.
+cites:
+  - carrier-tracking-worker:cmd/worker/main.go#L1-40

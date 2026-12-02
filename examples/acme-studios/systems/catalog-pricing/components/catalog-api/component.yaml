@@ -1,9 +1,15 @@
 id: catalog-api
 name: Catalog API
 kind: service
-tech: Go / Huma
+tech: Go / Chi
 home: catalog-api
 depth: full
-does: "Serves regional product catalogs, finish matrices, and component metadata."
+depends_on:
+  - module:acme-http-kit
+  - module:acme-event-contracts
+summary: System of record API for modular furniture SKUs, acoustic specs, finish matrices, and regional availability.
+does: >-
+  Serves SKU catalog queries to storefront, BOM calculator, and subgraphs, and emits SkuUpdated events on
+  changes.
 cites:
-  - catalog-api:cmd/catalog/main.go#L1-50
+  - catalog-api:cmd/server/main.go#L1-55

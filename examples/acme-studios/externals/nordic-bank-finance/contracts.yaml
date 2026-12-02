@@ -1,0 +1,65 @@
+interfaces:
+  - id: rest-api
+    kind: rest
+    known_from: vendor-doc
+    auth: mTLS + OAuth2
+    entries:
+      - id: create-installment-offer
+        method: POST
+        path: /v1/installments/offers
+        summary: Generate APR and monthly installment schedule for a residential studio build.
+        request: schema:nordic-bank-finance/installment-offer-request
+        response: schema:nordic-bank-finance/installment-offer-response
+      - id: commit-loan
+        method: POST
+        path: /v1/installments/loans
+        summary: Commit consumer installment contract upon order confirmation.
+        idempotent: true
+        request: schema:nordic-bank-finance/commit-loan-request
+        response: schema:nordic-bank-finance/commit-loan-response
+schemas:
+  - id: installment-offer-request
+    kind: dto
+    fields:
+      - name: principal_cents
+        type: integer
+        required: true
+      - name: term_months
+        type: integer
+        required: true
+      - name: market_code
+        type: string
+        required: true
+  - id: installment-offer-response
+    kind: dto
+    fields:
+      - name: offer_id
+        type: string
+        required: true
+      - name: apr_bps
+        type: integer
+        required: true
+      - name: monthly_payment_cents
+        type: integer
+        required: true
+  - id: commit-loan-request
+    kind: dto
+    fields:
+      - name: offer_id
+        type: string
+        required: true
+      - name: order_id
+        type: string
+        required: true
+  - id: commit-loan-response
+    kind: dto
+    fields:
+      - name: loan_id
+        type: string
+        required: true
+      - name: status
+        type:
+          enum:
+            - approved
+            - declined
+        required: true

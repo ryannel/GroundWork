@@ -1,0 +1,4 @@
+interactions:
+  - id: cancel-order-btn
+    "on": screen:account-portal/account-overview
+    action: Request cancellation of an unshipped order

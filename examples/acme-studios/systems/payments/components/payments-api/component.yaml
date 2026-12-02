@@ -1,9 +1,12 @@
 id: payments-api
 name: Payments API
 kind: service
-tech: Go / Chi
+tech: TypeScript / Fastify
 home: payments-api
 depth: full
-does: "Handles payment authorization, deferred capture upon shipment dispatch, and refunds via Stripe."
+summary: Handles card, Apple Pay, and SEPA payment authorization, incremental capture, and refunds via Stripe.
+does: >-
+  Maintains the payment intent ledger in PostgreSQL, calls Stripe APIs idempotently, and publishes payment
+  lifecycle events.
 cites:
-  - payments-api:cmd/payments/main.go#L1-55
+  - payments-api:src/server.ts#L1-65

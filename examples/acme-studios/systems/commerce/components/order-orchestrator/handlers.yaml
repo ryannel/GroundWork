@@ -1,0 +1,49 @@
+handlers:
+  - id: start-order-saga
+    trigger: subscription:order-orchestrator/on-order-created
+    status: verified
+    summary: Initializes durable saga state record for a newly confirmed order.
+    steps:
+      - id: create-saga
+        say: Persist initial order saga state
+        write: schema:orders-db/order-saga-record
+        to: store:orders-db
+  - id: capture-on-dispatch
+    trigger: subscription:order-orchestrator/on-shipment-dispatched
+    status: verified
+    summary: Triggers incremental Stripe payment capture when a shipment group dispatches.
+    steps:
+      - id: load-saga
+        say: Load order saga state
+        read: schema:orders-db/order-saga-record
+        from: store:orders-db
+      - id: capture-funds
+        say: Capture authorized payment amount for dispatched shipment group
+        call: endpoint:payments-api/capture-payment
+      - id: advance-saga
+        say: Update saga milestone to captured
+        write: schema:orders-db/order-saga-record
+        to: store:orders-db
+  - id: compensate-on-cancel
+    trigger: subscription:order-orchestrator/on-order-cancelled
+    status: verified
+    summary: Executes compensation by issuing a payment refund or voiding financing authorization.
+    steps:
+      - id: load-saga
+        say: Load order saga state
+        read: schema:orders-db/order-saga-record
+        from: store:orders-db
+      - id: compensate-payment
+        if: payment_mode is card
+        then:
+          - id: refund-card
+            say: Issue refund via Payments API
+            call: endpoint:payments-api/refund-payment
+        else:
+          - id: void-credit
+            say: Void trade credit via Financing API
+            call: endpoint:financing-api/void-authorization
+      - id: close-saga
+        say: Mark saga compensated
+        write: schema:orders-db/order-saga-record
+        to: store:orders-db

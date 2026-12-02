@@ -1,0 +1,16 @@
+id: order-orchestrator
+name: Order Saga Orchestrator
+aka:
+  - Order Process Engine
+kind: service
+tech: Kotlin / Spring Boot
+home: order-orchestrator
+depth: full
+summary: >-
+  Long-running saga state machine coordinating payment capture on dispatch and compensation refunds on
+  cancellation.
+does: >-
+  Subscribes to OrderCreated, ShipmentDispatched, and OrderCancelled to drive order state transitions,
+  incremental payment capture, and refund/void compensation.
+cites:
+  - order-orchestrator:src/main/kotlin/com/acme/saga/OrchestratorApp.kt#L1-50

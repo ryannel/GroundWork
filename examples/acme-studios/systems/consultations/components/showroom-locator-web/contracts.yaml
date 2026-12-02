@@ -1,0 +1,4 @@
+interactions:
+  - id: request-sample-kit
+    "on": screen:showroom-locator-web/showroom-map
+    action: Request free acoustic fabric and wood veneer sample kit

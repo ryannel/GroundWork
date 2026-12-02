@@ -1,0 +1,20 @@
+handlers:
+  - id: load-trade-onboarding
+    trigger: screen:trade-portal-web/trade-onboarding
+    status: verified
+    summary: Loads firm account status and existing financing application state.
+    steps:
+      - id: load-profile
+        say: Fetch trade account profile
+        call: endpoint:accounts-api/get-profile
+      - id: load-financing
+        say: Fetch active trade financing applications
+        call: endpoint:financing-api/get-application
+  - id: on-submit-kyb
+    trigger: interaction:trade-portal-web/submit-kyb-application
+    status: verified
+    summary: Submits firm registration and VAT ID for KYB verification.
+    steps:
+      - id: submit-kyb
+        say: Submit KYB trade onboarding request
+        call: endpoint:accounts-api/submit-trade-onboarding

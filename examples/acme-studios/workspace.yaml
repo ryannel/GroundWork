@@ -1,52 +1,120 @@
 schema_version: 1
 id: workspace:acme-studios
 name: Acme Studios
-description: Global modular architectural furniture and custom studio-build commerce platform spanning 3D configuration, regional pricing, mixed-cart checkout, trade financing, consultation booking, and freight fulfillment.
+aka: ["Acme", "Acme Modular", "Acme Studio Platform"]
+summary: Global modular architectural furniture and custom studio-build commerce platform.
+description: >-
+  Global modular architectural furniture and custom studio-build commerce platform spanning 3D parametric
+  configuration, structural constraint solving, catalog enrichment, dynamic regional pricing, commercial offers
+  and eligibility rules, mixed-cart checkout, multi-lender trade financing, credit risk underwriting, showroom
+  consultations, CRM synchronization, freight logistics, and white-glove installation.
 repos:
+  # 3D Studio Configurator
   studio-configurator-web: { path: ../studio-configurator-web, remote: acme-studios/studio-configurator-web, default_branch: main }
   studio-configurator-api: { path: ../studio-configurator-api, remote: acme-studios/studio-configurator-api, default_branch: main }
   studio-bom-calculator: { path: ../studio-bom-calculator, remote: acme-studios/studio-bom-calculator, default_branch: main }
   studio-render-worker: { path: ../studio-render-worker, remote: acme-studios/studio-render-worker, default_branch: main }
+  studio-constraint-solver: { path: ../studio-constraint-solver, remote: acme-studios/studio-constraint-solver, default_branch: main }
+  studio-config-policy-admin: { path: ../studio-config-policy-admin, remote: acme-studios/studio-config-policy-admin, default_branch: main }
+  studio-geometry-sdk: { path: ../studio-geometry-sdk, remote: acme-studios/studio-geometry-sdk, default_branch: main }
+  # Catalog, Enrichment & Pricing
   catalog-api: { path: ../catalog-api, remote: acme-studios/catalog-api, default_branch: main }
   pricing-engine: { path: ../pricing-engine, remote: acme-studios/pricing-engine, default_branch: main }
   promotions-api: { path: ../promotions-api, remote: acme-studios/promotions-api, default_branch: main }
+  media-enrichment-service: { path: ../media-enrichment-service, remote: acme-studios/media-enrichment-service, default_branch: main }
+  price-sync-worker: { path: ../price-sync-worker, remote: acme-studios/price-sync-worker, default_branch: main }
+  tax-facade: { path: ../tax-facade, remote: acme-studios/tax-facade, default_branch: main }
+  # Offers & Eligibility Rules
+  offers-api: { path: ../offers-api, remote: acme-studios/offers-api, default_branch: main }
+  eligibility-rules-engine: { path: ../eligibility-rules-engine, remote: acme-studios/eligibility-rules-engine, default_branch: main }
+  offers-admin-web: { path: ../offers-admin-web, remote: acme-studios/offers-admin-web, default_branch: main }
+  # Commerce & Checkout
   storefront-web: { path: ../storefront-web, remote: acme-studios/storefront-web, default_branch: main }
   checkout-web: { path: ../checkout-web, remote: acme-studios/checkout-web, default_branch: main }
   cart-api: { path: ../cart-api, remote: acme-studios/cart-api, default_branch: main }
   orders-api: { path: ../orders-api, remote: acme-studios/orders-api, default_branch: main }
   allocation-worker: { path: ../allocation-worker, remote: acme-studios/allocation-worker, default_branch: main }
+  order-orchestrator: { path: ../order-orchestrator, remote: acme-studios/order-orchestrator, default_branch: main }
+  search-service: { path: ../search-service, remote: acme-studios/search-service, default_branch: main }
+  terms-consent-service: { path: ../terms-consent-service, remote: acme-studios/terms-consent-service, default_branch: main }
+  # Payments, Trade Financing & Credit Risk
   payments-api: { path: ../payments-api, remote: acme-studios/payments-api, default_branch: main }
+  psp-webhook-ingestor: { path: ../psp-webhook-ingestor, remote: acme-studios/psp-webhook-ingestor, default_branch: main }
+  reconciliation-worker: { path: ../reconciliation-worker, remote: acme-studios/reconciliation-worker, default_branch: main }
   financing-api: { path: ../financing-api, remote: acme-studios/financing-api, default_branch: main }
+  lender-gateway: { path: ../lender-gateway, remote: acme-studios/lender-gateway, default_branch: main }
+  financing-event-processor: { path: ../financing-event-processor, remote: acme-studios/financing-event-processor, default_branch: main }
+  risk-decision-api: { path: ../risk-decision-api, remote: acme-studios/risk-decision-api, default_branch: main }
+  kyb-verification-worker: { path: ../kyb-verification-worker, remote: acme-studios/kyb-verification-worker, default_branch: main }
+  # Consultations, Lead Capture & CRM
   consultations-web: { path: ../consultations-web, remote: acme-studios/consultations-web, default_branch: main }
   consultations-api: { path: ../consultations-api, remote: acme-studios/consultations-api, default_branch: main }
   crm-sync-worker: { path: ../crm-sync-worker, remote: acme-studios/crm-sync-worker, default_branch: main }
+  lead-ingestion-api: { path: ../lead-ingestion-api, remote: acme-studios/lead-ingestion-api, default_branch: main }
+  forms-config-api: { path: ../forms-config-api, remote: acme-studios/forms-config-api, default_branch: main }
+  showroom-locator-web: { path: ../showroom-locator-web, remote: acme-studios/showroom-locator-web, default_branch: main }
+  # Fulfillment & Logistics
   fulfillment-router: { path: ../fulfillment-router, remote: acme-studios/fulfillment-router, default_branch: main }
   installer-scheduler: { path: ../installer-scheduler, remote: acme-studios/installer-scheduler, default_branch: main }
+  carrier-tracking-worker: { path: ../carrier-tracking-worker, remote: acme-studios/carrier-tracking-worker, default_branch: main }
+  ops-dispatch-web: { path: ../ops-dispatch-web, remote: acme-studios/ops-dispatch-web, default_branch: main }
+  # Identity, Edge Federation, Notifications & Shared Platform
   accounts-platform: { path: ../accounts-platform, remote: acme-studios/accounts-platform, default_branch: main }
+  trade-portal-web: { path: ../trade-portal-web, remote: acme-studios/trade-portal-web, default_branch: main }
+  session-auth-gateway: { path: ../session-auth-gateway, remote: acme-studios/session-auth-gateway, default_branch: main }
   graphql-supergraph: { path: ../graphql-supergraph, remote: acme-studios/graphql-supergraph, default_branch: main }
+  catalog-subgraph: { path: ../catalog-subgraph, remote: acme-studios/catalog-subgraph, default_branch: main }
+  commerce-subgraph: { path: ../commerce-subgraph, remote: acme-studios/commerce-subgraph, default_branch: main }
+  design-system-ui: { path: ../design-system-ui, remote: acme-studios/design-system-ui, default_branch: main }
   notification-dispatcher: { path: ../notification-dispatcher, remote: acme-studios/notification-dispatcher, default_branch: main }
+  template-registry-api: { path: ../template-registry-api, remote: acme-studios/template-registry-api, default_branch: main }
+  event-lakehouse-ingestor: { path: ../event-lakehouse-ingestor, remote: acme-studios/event-lakehouse-ingestor, default_branch: main }
+  acme-http-kit: { path: ../acme-http-kit, remote: acme-studios/acme-http-kit, default_branch: main }
+  acme-event-contracts: { path: ../acme-event-contracts, remote: acme-studios/acme-event-contracts, default_branch: main }
 teams:
   - id: team:configurator
-    name: 3D Configurator
+    name: 3D Configurator & Geometry
     channel: "#configurator-eng"
+    contacts:
+      - { name: "Henrik L.", role: tech-lead }
   - id: team:catalog-pricing
-    name: Catalog & Pricing
+    name: Catalog, Enrichment & Offers
     channel: "#catalog-pricing"
+    contacts:
+      - { name: "Sofia R.", role: product-manager }
   - id: team:commerce
-    name: Commerce & Checkout
+    name: Commerce & Order Orchestration
     channel: "#commerce-eng"
+    contacts:
+      - { name: "Marcus V.", role: staff-engineer }
   - id: team:payments
-    name: Payments & Financing
+    name: Payments & Trade Financing
     channel: "#payments-eng"
+    contacts:
+      - { name: "Priya D.", role: tech-lead }
+  - id: team:risk
+    name: Credit Risk & Compliance
+    channel: "#credit-risk"
+    contacts:
+      - { name: "Nadia B.", role: risk-architect }
   - id: team:consultations
-    name: Consultations & CRM
+    name: Consultations, Leads & CRM
     channel: "#studio-consultations"
+    contacts:
+      - { name: "Lucas M.", role: eng-manager }
   - id: team:fulfillment
-    name: Fulfillment & Logistics
+    name: Fulfillment & White-Glove Ops
     channel: "#fulfillment-ops"
+    contacts:
+      - { name: "Clara H.", role: ops-lead }
   - id: team:platform
-    name: Identity & Edge Platform
+    name: Identity, Edge & Design System
     channel: "#platform-edge"
+    contacts:
+      - { name: "Elena K.", role: principal-engineer }
+  - id: team:data-platform
+    name: Commercial Data & Analytics
+    channel: "#data-platform"
   - id: team:erp-partner
     name: Regional ERP Operations
     organisation: organisation:nordic-erp
@@ -55,27 +123,81 @@ teams:
 actors:
   - id: actor:customer
     name: Home Customer
-    summary: Browses ready-to-ship modular furniture, configures custom studio builds in 3D, and completes checkout.
+    summary: Browses ready-to-ship modular furniture, configures custom studio builds in 3D, books showroom visits, and completes checkout.
     customer: true
-    uses: [app:storefront-web, app:configurator-web, app:checkout-web, app:booking-web, app:account-portal]
+    uses: [app:storefront-web, app:configurator-web, app:checkout-web, app:booking-web, app:showroom-locator-web, app:account-portal]
   - id: actor:trade-architect
     name: Trade Architect
-    summary: Commercial interior designer specifying multi-room modular builds with trade pricing and net-30 financing.
+    summary: Commercial interior designer specifying multi-room modular builds with tiered trade pricing, net-30 financing, and studio team workspaces.
     customer: true
-    uses: [app:configurator-web, app:checkout-web, app:account-portal]
+    uses: [app:configurator-web, app:checkout-web, app:account-portal, app:trade-portal-web]
   - id: actor:consultant
     name: Studio Consultant
-    summary: Runs design consultations in showrooms or online and converts saved 3D configurations into quotes.
-    uses: [app:booking-web]
+    summary: Runs design consultations in showrooms or online, manages incoming leads, and converts saved 3D configurations into quotes.
+    uses: [app:booking-web, app:showroom-locator-web]
+  - id: actor:merchandiser
+    name: Commercial Merchandiser
+    summary: Curates regional finish rules, seasonal bundles, and promotional offer eligibility across markets.
+    uses: [app:config-policy-admin, app:offers-admin-web]
   - id: actor:ops-coordinator
     name: Fulfillment Coordinator
-    summary: Coordinates freight bookings and white-glove installation crews across regional depots.
-    uses: [service:fulfillment-router]
+    summary: Coordinates factory build queues, freight bookings, and white-glove installation crews across regional depots.
+    uses: [app:ops-dispatch-web, service:fulfillment-router]
 organisations:
-  - { id: organisation:stripe, name: Stripe, categories: [payments] }
-  - { id: organisation:klarna-trade, name: Klarna Trade Finance, categories: [financing] }
-  - { id: organisation:okta, name: Okta CIAM, categories: [identity] }
-  - { id: organisation:dhl-freight, name: DHL Freight, categories: [logistics] }
-  - { id: organisation:salesforce, name: Salesforce CRM, categories: [crm] }
-  - { id: organisation:sendgrid, name: SendGrid, categories: [messaging] }
-  - { id: organisation:nordic-erp, name: Regional Manufacturing ERP, categories: [erp] }
+  - id: organisation:stripe
+    name: Stripe
+    categories: [payments]
+    relationships:
+      - id: org-rel:stripe-psp
+        target: system:payments
+        name: Card & Wallet Payment Processing
+        kind: direct
+        method: automated
+        summary: Processes card, Apple Pay, and SEPA payment intents, captures, refunds, and settlement webhooks.
+        cites: ["payments-api:src/psp/stripe.ts#L1-60"]
+  - id: organisation:klarna-trade
+    name: Klarna Trade Finance
+    categories: [financing]
+    relationships:
+      - id: org-rel:klarna-credit
+        target: system:trade-financing
+        name: Net-30 Trade Credit Underwriting
+        kind: direct
+        method: automated
+        summary: Provides B2B net-30 credit sessions and invoice settlement for verified architectural studios.
+        cites: ["lender-gateway:src/lenders/klarna.kt#L1-45"]
+  - id: organisation:nordic-bank
+    name: Nordic Bank Consumer Finance
+    categories: [financing]
+    relationships:
+      - id: org-rel:nordic-bank-installments
+        target: system:trade-financing
+        name: Consumer 12–36 Month Installments
+        kind: direct
+        method: automated
+        summary: Underwrites consumer installment loans for high-value custom acoustic studio builds.
+        cites: ["lender-gateway:src/lenders/nordic_bank.kt#L1-50"]
+  - id: organisation:okta
+    name: Okta CIAM
+    categories: [identity]
+  - id: organisation:dhl-freight
+    name: DHL Freight
+    categories: [logistics]
+  - id: organisation:salesforce
+    name: Salesforce CRM
+    categories: [crm]
+  - id: organisation:sendgrid
+    name: SendGrid
+    categories: [messaging]
+  - id: organisation:twilio
+    name: Twilio Messaging
+    categories: [messaging]
+  - id: organisation:avalara
+    name: Avalara Tax
+    categories: [tax]
+  - id: organisation:dnb
+    name: Dun & Bradstreet
+    categories: [risk, kyb]
+  - id: organisation:nordic-erp
+    name: Regional Manufacturing ERP
+    categories: [erp]

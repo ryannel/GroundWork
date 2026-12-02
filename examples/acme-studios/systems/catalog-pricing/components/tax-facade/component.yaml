@@ -1,0 +1,12 @@
+id: tax-facade
+name: Tax Calculation Facade
+kind: service
+tech: TypeScript / Node.js
+home: tax-facade
+depth: full
+summary: Wraps Avalara Tax with regional VAT reverse-charge rules for B2B architectural studios.
+does: >-
+  Translates Acme SKU categories into tax codes, verifies EU/UK VAT reverse-charge eligibility, and calls
+  Avalara Tax.
+cites:
+  - tax-facade:src/index.ts#L1-45

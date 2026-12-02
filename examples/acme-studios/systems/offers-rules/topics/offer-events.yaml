@@ -1,0 +1,31 @@
+id: offer-events
+name: Commercial Offer Events
+form: stream
+tech: Kafka
+owner: service:offers-api
+summary: Emitted when commercial offers are published or expired so storefront search and BFF caches invalidate.
+data_classes:
+  - internal
+retention:
+  period: P7D
+  basis: Cache invalidation replay
+  mechanism: hard-delete
+messages:
+  - id: offer-published
+    name: OfferPublished
+    semantics: event
+    key: offer_id
+    summary: Emitted when a commercial offer passes validation and goes live in a market.
+    schema:
+      id: offer-published-payload
+      kind: payload
+      fields:
+        - name: offer_id
+          type: uuid
+          required: true
+        - name: market_code
+          type: string
+          required: true
+        - name: offer_kind
+          type: string
+          required: true

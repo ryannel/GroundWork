@@ -3,12 +3,81 @@ interfaces:
     kind: rest
     known_from: implementation
     base_path: /v1
+    auth: Customer/Trade JWT or Internal service JWT
     entries:
       - id: create-quote
         method: POST
         path: /financing/quotes
-        summary: Generate installment or net-30 terms for a cart total.
+        summary: Create a B2B net-30 or consumer installment quote session with eligible APR subsidies.
+        request: schema:financing-api/quote-request
+        response: schema:financing-api/quote-response
       - id: authorize-order
         method: POST
-        path: /financing/authorize
-        summary: Lock approved financing contract against a confirmed order.
+        path: /financing/authorizations
+        summary: Commit approved financing contract against a confirmed order ID.
+        idempotent: true
+        request: schema:financing-api/authorize-order-request
+        response: schema:financing-api/authorize-order-response
+      - id: void-authorization
+        method: POST
+        path: /financing/authorizations/{orderId}/void
+        summary: Void an uncaptured financing contract when an order is cancelled.
+        idempotent: true
+schemas:
+  - id: quote-request
+    kind: dto
+    fields:
+      - name: marketCode
+        type: string
+        required: true
+      - name: productKind
+        type:
+          enum:
+            - trade_net30
+            - consumer_installments
+        required: true
+      - name: amountCents
+        type: integer
+        required: true
+      - name: termMonths
+        type: integer
+        required: false
+  - id: quote-response
+    kind: dto
+    fields:
+      - name: sessionId
+        type: string
+        required: true
+      - name: lender
+        type: string
+        required: true
+      - name: aprBps
+        type: integer
+        required: true
+      - name: monthlyPaymentCents
+        type: integer
+        required: false
+  - id: authorize-order-request
+    kind: dto
+    fields:
+      - name: sessionId
+        type: string
+        required: true
+      - name: orderId
+        type: uuid
+        required: true
+      - name: amountCents
+        type: integer
+        required: true
+  - id: authorize-order-response
+    kind: dto
+    fields:
+      - name: contractId
+        type: uuid
+        required: true
+      - name: status
+        type:
+          enum:
+            - approved
+            - declined
+        required: true

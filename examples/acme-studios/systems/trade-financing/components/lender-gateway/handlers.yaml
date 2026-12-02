@@ -1,0 +1,37 @@
+handlers:
+  - id: quote-lender
+    trigger: endpoint:lender-gateway/quote-lender
+    status: verified
+    summary: >-
+      Dispatches quote request to Klarna Trade for B2B net-30 or Nordic Bank Finance for consumer
+      installments.
+    steps:
+      - id: route-lender
+        if: lender is klarna_trade
+        then:
+          - id: klarna-quote
+            say: Create Klarna Trade session
+            call: endpoint:klarna-trade/create-financing-session
+        else:
+          - id: nordic-quote
+            say: Create Nordic Bank installment offer
+            call: endpoint:nordic-bank-finance/create-installment-offer
+      - id: respond
+        return: 200
+  - id: commit-lender
+    trigger: endpoint:lender-gateway/commit-lender
+    status: verified
+    summary: Commits credit contract against Klarna Trade or Nordic Bank Finance.
+    steps:
+      - id: route-commit
+        if: lender is klarna_trade
+        then:
+          - id: klarna-auth
+            say: Lock Klarna Trade credit authorization
+            call: endpoint:klarna-trade/authorize-credit
+        else:
+          - id: nordic-commit
+            say: Commit Nordic Bank installment loan
+            call: endpoint:nordic-bank-finance/commit-loan
+      - id: respond
+        return: 200

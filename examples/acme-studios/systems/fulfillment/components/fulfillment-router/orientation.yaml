@@ -1,0 +1,24 @@
+lifecycle: >-
+  Go orchestration service consuming OrderCreated to drive Regional ERP build submission, DHL Freight booking,
+  and installer scheduling.
+zones:
+  - id: router
+    name: Fulfillment Routing Engine
+    role: core
+    summary: Splits warehouse parcel vs. factory freight work orders.
+    paths:
+      - internal/router
+  - id: carriers
+    name: DHL Freight Adapter
+    role: adapter
+    summary: Pallet calculation and consignment booking.
+    paths:
+      - internal/dhl
+start_here:
+  - path: internal/router/route.go
+    symbol: RouteOrder
+    why: OrderCreated consumer and freight orchestration.
+traps: []
+tasks:
+  - label: Run Fulfillment Router tests
+    command: go test ./...

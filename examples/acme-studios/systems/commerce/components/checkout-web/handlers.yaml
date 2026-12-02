@@ -1,0 +1,17 @@
+handlers:
+  - id: load-checkout-summary
+    trigger: screen:checkout-web/summary
+    status: verified
+    summary: Loads active cart totals and optional financing quote preview for the checkout summary screen.
+    steps:
+      - id: fetch-cart
+        say: Load active mixed cart via BFF
+        call: endpoint:storefront-bff/get-checkout-context
+  - id: on-submit-order
+    trigger: interaction:checkout-web/submit-order
+    status: verified
+    summary: Submits confirmed order with selected payment or financing mode to Orders API.
+    steps:
+      - id: place-order
+        say: Create confirmed order
+        call: endpoint:orders-api/create-order

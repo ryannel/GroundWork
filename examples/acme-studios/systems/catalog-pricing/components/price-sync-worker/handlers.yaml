@@ -1,0 +1,18 @@
+handlers:
+  - id: sync-erp-prices
+    trigger: job:price-sync-worker/sync-erp-prices
+    status: verified
+    summary: >-
+      Fetches ERP cost sheets, recomputes regional prices, writes Pricing DB, and publishes
+      PriceListPublished.
+    steps:
+      - id: fetch-erp-costs
+        say: Pull latest manufacturing cost sheet from Regional ERP
+        call: endpoint:regional-erp/get-cost-sheet
+      - id: write-prices
+        say: Upsert regional market price lists
+        write: schema:pricing-db/price-list-record
+        to: store:pricing-db
+      - id: publish-prices
+        say: Publish PriceListPublished event
+        publish: message:price-events/price-list-published

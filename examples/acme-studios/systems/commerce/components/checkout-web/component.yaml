@@ -1,9 +1,17 @@
 id: checkout-web
-name: Checkout Web App
+name: Mixed-Cart Checkout Web
 kind: app
-tech: React 19 / TypeScript
+form: web
+tech: Next.js / React
 home: checkout-web
 depth: full
-does: "Multi-step checkout handling delivery windows, payment vs. trade financing selection, and order confirmation."
+depends_on:
+  - module:design-system-ui
+summary: >-
+  Checkout web application supporting mixed ready-to-ship + custom studio carts, split delivery timelines,
+  card payments, and trade financing.
+does: >-
+  Loads active cart, quotes financing options, collects terms-of-sale consent, and submits confirmed orders to
+  Orders API.
 cites:
-  - checkout-web:src/index.ts#L1-40
+  - checkout-web:src/app/checkout/summary/page.tsx#L1-55

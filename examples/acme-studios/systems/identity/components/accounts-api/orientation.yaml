@@ -1,0 +1,18 @@
+lifecycle: >-
+  Fastify accounts service integrating Okta CIAM identity with Acme's B2B trade onboarding and KYB
+  verification.
+zones:
+  - id: profiles
+    name: Profile & Trade Onboarding
+    role: core
+    summary: Account CRUD, Okta sub linking, and trade tier transitions.
+    paths:
+      - src/accounts
+start_here:
+  - path: src/accounts/tradeOnboarding.ts
+    symbol: submitTradeOnboarding
+    why: Starts KYB screening workflow.
+traps: []
+tasks:
+  - label: Run Accounts API tests
+    command: npm test --workspace=accounts-api

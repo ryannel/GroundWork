@@ -1,0 +1,37 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /v1
+    auth: Internal service JWT
+    entries:
+      - id: evaluate-rules
+        method: POST
+        path: /rules/evaluate
+        summary: Evaluate candidate offer IDs against cart and buyer attributes.
+        request: schema:eligibility-rules-engine/eval-rules-request
+        response: schema:eligibility-rules-engine/eval-rules-response
+schemas:
+  - id: eval-rules-request
+    kind: dto
+    fields:
+      - name: marketCode
+        type: string
+        required: true
+      - name: tradeTier
+        type: string
+        required: false
+      - name: candidateOfferIds
+        type:
+          array: uuid
+        required: true
+      - name: cartTotalCents
+        type: integer
+        required: true
+  - id: eval-rules-response
+    kind: dto
+    fields:
+      - name: eligibleOfferIds
+        type:
+          array: uuid
+        required: true

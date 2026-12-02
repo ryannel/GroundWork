@@ -1,9 +1,12 @@
 id: installer-scheduler
-name: Installer Scheduler
+name: White-Glove Installer Scheduler
 kind: service
-tech: TypeScript / Fastify
+tech: Go / Chi
 home: installer-scheduler
 depth: full
-does: "Matches regional white-glove installation crews with freight delivery dates and customer site readiness."
+depends_on:
+  - module:acme-http-kit
+summary: Schedules certified two-person regional installation crews for on-site acoustic studio assembly.
+does: Assigns regional installation slots based on freight ETA and emits InstallationScheduled events.
 cites:
-  - installer-scheduler:src/server.ts#L1-38
+  - installer-scheduler:cmd/server/main.go#L1-45

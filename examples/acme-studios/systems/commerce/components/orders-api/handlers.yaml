@@ -1,23 +1,30 @@
 procedures:
   - id: validate-cart
-    summary: Loads cart from Cart API and verifies regional prices are fresh.
+    summary: Loads cart from Cart API, verifies terms acceptance, and checks authoritative regional pricing.
     steps:
       - id: fetch-cart
         say: Load active cart
         call: endpoint:cart-api/get-cart
+      - id: record-consent
+        say: Record legal terms and custom-build waiver acceptance
+        call: endpoint:terms-consent-service/record-consent
       - id: verify-price
         say: Re-verify authoritative totals
         call: endpoint:pricing-engine/price-items
-
 handlers:
   - id: create-order
     trigger: endpoint:orders-api/create-order
     status: verified
-    summary: Validates cart, places warehouse hold, authorizes payment or trade financing, persists order, and emits OrderCreated.
+    summary: >-
+      Validates cart and consent, runs fraud/credit risk check, places warehouse hold, authorizes payment or
+      financing, persists order, and emits OrderCreated.
     steps:
       - id: validate
-        say: Validate cart and authoritative pricing
+        say: Validate cart, consent, and authoritative pricing
         run: procedure:orders-api/validate-cart
+      - id: check-risk
+        say: Score order fraud and trade credit risk
+        call: endpoint:risk-decision-api/assess-order
       - id: has-stock-items
         if: cart includes ready-to-ship warehouse SKUs
         then:
@@ -25,10 +32,10 @@ handlers:
             say: Reserve ready-to-ship stock in Regional ERP
             call: endpoint:regional-erp/reserve-warehouse-stock
       - id: payment-branch
-        if: paymentMode is trade_financing
+        if: paymentMode is trade_financing or installments
         then:
           - id: auth-financing
-            say: Authorize trade credit session
+            say: Authorize trade credit or installment session
             call: endpoint:financing-api/authorize-order
         else:
           - id: auth-payment
@@ -37,15 +44,52 @@ handlers:
       - id: save-order
         say: Persist order and line items
         write: schema:orders-db/order-record
+        to: store:orders-db
+        transaction: true
       - id: publish-created
         say: Emit OrderCreated event
         publish: message:order-events/order-created
       - id: respond
         return: 201
     failures:
+      - id: risk-declined
+        when: Risk Decision API rejects high-risk order
+        return: 403
       - id: stock-conflict
         when: Regional ERP returns 409 insufficient stock
         return: 409
       - id: payment-declined
         when: Payment or financing authorization fails
         return: 402
+  - id: get-order
+    trigger: endpoint:orders-api/get-order
+    status: verified
+    summary: Reads order and line records and enriches response with live fulfillment status.
+    steps:
+      - id: read-order
+        say: Load order header and lines
+        read: schema:orders-db/order-record
+        from: store:orders-db
+      - id: fetch-fulfillment
+        say: Fetch shipment and installation status
+        call: endpoint:fulfillment-router/get-fulfillment-status
+      - id: respond
+        return: 200
+  - id: cancel-order
+    trigger: endpoint:orders-api/cancel-order
+    status: verified
+    summary: Marks order cancelled if before factory cut-off and emits OrderCancelled for async compensation.
+    steps:
+      - id: load-order
+        say: Read order status
+        read: schema:orders-db/order-record
+        from: store:orders-db
+      - id: update-cancelled
+        say: Update order status to cancelled
+        write: schema:orders-db/order-record
+        to: store:orders-db
+      - id: emit-cancelled
+        say: Publish OrderCancelled event
+        publish: message:order-events/order-cancelled
+      - id: respond
+        return: 200

@@ -1,0 +1,25 @@
+handlers:
+  - id: load-product-detail
+    trigger: screen:storefront-web/product-detail
+    status: verified
+    summary: Loads enriched SKU specifications, regional pricing, and active offers via Storefront BFF.
+    steps:
+      - id: query-pdp
+        say: Fetch PDP catalog and pricing data via BFF
+        call: endpoint:storefront-bff/catalog-query
+  - id: load-catalog-search
+    trigger: screen:storefront-web/catalog-search
+    status: verified
+    summary: Executes faceted catalog search via Storefront BFF.
+    steps:
+      - id: query-search
+        say: Run faceted search query via BFF
+        call: endpoint:storefront-bff/search-catalog
+  - id: on-add-sku-to-cart
+    trigger: interaction:storefront-web/add-sku-to-cart
+    status: verified
+    summary: Adds selected SKU to active shopping cart through Storefront BFF.
+    steps:
+      - id: mutate-cart
+        say: Add item to cart via BFF
+        call: endpoint:storefront-bff/add-cart-item

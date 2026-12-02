@@ -1,14 +1,38 @@
 id: cart-redis
-name: Cart Session Store
+name: Shopping Cart Store
 form: cache
 tech: Redis 7 Cluster
 owner: service:cart-api
-summary: Stores active shopping carts mixing ready-to-ship SKUs and saved 3D studio design IDs.
+summary: Low-latency session store holding active customer and trade mixed shopping carts with 30-day TTL.
+data_classes:
+  - pii
+  - internal
+retention:
+  period: P30D
+  basis: Abandoned cart TTL expiry
+  mechanism: hard-delete
 records:
   - id: cart-record
     kind: record
-    table: carts
+    data_classes:
+      - pii
     fields:
-      - { name: cart_id, type: uuid, required: true }
-      - { name: market_code, type: string, required: true }
-      - { name: line_items_json, type: json, required: true }
+      - name: cart_id
+        type: uuid
+        required: true
+      - name: account_id
+        type: uuid
+        required: false
+      - name: market_code
+        type: string
+        required: true
+      - name: items
+        type:
+          array: object
+        required: true
+      - name: promo_code
+        type: string
+        required: false
+      - name: updated_at
+        type: datetime
+        required: true

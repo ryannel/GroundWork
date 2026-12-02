@@ -1,0 +1,14 @@
+id: acme-http-kit
+name: Acme HTTP & Observability Kit
+kind: module
+form: library
+tech: TypeScript / Go
+home: acme-http-kit
+depth: module-boundary
+infrastructure: true
+summary: >-
+  Shared HTTP server/client middleware providing OpenTelemetry tracing, structured JSON logging, mTLS
+  propagation, and Idempotency-Key enforcement.
+does: Imported by Acme REST and GraphQL services for uniform auth validation, tracing, and retry backoff.
+cites:
+  - acme-http-kit:src/index.ts#L1-40

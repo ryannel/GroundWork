@@ -1,0 +1,12 @@
+handlers:
+  - id: record-consent
+    trigger: endpoint:terms-consent-service/record-consent
+    status: verified
+    summary: Appends immutable consent acceptance row to Consent DB.
+    steps:
+      - id: append-consent
+        say: Insert immutable consent acceptance record
+        write: schema:consent-db/consent-record
+        to: store:consent-db
+      - id: respond
+        return: 201

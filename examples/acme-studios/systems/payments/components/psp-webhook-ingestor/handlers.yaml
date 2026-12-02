@@ -1,0 +1,24 @@
+handlers:
+  - id: ingest-stripe-webhook
+    trigger: endpoint:psp-webhook-ingestor/ingest-stripe-webhook
+    status: verified
+    summary: >-
+      Verifies Stripe HMAC signature, updates payment intent status, and emits PaymentCaptured or
+      RefundIssued.
+    steps:
+      - id: update-ledger
+        say: Update payment intent from webhook payload
+        write: schema:payments-db/payment-intent-record
+        to: store:payments-db
+      - id: dispatch-event
+        if: event type is charge.refunded
+        then:
+          - id: emit-refund
+            say: Publish RefundIssued event
+            publish: message:payment-events/refund-issued
+        else:
+          - id: emit-captured
+            say: Publish PaymentCaptured event
+            publish: message:payment-events/payment-captured
+      - id: respond
+        return: 200

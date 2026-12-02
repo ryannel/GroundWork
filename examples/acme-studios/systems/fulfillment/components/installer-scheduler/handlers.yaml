@@ -1,0 +1,15 @@
+handlers:
+  - id: book-slot
+    trigger: endpoint:installer-scheduler/book-slot
+    status: verified
+    summary: Reserves next available certified crew slot in Fulfillment DB and emits InstallationScheduled.
+    steps:
+      - id: save-slot
+        say: Persist installation crew appointment
+        write: schema:fulfillment-db/install-slot-record
+        to: store:fulfillment-db
+      - id: emit-scheduled
+        say: Publish InstallationScheduled event
+        publish: message:fulfillment-events/installation-scheduled
+      - id: respond
+        return: 201

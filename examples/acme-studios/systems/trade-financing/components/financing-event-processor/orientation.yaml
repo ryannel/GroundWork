@@ -1,0 +1,16 @@
+lifecycle: Kafka consumer bridging Credit Risk underwriting decisions back to Trade Accounts and Financing.
+zones:
+  - id: consumers
+    name: Risk Event Consumers
+    role: core
+    summary: Idempotent credit limit synchronization.
+    paths:
+      - src/main/kotlin/com/acme/finproc/consumers
+start_here:
+  - path: src/main/kotlin/com/acme/finproc/consumers/TradeLimitConsumer.kt
+    symbol: onTradeLimitUpdated
+    why: Updates trade account limits.
+traps: []
+tasks:
+  - label: Run processor tests
+    command: ./gradlew test

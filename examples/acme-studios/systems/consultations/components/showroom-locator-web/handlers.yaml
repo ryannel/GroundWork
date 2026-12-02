@@ -1,0 +1,17 @@
+handlers:
+  - id: load-showroom-map
+    trigger: screen:showroom-locator-web/showroom-map
+    status: verified
+    summary: Loads regional showroom directory and opening hours from Showroom POS.
+    steps:
+      - id: list-showrooms
+        say: Fetch active showroom directory
+        call: endpoint:showroom-pos/list-showrooms
+  - id: on-request-sample-kit
+    trigger: interaction:showroom-locator-web/request-sample-kit
+    status: verified
+    summary: Submits sample-kit inquiry to Omnichannel Lead Ingestion API.
+    steps:
+      - id: submit-lead
+        say: Capture sample-kit lead inquiry
+        call: endpoint:lead-ingestion-api/capture-lead

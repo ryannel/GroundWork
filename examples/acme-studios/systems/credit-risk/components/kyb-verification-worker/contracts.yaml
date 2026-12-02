@@ -1,0 +1,39 @@
+interfaces:
+  - id: internal-rest
+    kind: rest
+    known_from: implementation
+    base_path: /internal
+    auth: Internal service JWT
+    entries:
+      - id: start-kyb
+        method: POST
+        path: /kyb/verify
+        summary: Trigger asynchronous KYB verification and credit limit underwriting for a new trade studio account.
+        request: schema:kyb-verification-worker/start-kyb-request
+        response: schema:kyb-verification-worker/start-kyb-response
+schemas:
+  - id: start-kyb-request
+    kind: dto
+    fields:
+      - name: accountId
+        type: uuid
+        required: true
+      - name: dunsNumber
+        type: string
+        required: true
+      - name: requestedCreditCents
+        type: integer
+        required: true
+  - id: start-kyb-response
+    kind: dto
+    fields:
+      - name: dossierId
+        type: uuid
+        required: true
+      - name: status
+        type:
+          enum:
+            - pending
+            - verified
+            - rejected
+        required: true

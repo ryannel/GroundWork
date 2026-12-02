@@ -1,10 +1,91 @@
 interfaces:
-  - id: rest-v1
-    kind: rest
+  - id: graphql-v1
+    kind: graphql
     known_from: implementation
-    base_path: /edge/v1
+    base_path: /graphql
+    auth: Session cookie or anonymous token
     entries:
+      - id: catalog-query
+        operation: query
+        name: catalogProducts
+        summary: >-
+          Federated query returning paginated acoustic modules with live market pricing and active trade
+          offers.
+        response: schema:storefront-bff/catalog-query-response
+      - id: search-catalog
+        operation: query
+        name: searchStudioCatalog
+        summary: Hybrid keyword + semantic acoustic search proxied to Search Service.
+        response: schema:storefront-bff/search-query-response
       - id: add-cart-item
-        method: POST
-        path: /cart/items
-        summary: Edge-authenticated wrapper adding a SKU or 3D design to the active cart.
+        operation: mutation
+        name: addCartItem
+        summary: Add a standard SKU or configured 3D studio design to the active shopping cart.
+        request: schema:storefront-bff/add-cart-item-input
+        response: schema:storefront-bff/cart-mutation-response
+      - id: get-checkout-context
+        operation: query
+        name: checkoutContext
+        summary: Hydrate checkout screen with cart contents, customer profile, eligible offers, and terms versions.
+        response: schema:storefront-bff/checkout-context-response
+schemas:
+  - id: catalog-query-response
+    kind: dto
+    fields:
+      - name: products
+        type:
+          array: object
+        required: true
+      - name: currency
+        type: string
+        required: true
+  - id: search-query-response
+    kind: dto
+    fields:
+      - name: hits
+        type:
+          array: object
+        required: true
+      - name: totalCount
+        type: integer
+        required: true
+  - id: add-cart-item-input
+    kind: dto
+    fields:
+      - name: cartId
+        type: uuid
+        required: true
+      - name: sku
+        type: string
+        required: false
+      - name: designId
+        type: uuid
+        required: false
+      - name: quantity
+        type: integer
+        required: true
+  - id: cart-mutation-response
+    kind: dto
+    fields:
+      - name: cartId
+        type: uuid
+        required: true
+      - name: itemCount
+        type: integer
+        required: true
+      - name: subtotalCents
+        type: integer
+        required: true
+  - id: checkout-context-response
+    kind: dto
+    fields:
+      - name: cart
+        type: object
+        required: true
+      - name: account
+        type: object
+        required: false
+      - name: eligibleOffers
+        type:
+          array: object
+        required: true

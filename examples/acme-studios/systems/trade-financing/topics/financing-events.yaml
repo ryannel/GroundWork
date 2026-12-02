@@ -1,12 +1,49 @@
 id: financing-events
-name: Financing Events
+name: Financing Contract Events
+form: stream
 tech: Kafka
 owner: service:financing-api
-summary: Publishes credit approval, expiry, and disbursement events.
+summary: Emitted when trade credit or consumer installment contracts are approved, declined, or voided.
+data_classes:
+  - financial
+retention:
+  period: P30D
+  basis: Financial audit and analytics replay
+  mechanism: hard-delete
 messages:
   - id: financing-approved
     name: FinancingApproved
-    summary: Emitted when Klarna Trade confirms credit approval.
-    fields:
-      - { name: order_id, type: uuid, required: true }
-      - { name: contract_id, type: uuid, required: true }
+    semantics: event
+    key: order_id
+    summary: Emitted when a lender commits credit terms for an order.
+    schema:
+      id: financing-approved-payload
+      kind: payload
+      fields:
+        - name: contract_id
+          type: uuid
+          required: true
+        - name: order_id
+          type: uuid
+          required: true
+        - name: lender
+          type: string
+          required: true
+        - name: amount_cents
+          type: integer
+          required: true
+  - id: financing-voided
+    name: FinancingVoided
+    semantics: event
+    key: order_id
+    summary: Emitted when a financing authorization is voided following order cancellation.
+    schema:
+      id: financing-voided-payload
+      kind: payload
+      fields:
+        - name: contract_id
+          type: uuid
+          required: true
+        - name: order_id
+          type: uuid
+          required: true

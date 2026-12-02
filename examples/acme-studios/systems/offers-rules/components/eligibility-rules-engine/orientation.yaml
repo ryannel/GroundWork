@@ -1,0 +1,16 @@
+lifecycle: Compiles and evaluates CEL expressions from Offers DB in sub-millisecond latency.
+zones:
+  - id: cel-vm
+    name: CEL Rule Evaluator
+    role: core
+    summary: Compiled CEL AST cache and sandboxed execution.
+    paths:
+      - internal/cel
+start_here:
+  - path: internal/cel/eval.go
+    symbol: EvaluateBatch
+    why: Batch CEL evaluation.
+traps: []
+tasks:
+  - label: Run CEL rule tests
+    command: go test ./...

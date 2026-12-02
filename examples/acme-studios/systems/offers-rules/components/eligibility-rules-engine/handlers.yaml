@@ -1,0 +1,12 @@
+handlers:
+  - id: evaluate-rules
+    trigger: endpoint:eligibility-rules-engine/evaluate-rules
+    status: verified
+    summary: Loads CEL rules from Offers DB and returns the subset of eligible offer IDs.
+    steps:
+      - id: load-rules
+        say: Load CEL rules for candidate offers
+        read: schema:offers-db/eligibility-rule-record
+        from: store:offers-db
+      - id: respond
+        return: 200

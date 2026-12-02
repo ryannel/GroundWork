@@ -1,0 +1,17 @@
+handlers:
+  - id: calculate-tax
+    trigger: endpoint:tax-facade/calculate-tax
+    status: verified
+    summary: Delegates tax calculation to Avalara Tax with circuit-breaker fallback to static regional VAT rates.
+    steps:
+      - id: call-avalara
+        try:
+          - id: avalara-calc
+            say: Call Avalara Tax transaction API
+            call: endpoint:avalara-tax/calculate-tax
+        catch:
+          - id: fallback-vat
+            say: Fall back to cached statutory regional VAT rate
+            does: Apply market default VAT rate and flag for post-order reconciliation
+      - id: respond
+        return: 200

@@ -1,0 +1,18 @@
+lifecycle: >-
+  Python worker triggered by Accounts API during trade signup; verifies DUNS via Dun & Bradstreet and
+  publishes TradeLimitUpdated.
+zones:
+  - id: kyb
+    name: KYB Underwriting Pipeline
+    role: core
+    summary: D&B profile parsing and tier assignment.
+    paths:
+      - worker/kyb
+start_here:
+  - path: worker/kyb/verify.py
+    symbol: run_kyb_check
+    why: D&B lookup and credit tiering.
+traps: []
+tasks:
+  - label: Run KYB worker tests
+    command: pytest

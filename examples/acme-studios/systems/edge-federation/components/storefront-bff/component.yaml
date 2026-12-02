@@ -1,9 +1,16 @@
 id: storefront-bff
-name: Storefront BFF & Supergraph
+name: Storefront GraphQL Supergraph BFF
 kind: service
-tech: Rust / Apollo Router + TypeScript
-home: graphql-supergraph
+tech: TypeScript / Apollo Router
+home: storefront-bff
 depth: full
-does: "Aggregates Catalog, Pricing, Cart, and Account APIs into a single low-latency edge surface for web apps."
+depends_on:
+  - module:acme-http-kit
+summary: >-
+  Federated GraphQL gateway unifying Catalog, Search, Offers, Cart, and Checkout context for Storefront Web
+  and Checkout Web.
+does: >-
+  Validates browser sessions via Session Auth Gateway, caches public catalog queries in Redis, and federates
+  operations to Catalog Subgraph and Commerce Subgraph.
 cites:
-  - graphql-supergraph:router/supergraph.yaml#L1-40
+  - storefront-bff:src/router.ts#L1-60

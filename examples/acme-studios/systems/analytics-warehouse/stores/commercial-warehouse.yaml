@@ -1,0 +1,38 @@
+id: commercial-warehouse
+name: Commercial Analytics Warehouse
+form: warehouse
+tech: Snowflake
+owner: service:event-lakehouse-ingestor
+summary: >-
+  Analytical lakehouse storing pseudonymous conversion funnels, design-to-order attribution, freight lead
+  times, and regional margin tables.
+data_classes:
+  - internal
+  - financial
+retention:
+  period: P7Y
+  basis: Historical revenue and demand forecasting
+  mechanism: archive
+records:
+  - id: commercial-event-fact
+    kind: record
+    table: fact_commercial_events
+    data_classes:
+      - internal
+      - financial
+    fields:
+      - name: event_id
+        type: uuid
+        required: true
+      - name: event_type
+        type: string
+        required: true
+      - name: entity_id
+        type: uuid
+        required: true
+      - name: market_code
+        type: string
+        required: false
+      - name: occurred_at
+        type: datetime
+        required: true

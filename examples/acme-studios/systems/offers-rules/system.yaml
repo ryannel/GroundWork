@@ -1,0 +1,18 @@
+id: offers-rules
+name: Offers & Eligibility Rules
+aka:
+  - Commercial Offers
+  - Offer Management
+domain: domain:offers-promotions
+team: team:catalog-pricing
+mapped: true
+summary: >-
+  Commercial offer lifecycle management, seasonal bundle authoring, and market/trade-tier eligibility rules
+  engine.
+homes:
+  offers-api:
+    repo: offers-api
+  eligibility-rules-engine:
+    repo: eligibility-rules-engine
+  offers-admin-web:
+    repo: offers-admin-web

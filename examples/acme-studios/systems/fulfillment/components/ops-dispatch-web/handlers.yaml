@@ -1,0 +1,17 @@
+handlers:
+  - id: load-dispatch-board
+    trigger: screen:ops-dispatch-web/dispatch-board
+    status: verified
+    summary: Loads active fulfillment order statuses for ops review.
+    steps:
+      - id: fetch-status
+        say: Fetch fulfillment status
+        call: endpoint:fulfillment-router/get-fulfillment-status
+  - id: on-trigger-dispatch
+    trigger: interaction:ops-dispatch-web/trigger-dispatch
+    status: verified
+    summary: Marks consignment dispatched via Fulfillment Router.
+    steps:
+      - id: dispatch
+        say: Mark consignment dispatched
+        call: endpoint:fulfillment-router/dispatch-consignment

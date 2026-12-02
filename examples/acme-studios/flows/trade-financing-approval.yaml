@@ -1,8 +1,22 @@
 id: trade-financing-approval
-name: Trade Architect Net-30 Financing Checkout
-summary: Verified architectural studio places a multi-room order using Klarna Trade net-30 financing instead of card capture.
+name: Trade Architect Net-30/60 Financing Checkout
+summary: >-
+  Verified architectural studio places a multi-room order using Klarna Trade or Nordic Bank financing,
+  including risk underwriting and async lender contract approval.
 actor: actor:trade-architect
 steps:
-  - { id: verify-tier, label: Edge BFF resolves trade firm tier via Accounts API, ref: handler:storefront-bff/add-cart-item }
-  - { id: auth-credit, label: Orders API branches into Financing API for credit authorization, ref: handler:orders-api/create-order#auth-financing }
-  - { id: lock-klarna, label: Financing API locks credit contract and emits FinancingApproved, ref: handler:financing-api/authorize-order }
+  - id: hydrate-checkout
+    label: Storefront BFF hydrates checkout with verified trade account and offers
+    ref: handler:storefront-bff/get-checkout-context
+  - id: auth-credit
+    label: Orders API branches into Financing API for B2B credit authorization
+    ref: handler:orders-api/create-order#auth-financing
+  - id: underwrite-and-route
+    label: Financing API screens credit risk and routes contract to Klarna Trade or Nordic Bank
+    ref: handler:financing-api/authorize-order
+  - id: process-decision
+    label: Financing Event Processor handles lender decision and publishes FinancingApproved
+    ref: handler:financing-event-processor/handle-decision
+  - id: notify-trade
+    label: Notification Dispatcher sends B2B financing approval confirmation
+    ref: handler:notification-dispatcher/send-financing-decision

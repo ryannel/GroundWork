@@ -1,0 +1,16 @@
+lifecycle: Apollo Subgraph bridging Storefront BFF to Cart API, Offers API, and Terms & Consent Service.
+zones:
+  - id: resolvers
+    name: Cart & Checkout Resolvers
+    role: core
+    summary: Cart mutation forwarding and checkout aggregation.
+    paths:
+      - src/resolvers
+start_here:
+  - path: src/resolvers/checkout.ts
+    symbol: resolveCheckout
+    why: Checkout hydration fan-out.
+traps: []
+tasks:
+  - label: Run Commerce Subgraph tests
+    command: npm test --workspace=commerce-subgraph

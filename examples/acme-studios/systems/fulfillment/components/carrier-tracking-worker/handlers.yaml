@@ -1,0 +1,26 @@
+handlers:
+  - id: poll-carrier-milestones
+    trigger: job:carrier-tracking-worker/poll-carrier-milestones
+    status: verified
+    summary: Polls DHL Freight tracking API for in-transit consignments, updates status, and emits DeliveryCompleted.
+    steps:
+      - id: load-active
+        say: Read in-transit fulfillment orders
+        read: schema:fulfillment-db/fulfillment-order-record
+        from: store:fulfillment-db
+      - id: check-each
+        each: in-transit freight consignment
+        steps:
+          - id: fetch-dhl
+            say: Poll DHL Freight tracking milestones
+            call: endpoint:dhl-freight/get-tracking
+          - id: update-status
+            say: Update consignment status in Fulfillment DB
+            write: schema:fulfillment-db/fulfillment-order-record
+            to: store:fulfillment-db
+          - id: if-delivered
+            if: carrier status is delivered
+            then:
+              - id: emit-delivered
+                say: Publish DeliveryCompleted event
+                publish: message:fulfillment-events/delivery-completed

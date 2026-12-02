@@ -1,0 +1,62 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /v1
+    auth: Internal service JWT or Merchandiser JWT
+    entries:
+      - id: list-active-offers
+        method: GET
+        path: /offers/active
+        summary: Return active commercial offers for a given market and channel.
+        response: schema:offers-api/offer-list-response
+      - id: publish-offer
+        method: POST
+        path: /offers
+        summary: Create and publish a new commercial offer with eligibility rules.
+        request: schema:offers-api/publish-offer-request
+        response: schema:offers-api/offer-dto
+schemas:
+  - id: offer-dto
+    kind: dto
+    fields:
+      - name: offerId
+        type: uuid
+        required: true
+      - name: code
+        type: string
+        required: true
+      - name: marketCode
+        type: string
+        required: true
+      - name: offerKind
+        type: string
+        required: true
+      - name: discountBps
+        type: integer
+        required: true
+  - id: offer-list-response
+    kind: dto
+    fields:
+      - name: offers
+        type:
+          array: object
+        required: true
+  - id: publish-offer-request
+    kind: dto
+    fields:
+      - name: code
+        type: string
+        required: true
+      - name: marketCode
+        type: string
+        required: true
+      - name: offerKind
+        type: string
+        required: true
+      - name: discountBps
+        type: integer
+        required: true
+      - name: celExpression
+        type: string
+        required: true

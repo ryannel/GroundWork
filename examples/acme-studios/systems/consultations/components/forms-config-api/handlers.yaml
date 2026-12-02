@@ -1,0 +1,12 @@
+handlers:
+  - id: get-form-config
+    trigger: endpoint:forms-config-api/get-form-config
+    status: verified
+    summary: Reads localized form configuration from Leads DB.
+    steps:
+      - id: read-cfg
+        say: Load market form config record
+        read: schema:leads-db/form-config-record
+        from: store:leads-db
+      - id: respond
+        return: 200

@@ -1,0 +1,6 @@
+id: avalara-tax
+name: Avalara Tax
+aka:
+  - AvaTax
+organisation: organisation:avalara
+summary: Global VAT, GST, US sales tax, and B2B reverse-charge tax calculation engine.

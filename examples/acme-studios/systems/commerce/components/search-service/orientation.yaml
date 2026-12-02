@@ -1,0 +1,24 @@
+lifecycle: >-
+  Rust service querying OpenSearch; stays eventually consistent via SkuUpdated and PriceListPublished Kafka
+  consumers.
+zones:
+  - id: query
+    name: Hybrid Search Query Builder
+    role: core
+    summary: Builds BM25 + kNN OpenSearch queries with market filters.
+    paths:
+      - src/query
+  - id: indexer
+    name: Kafka Document Indexer
+    role: adapter
+    summary: Consumes catalog/price streams and bulk-indexes documents.
+    paths:
+      - src/indexer
+start_here:
+  - path: src/query/search.rs
+    symbol: execute_search
+    why: Main search query handler.
+traps: []
+tasks:
+  - label: Run search tests
+    command: cargo test

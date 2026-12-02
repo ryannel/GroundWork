@@ -1,8 +1,18 @@
 id: trade-financing
-name: Trade & Installment Financing
+name: Trade & Consumer Financing Engine
+aka:
+  - Financing Engine
+  - Installments & Net-30
 domain: domain:payments-financing
 team: team:payments
 mapped: true
-summary: Consumer installment plans and B2B architectural studio net-30 financing backed by Klarna Trade Finance.
+summary: >-
+  Multi-lender financing quote engine, net-30 B2B trade credit authorization, consumer installment
+  orchestration, and async contract settlement.
 homes:
-  - repo: financing-api
+  financing-api:
+    repo: financing-api
+  lender-gateway:
+    repo: lender-gateway
+  financing-event-processor:
+    repo: financing-event-processor

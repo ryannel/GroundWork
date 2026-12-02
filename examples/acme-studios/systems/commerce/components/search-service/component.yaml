@@ -1,0 +1,14 @@
+id: search-service
+name: Catalog Search Service
+kind: service
+tech: Rust / OpenSearch
+home: search-service
+depth: full
+summary: >-
+  Hybrid keyword + semantic vector search service for modular furniture, acoustic ratings, and ready-to-ship
+  inventory.
+does: >-
+  Serves faceted search queries from OpenSearch and consumes SkuUpdated and PriceListPublished events to keep
+  documents fresh.
+cites:
+  - search-service:src/main.rs#L1-55

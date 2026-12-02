@@ -1,12 +1,29 @@
 id: commerce
 name: Commerce & Checkout
+aka:
+  - OMS
+  - Cart & Orders
+  - Storefront
 domain: domain:commerce
 team: team:commerce
 mapped: true
-summary: Customer storefront, mixed-cart management, checkout web app, order orchestration, and stock allocation.
+summary: >-
+  Customer storefront, faceted catalog search, mixed-cart management, terms & consent ledger, checkout web
+  app, order orchestration, and stock allocation.
 homes:
-  - repo: storefront-web
-  - repo: checkout-web
-  - repo: cart-api
-  - repo: orders-api
-  - repo: allocation-worker
+  storefront-web:
+    repo: storefront-web
+  checkout-web:
+    repo: checkout-web
+  cart-api:
+    repo: cart-api
+  orders-api:
+    repo: orders-api
+  allocation-worker:
+    repo: allocation-worker
+  order-orchestrator:
+    repo: order-orchestrator
+  search-service:
+    repo: search-service
+  terms-consent-service:
+    repo: terms-consent-service

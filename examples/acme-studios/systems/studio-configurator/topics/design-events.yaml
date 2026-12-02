@@ -1,0 +1,52 @@
+id: design-events
+name: Studio Design & Render Events
+form: stream
+tech: Kafka
+owner: service:configurator-api
+summary: Lifecycle events emitted when a 3D studio build is saved or a 4K render finishes.
+data_classes:
+  - internal
+retention:
+  period: P14D
+  basis: Event replay window
+  mechanism: hard-delete
+messages:
+  - id: design-saved
+    name: DesignSaved
+    semantics: event
+    key: design_id
+    summary: Emitted when a structurally validated 3D configuration is saved.
+    schema:
+      id: design-saved-payload
+      kind: payload
+      fields:
+        - name: design_id
+          type: uuid
+          required: true
+        - name: market_code
+          type: string
+          required: true
+        - name: bom_hash
+          type: string
+          required: true
+        - name: estimated_total_cents
+          type: integer
+          required: true
+  - id: render-completed
+    name: RenderCompleted
+    semantics: event
+    key: design_id
+    summary: Emitted when 4K photorealistic renders and CAD exports finish uploading to S3.
+    schema:
+      id: render-completed-payload
+      kind: payload
+      fields:
+        - name: design_id
+          type: uuid
+          required: true
+        - name: render_url
+          type: string
+          required: true
+        - name: cad_url
+          type: string
+          required: false

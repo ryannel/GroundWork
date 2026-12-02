@@ -1,0 +1,22 @@
+subscriptions:
+  - id: on-design-saved
+    message: message:design-events/design-saved
+    group: lakehouse-ingestor-v1
+  - id: on-order-created
+    message: message:order-events/order-created
+    group: lakehouse-ingestor-v1
+  - id: on-order-cancelled
+    message: message:order-events/order-cancelled
+    group: lakehouse-ingestor-v1
+  - id: on-payment-captured
+    message: message:payment-events/payment-captured
+    group: lakehouse-ingestor-v1
+  - id: on-financing-approved
+    message: message:financing-events/financing-approved
+    group: lakehouse-ingestor-v1
+  - id: on-lead-captured
+    message: message:lead-events/lead-captured
+    group: lakehouse-ingestor-v1
+  - id: on-delivery-completed
+    message: message:fulfillment-events/delivery-completed
+    group: lakehouse-ingestor-v1

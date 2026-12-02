@@ -1,0 +1,16 @@
+lifecycle: Fastify service backed by Redis; validates SKUs/designs and delegates all monetary math to Pricing Engine.
+zones:
+  - id: cart-ops
+    name: Cart Mutations
+    role: core
+    summary: Mixed-cart line merging and TTL refresh.
+    paths:
+      - src/cart
+start_here:
+  - path: src/cart/addItem.ts
+    symbol: addCartItem
+    why: Handles both catalog SKUs and custom 3D builds.
+traps: []
+tasks:
+  - label: Run Cart API tests
+    command: npm test --workspace=cart-api

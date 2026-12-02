@@ -1,0 +1,16 @@
+lifecycle: Append-only legal consent service called by Orders API and Lead Ingestion API.
+zones:
+  - id: ledger
+    name: Consent Ledger
+    role: core
+    summary: Version validation and immutable insert logic.
+    paths:
+      - src/ledger
+start_here:
+  - path: src/ledger/record.ts
+    symbol: recordConsent
+    why: Consent recording handler.
+traps: []
+tasks:
+  - label: Run consent service tests
+    command: npm test --workspace=terms-consent-service

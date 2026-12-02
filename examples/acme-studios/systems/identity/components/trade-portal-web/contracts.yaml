@@ -1,0 +1,4 @@
+interactions:
+  - id: submit-kyb-application
+    "on": screen:trade-portal-web/trade-onboarding
+    action: Submit architecture firm registration for KYB verification

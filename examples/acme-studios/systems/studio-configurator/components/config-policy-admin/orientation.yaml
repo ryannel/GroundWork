@@ -1,0 +1,16 @@
+lifecycle: Internal React admin app protected by Okta SSO; calls Configurator API policy endpoints.
+zones:
+  - id: matrix-editor
+    name: Policy Matrix Grid
+    role: feature
+    summary: Spreadsheet-style finish and electrical rule editor.
+    paths:
+      - src/pages/PolicyMatrix.tsx
+start_here:
+  - path: src/pages/PolicyMatrix.tsx
+    symbol: PolicyMatrixPage
+    why: Primary admin editing screen.
+traps: []
+tasks:
+  - label: Run Policy Admin dev server
+    command: npm run dev --workspace=studio-config-policy-admin

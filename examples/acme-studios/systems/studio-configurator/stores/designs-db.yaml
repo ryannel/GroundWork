@@ -1,25 +1,98 @@
 id: designs-db
-name: Saved Designs Database
+name: Studio Designs DB
 form: database
 tech: PostgreSQL 16
 owner: service:configurator-api
-summary: Stores customer and trade 3D studio configurations, structural versions, and generated BOM snapshots.
+summary: >-
+  Stores saved 3D parametric studio configurations, revision history, structural validation snapshots, and
+  shareable design links.
+data_classes:
+  - pii
+  - internal
+retention:
+  period: P5Y
+  basis: Customer saved designs and warranty manufacturing reference
+  mechanism: archive
 records:
   - id: design-record
     kind: record
     table: studio_designs
+    data_classes:
+      - pii
+      - internal
     fields:
-      - { name: id, type: uuid, db_type: uuid, required: true }
-      - { name: account_id, type: uuid, db_type: uuid, required: false }
-      - { name: market_code, type: string, db_type: text, required: true }
-      - { name: spec_json, type: json, db_type: jsonb, required: true }
-      - { name: total_cents, type: integer, db_type: bigint, required: true }
-      - { name: created_at, type: datetime, db_type: timestamptz, required: true }
-  - id: bom-snapshot-record
+      - id: d-id
+        name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - id: d-account-id
+        name: account_id
+        type: uuid
+        db_type: uuid
+        required: false
+      - id: d-template-id
+        name: template_id
+        type: string
+        db_type: text
+        required: true
+      - id: d-market
+        name: market_code
+        type: string
+        db_type: text
+        required: true
+      - id: d-spec
+        name: parametric_spec_json
+        type: object
+        db_type: jsonb
+        required: true
+      - id: d-bom-hash
+        name: bom_hash
+        type: string
+        db_type: text
+        required: true
+      - id: d-status
+        name: status
+        type:
+          enum:
+            - draft
+            - validated
+            - locked_for_order
+        db_type: text
+        required: true
+  - id: policy-rule-record
     kind: record
-    table: bom_snapshots
+    table: config_policy_rules
+    data_classes:
+      - internal
     fields:
-      - { name: id, type: uuid, db_type: uuid, required: true }
-      - { name: design_id, type: uuid, db_type: uuid, required: true, references: "studio_designs(id)" }
-      - { name: part_count, type: integer, db_type: int4, required: true }
-      - { name: lead_time_days, type: integer, db_type: int4, required: true }
+      - id: pr-id
+        name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - id: pr-market
+        name: market_code
+        type: string
+        db_type: text
+        required: true
+      - id: pr-rule-type
+        name: rule_type
+        type:
+          enum:
+            - finish_matrix
+            - electrical_code
+            - fire_rating
+            - span_limit
+        db_type: text
+        required: true
+      - id: pr-expression
+        name: constraint_expr
+        type: string
+        db_type: text
+        required: true
+      - id: pr-active
+        name: active
+        type: boolean
+        db_type: bool
+        required: true

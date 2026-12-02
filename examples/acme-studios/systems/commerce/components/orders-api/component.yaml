@@ -1,9 +1,12 @@
 id: orders-api
 name: Orders API
 kind: service
-tech: TypeScript / Fastify
+tech: Kotlin / Spring Boot
 home: orders-api
 depth: full
-does: "Orchestrates checkout submission: validates carts, reserves warehouse stock, authorizes payment or financing, persists orders, and emits OrderCreated."
+summary: Authoritative order creation, risk-checked checkout, cancellation, and order status read API.
+does: >-
+  Validates carts, verifies terms consent and credit risk, places warehouse holds, authorizes payment or
+  financing, persists orders, and emits order events.
 cites:
-  - orders-api:src/server.ts#L1-52
+  - orders-api:src/main/kotlin/com/acme/orders/OrdersApp.kt#L1-70

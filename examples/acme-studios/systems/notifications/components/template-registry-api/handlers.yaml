@@ -1,0 +1,12 @@
+handlers:
+  - id: get-template
+    trigger: endpoint:template-registry-api/get-template
+    status: verified
+    summary: Reads localized template binding from Notifications DB.
+    steps:
+      - id: read-tpl
+        say: Load template record
+        read: schema:notifications-db/template-record
+        from: store:notifications-db
+      - id: respond
+        return: 200

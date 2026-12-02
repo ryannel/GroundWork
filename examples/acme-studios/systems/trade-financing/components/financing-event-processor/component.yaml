@@ -1,0 +1,12 @@
+id: financing-event-processor
+name: Financing Event Processor
+kind: service
+tech: Kotlin / Kafka Streams
+home: financing-event-processor
+depth: full
+summary: >-
+  Processes asynchronous trade credit limit updates and financing approvals to keep contracts and trade
+  accounts in sync.
+does: Subscribes to TradeLimitUpdated events from Credit Risk to refresh eligible net-30 limits.
+cites:
+  - financing-event-processor:src/main/kotlin/com/acme/finproc/ProcessorApp.kt#L1-40

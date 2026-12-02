@@ -1,0 +1,35 @@
+id: renders-bucket
+name: 4K Renders & CAD Assets Bucket
+form: bucket
+tech: AWS S3
+owner: service:render-worker
+summary: >-
+  Stores photorealistic 4K ray-traced studio renders, 360-degree turntables, and downloadable DXF/IFC
+  architectural CAD packages.
+data_classes:
+  - internal
+retention:
+  period: P3Y
+  basis: Shareable design artifacts and consultation decks
+  mechanism: archive
+records:
+  - id: render-artifact
+    kind: record
+    fields:
+      - name: object_key
+        type: string
+        required: true
+      - name: design_id
+        type: uuid
+        required: true
+      - name: format
+        type:
+          enum:
+            - png_4k
+            - webp_preview
+            - dxf
+            - ifc
+        required: true
+      - name: cdn_url
+        type: string
+        required: true

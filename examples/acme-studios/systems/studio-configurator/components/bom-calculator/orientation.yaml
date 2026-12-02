@@ -1,0 +1,24 @@
+lifecycle: >-
+  Receives POST /v1/bom/calculate from Configurator API, checks Redis BOM cache, expands geometry into part
+  SKUs, and returns manufacturing BOM.
+zones:
+  - id: expander
+    name: Part Tree Expander
+    role: core
+    summary: Maps parametric walls, roofs, and electrical runs to factory SKUs.
+    paths:
+      - src/expander
+  - id: cache
+    name: Redis Cache Adapter
+    role: adapter
+    summary: Read-through cache keyed by studio-geometry-sdk specHash.
+    paths:
+      - src/cache
+start_here:
+  - path: src/expander/bom.rs
+    symbol: expand_bom
+    why: Deterministic SKU explosion logic.
+traps: []
+tasks:
+  - label: Run BOM unit tests
+    command: cargo test

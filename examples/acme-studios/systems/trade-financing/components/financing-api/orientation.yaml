@@ -1,0 +1,18 @@
+lifecycle: >-
+  Kotlin financing orchestrator delegating lender-specific APIs to Lender Gateway and persisting contracts in
+  Financing DB.
+zones:
+  - id: contracts
+    name: Quote & Contract Service
+    role: core
+    summary: Session lifecycle, subsidy lookup, and authorization state.
+    paths:
+      - src/main/kotlin/com/acme/financing/service
+start_here:
+  - path: src/main/kotlin/com/acme/financing/service/ContractService.kt
+    symbol: authorizeOrder
+    why: Order credit lock and event emission.
+traps: []
+tasks:
+  - label: Run Financing API tests
+    command: ./gradlew test

@@ -3,26 +3,111 @@ interfaces:
     kind: rest
     known_from: implementation
     base_path: /v1
+    auth: Optional customer/trade JWT (anonymous drafts supported)
     entries:
       - id: save-design
         method: POST
         path: /designs
-        summary: Validate a 3D studio configuration, calculate BOM & price, and persist a shareable design ID.
+        summary: Validate constraints, calculate BOM and market price, persist 3D design, and enqueue 4K render.
         request: schema:configurator-api/save-design-request
         response: schema:configurator-api/save-design-response
+        errors:
+          - status: 422
+            when: Structural or electrical constraints failed validation
       - id: get-design
         method: GET
         path: /designs/{id}
-        summary: Retrieve a saved studio configuration and its pinned BOM snapshot.
+        summary: Retrieve a saved 3D studio configuration, latest BOM summary, and 4K render links.
+        response: schema:configurator-api/design-detail-response
+        errors:
+          - status: 404
+            when: Design ID not found
+      - id: update-policy-rule
+        method: PUT
+        path: /policies/{ruleId}
+        summary: Create or update a regional finish/structural policy rule and trigger Constraint Solver reload.
+        auth: Merchandiser admin JWT
+        request: schema:configurator-api/policy-rule-request
+        response: schema:configurator-api/policy-rule-response
 schemas:
   - id: save-design-request
     kind: dto
     fields:
-      - { id: market-code, name: marketCode, type: string, required: true }
-      - { id: modules, name: modules, type: array, required: true }
+      - name: templateId
+        type: string
+        required: true
+      - name: marketCode
+        type: string
+        required: true
+      - name: acousticClass
+        type:
+          enum:
+            - class_a
+            - class_b
+            - broadcast
+        required: true
+      - name: parametricSpec
+        type: object
+        required: true
   - id: save-design-response
     kind: dto
     fields:
-      - { id: design-id, name: designId, type: string, required: true }
-      - { id: total-cents, name: totalCents, type: integer, required: true }
-      - { id: lead-time-days, name: leadTimeDays, type: integer, required: true }
+      - name: designId
+        type: uuid
+        required: true
+      - name: bomHash
+        type: string
+        required: true
+      - name: estimatedTotalCents
+        type: integer
+        required: true
+      - name: leadTimeDays
+        type: integer
+        required: true
+  - id: design-detail-response
+    kind: dto
+    fields:
+      - name: designId
+        type: uuid
+        required: true
+      - name: templateId
+        type: string
+        required: true
+      - name: parametricSpec
+        type: object
+        required: true
+      - name: bomHash
+        type: string
+        required: true
+      - name: renderUrl
+        type: string
+        required: false
+  - id: policy-rule-request
+    kind: dto
+    fields:
+      - name: marketCode
+        type: string
+        required: true
+      - name: ruleType
+        type:
+          enum:
+            - finish_matrix
+            - electrical_code
+            - fire_rating
+            - span_limit
+        required: true
+      - name: constraintExpr
+        type: string
+        required: true
+      - name: active
+        type: boolean
+        required: true
+  - id: policy-rule-response
+    kind: dto
+    fields:
+      - name: ruleId
+        type: uuid
+        required: true
+      - name: solverVersionEtag
+        type: string
+        required: true

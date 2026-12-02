@@ -1,0 +1,16 @@
+lifecycle: Versioned internal npm library published to GitHub Packages; consumed by all web/admin apps.
+zones:
+  - id: components
+    name: UI Primitives
+    role: core
+    summary: Radix-backed accessible components and Acme color/spacing tokens.
+    paths:
+      - src/components
+start_here:
+  - path: src/index.ts
+    symbol: exports
+    why: Public package barrel.
+traps: []
+tasks:
+  - label: Run Storybook build
+    command: npm run build-storybook --workspace=design-system-ui

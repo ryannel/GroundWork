@@ -3,12 +3,54 @@ interfaces:
     kind: rest
     known_from: implementation
     base_path: /v1
+    auth: Session cookie or customer/trade JWT
     entries:
       - id: get-cart
         method: GET
         path: /carts/{cartId}
-        summary: Retrieve a cart with live priced line items.
+        summary: Retrieve active mixed cart with live regional pricing and discount breakdown.
+        response: schema:cart-api/cart-response
       - id: add-item
         method: POST
         path: /carts/{cartId}/items
-        summary: Add a catalog SKU or saved 3D design ID to the cart.
+        summary: Add a ready-to-ship SKU or saved 3D studio design to the cart and recompute pricing.
+        request: schema:cart-api/add-item-request
+        response: schema:cart-api/cart-response
+schemas:
+  - id: add-item-request
+    kind: dto
+    fields:
+      - name: skuCode
+        type: string
+        required: false
+      - name: designId
+        type: uuid
+        required: false
+      - name: quantity
+        type: integer
+        required: true
+      - name: marketCode
+        type: string
+        required: true
+  - id: cart-response
+    kind: dto
+    fields:
+      - name: cartId
+        type: uuid
+        required: true
+      - name: items
+        type:
+          array: object
+        required: true
+      - name: subtotalCents
+        type: integer
+        required: true
+      - name: discountCents
+        type: integer
+        required: true
+      - name: taxCents
+        type: integer
+        required: true
+      - name: totalCents
+        type: integer
+        required: true

@@ -1,0 +1,21 @@
+handlers:
+  - id: assess-order
+    trigger: endpoint:risk-decision-api/assess-order
+    status: verified
+    summary: >-
+      Checks KYB credit ceiling for trade orders, computes fraud score, persists decision, and emits
+      RiskAssessmentCompleted.
+    steps:
+      - id: read-kyb
+        say: Lookup KYB dossier and credit limit if trade account
+        read: schema:risk-ledger-db/kyb-dossier-record
+        from: store:risk-ledger-db
+      - id: save-decision
+        say: Persist risk decision audit record
+        write: schema:risk-ledger-db/risk-decision-record
+        to: store:risk-ledger-db
+      - id: emit-risk
+        say: Publish RiskAssessmentCompleted event
+        publish: message:risk-events/risk-assessment-completed
+      - id: respond
+        return: 200

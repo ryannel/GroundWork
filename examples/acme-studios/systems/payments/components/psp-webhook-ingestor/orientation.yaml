@@ -1,0 +1,16 @@
+lifecycle: Public ingress endpoint verifying Stripe HMAC headers and projecting async state into Payments DB and Kafka.
+zones:
+  - id: verify
+    name: HMAC Verification
+    role: core
+    summary: Constant-time Stripe signature validation.
+    paths:
+      - internal/webhook
+start_here:
+  - path: internal/webhook/stripe.go
+    symbol: HandleStripeWebhook
+    why: Webhook signature verification and deduplication.
+traps: []
+tasks:
+  - label: Run webhook tests
+    command: go test ./...

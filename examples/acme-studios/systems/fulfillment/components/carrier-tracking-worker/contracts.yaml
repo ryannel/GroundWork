@@ -1,0 +1,5 @@
+jobs:
+  - id: poll-carrier-milestones
+    name: Poll DHL Freight Tracking Milestones
+    every: 30m
+    summary: Checks active freight consignments with DHL Freight and emits DeliveryCompleted upon handover.

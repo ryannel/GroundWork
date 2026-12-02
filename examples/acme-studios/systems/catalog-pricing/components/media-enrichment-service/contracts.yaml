@@ -1,0 +1,38 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /v1
+    auth: Merchandiser JWT
+    entries:
+      - id: enrich-sku
+        method: POST
+        path: /enrichments/{skuCode}
+        summary: Upload PBR textures, fire-rating certs, and localized descriptions for a SKU.
+        request: schema:media-enrichment-service/enrich-sku-request
+        response: schema:media-enrichment-service/enrich-sku-response
+schemas:
+  - id: enrich-sku-request
+    kind: dto
+    fields:
+      - name: locale
+        type: string
+        required: true
+      - name: localizedDescription
+        type: string
+        required: true
+      - name: fireRatingCert
+        type: string
+        required: false
+      - name: textureAssetKey
+        type: string
+        required: false
+  - id: enrich-sku-response
+    kind: dto
+    fields:
+      - name: skuCode
+        type: string
+        required: true
+      - name: pbrTextureUrl
+        type: string
+        required: false

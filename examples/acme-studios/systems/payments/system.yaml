@@ -1,8 +1,18 @@
 id: payments
-name: Payments Platform
+name: Payments & Settlement
+aka:
+  - PSP
+  - Card & Wallet Payments
 domain: domain:payments-financing
 team: team:payments
 mapped: true
-summary: Payment intent orchestration, Stripe integration, capture on dispatch, and settlement reconciliation.
+summary: >-
+  Card, Apple Pay, and SEPA payment authorization, incremental shipment capture, refunds, webhook ingestion,
+  and nightly payout reconciliation.
 homes:
-  - repo: payments-api
+  payments-api:
+    repo: payments-api
+  psp-webhook-ingestor:
+    repo: psp-webhook-ingestor
+  reconciliation-worker:
+    repo: reconciliation-worker

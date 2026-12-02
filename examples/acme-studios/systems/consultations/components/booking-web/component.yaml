@@ -1,9 +1,15 @@
 id: booking-web
-name: Consultation Booking App
+name: Consultation Booking Web
 kind: app
-tech: React 19 / TypeScript
+form: web
+tech: Next.js / React
 home: consultations-web
 depth: full
-does: "Allows customers and trade architects to book showroom or virtual design sessions with their saved 3D build attached."
+depends_on:
+  - module:design-system-ui
+summary: Customer and consultant web app for scheduling showroom or virtual 3D studio design consultations.
+does: >-
+  Fetches localized form schemas and consultant slots, attaches saved 3D studio builds, and submits bookings
+  to Consultations API.
 cites:
-  - consultations-web:src/index.ts#L1-40
+  - consultations-web:src/app/consultations/book/page.tsx#L1-50

@@ -1,9 +1,18 @@
 id: configurator-web
-name: Configurator Web App
+name: 3D Studio Configurator Web
 kind: app
-tech: React 19 / Three.js / WebGL
+form: web
+tech: React / Three.js / WebGL
 home: studio-configurator-web
 depth: full
-does: "Renders interactive 3D studio layouts, material swatches, live pricing, and exports saved designs into cart or consultations."
+depends_on:
+  - module:studio-geometry-sdk
+  - module:design-system-ui
+summary: >-
+  Browser-based 3D parametric studio configurator with live snap-grid editing, finish selector, and instant
+  BOM pricing.
+does: >-
+  Renders interactive WebGL studio builds, validates snaps client-side, saves builds via Configurator API, and
+  adds configured builds to cart via Storefront BFF.
 cites:
-  - studio-configurator-web:src/index.ts#L1-40
+  - studio-configurator-web:src/App.tsx#L1-50

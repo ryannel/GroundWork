@@ -1,0 +1,17 @@
+id: offers-admin-web
+name: Offers & Campaigns Admin
+kind: app
+form: admin
+tech: React / Vite
+home: offers-admin-web
+depth: full
+depends_on:
+  - module:design-system-ui
+summary: >-
+  Commercial merchandising portal for authoring seasonal bundles, trade rebates, and 0% APR financing
+  campaigns.
+does: >-
+  Lets merchandisers author offers, test CEL eligibility rules in a sandbox, and publish live campaigns via
+  Offers API.
+cites:
+  - offers-admin-web:src/App.tsx#L1-40

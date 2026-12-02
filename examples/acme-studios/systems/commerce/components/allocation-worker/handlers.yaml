@@ -1,0 +1,28 @@
+handlers:
+  - id: handle-order-cancelled
+    trigger: subscription:allocation-worker/on-order-cancelled
+    status: verified
+    summary: Releases reserved ready-to-ship warehouse stock in Regional ERP when an order is cancelled.
+    steps:
+      - id: load-saga
+        say: Load warehouse hold reference
+        read: schema:orders-db/order-saga-record
+        from: store:orders-db
+      - id: release-hold
+        say: Release warehouse reservation in Regional ERP
+        call: endpoint:regional-erp/release-warehouse-stock
+  - id: sweep-expired-holds
+    trigger: job:allocation-worker/sweep-expired-holds
+    status: verified
+    summary: Finds expired uncaptured warehouse holds and releases them back to available inventory.
+    steps:
+      - id: find-expired
+        say: Query stale pending_auth orders
+        read: schema:orders-db/order-saga-record
+        from: store:orders-db
+      - id: release-each
+        each: expired warehouse hold
+        steps:
+          - id: release-erp
+            say: Release stock hold in Regional ERP
+            call: endpoint:regional-erp/release-warehouse-stock

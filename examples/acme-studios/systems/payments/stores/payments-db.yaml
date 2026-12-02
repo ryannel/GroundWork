@@ -3,15 +3,68 @@ name: Payments Ledger DB
 form: database
 tech: PostgreSQL 16
 owner: service:payments-api
-summary: Immutable payment intent, capture, and refund ledger.
-data_classes: [financial]
+summary: >-
+  Double-entry payment intent ledger storing Stripe authorization IDs, incremental captures, refunds, and
+  settlement reconciliation batches.
+data_classes:
+  - financial
+  - pii
+retention:
+  period: P7Y
+  basis: PCI-aligned financial audit and tax retention
+  mechanism: archive
 records:
-  - id: payment-record
+  - id: payment-intent-record
     kind: record
-    table: payment_transactions
+    table: payment_intents
+    data_classes:
+      - financial
     fields:
-      - { name: id, type: uuid, db_type: uuid, required: true }
-      - { name: order_id, type: uuid, db_type: uuid, required: true }
-      - { name: stripe_intent_id, type: string, db_type: text, required: true }
-      - { name: amount_cents, type: integer, db_type: bigint, required: true }
-      - { name: status, type: string, db_type: text, required: true }
+      - name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: order_id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: psp_reference
+        type: string
+        db_type: text
+        required: true
+      - name: authorized_cents
+        type: integer
+        db_type: bigint
+        required: true
+      - name: captured_cents
+        type: integer
+        db_type: bigint
+        required: true
+      - name: status
+        type:
+          enum:
+            - authorized
+            - partially_captured
+            - captured
+            - refunded
+            - failed
+        db_type: text
+        required: true
+  - id: settlement-batch-record
+    kind: record
+    table: settlement_batches
+    data_classes:
+      - financial
+    fields:
+      - name: batch_id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: settlement_date
+        type: string
+        db_type: date
+        required: true
+      - name: discrepancy_count
+        type: integer
+        db_type: int4
+        required: true

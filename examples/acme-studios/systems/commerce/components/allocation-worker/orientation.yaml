@@ -1,0 +1,18 @@
+lifecycle: >-
+  Go background worker listening to OrderCancelled and running a 15-minute hold expiry sweep against Regional
+  ERP.
+zones:
+  - id: reconciler
+    name: Hold Reconciler
+    role: core
+    summary: Idempotent ERP stock release logic.
+    paths:
+      - internal/reconciler
+start_here:
+  - path: internal/reconciler/release.go
+    symbol: ReleaseHold
+    why: ERP hold release handler.
+traps: []
+tasks:
+  - label: Run allocation worker tests
+    command: go test ./...

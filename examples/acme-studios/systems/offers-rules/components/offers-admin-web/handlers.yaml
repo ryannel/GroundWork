@@ -1,0 +1,17 @@
+handlers:
+  - id: load-campaign-editor
+    trigger: screen:offers-admin-web/campaign-editor
+    status: verified
+    summary: Loads active offers for the selected market.
+    steps:
+      - id: fetch-offers
+        say: Fetch active commercial offers
+        call: endpoint:offers-api/list-active-offers
+  - id: on-submit-offer
+    trigger: interaction:offers-admin-web/submit-offer
+    status: verified
+    summary: Publishes new offer via Offers API.
+    steps:
+      - id: publish
+        say: Publish commercial offer
+        call: endpoint:offers-api/publish-offer

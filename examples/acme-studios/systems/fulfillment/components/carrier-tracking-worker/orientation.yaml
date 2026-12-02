@@ -1,0 +1,16 @@
+lifecycle: 30-minute Go polling worker syncing DHL Freight tracking events into Fulfillment DB and Kafka.
+zones:
+  - id: poller
+    name: Tracking Poller
+    role: core
+    summary: Batched carrier status sync and milestone diffing.
+    paths:
+      - internal/tracking
+start_here:
+  - path: internal/tracking/poll.go
+    symbol: PollActiveConsignments
+    why: Main carrier polling loop.
+traps: []
+tasks:
+  - label: Run tracking worker tests
+    command: go test ./...

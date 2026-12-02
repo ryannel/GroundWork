@@ -1,0 +1,16 @@
+id: session-auth-gateway
+name: OIDC Session & Auth Gateway
+kind: service
+tech: Go / Chi
+home: session-auth-gateway
+depth: full
+depends_on:
+  - module:acme-http-kit
+summary: >-
+  BFF authentication gateway managing OAuth2 PKCE login callbacks with Okta CIAM and encrypted HTTP-only
+  session cookies.
+does: >-
+  Exchanges Okta CIAM authorization codes, stores encrypted session state in Sessions Redis, and mints
+  short-lived internal JWTs.
+cites:
+  - session-auth-gateway:cmd/server/main.go#L1-55

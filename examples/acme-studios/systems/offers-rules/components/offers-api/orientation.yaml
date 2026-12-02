@@ -1,0 +1,16 @@
+lifecycle: Spring Boot service managing commercial offers; publishes OfferPublished to invalidate downstream caches.
+zones:
+  - id: offers-core
+    name: Offer Lifecycle
+    role: core
+    summary: Validation, scheduling, and publication of commercial offers.
+    paths:
+      - src/main/kotlin/com/acme/offers/service
+start_here:
+  - path: src/main/kotlin/com/acme/offers/service/OfferService.kt
+    symbol: publishOffer
+    why: Transactional offer + rule persistence.
+traps: []
+tasks:
+  - label: Run Offers API tests
+    command: ./gradlew test

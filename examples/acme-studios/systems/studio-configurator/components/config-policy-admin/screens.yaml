@@ -1,0 +1,10 @@
+screens:
+  - id: policy-matrix
+    name: Regional Policy Matrix Editor
+    kind: page
+    route: /admin/policies/:marketCode
+    regions:
+      - id: rule-table
+        name: Active Constraint Rules
+      - id: publish-bar
+        name: Publish & Reload Solver

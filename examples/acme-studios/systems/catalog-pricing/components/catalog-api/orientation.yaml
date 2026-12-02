@@ -1,0 +1,22 @@
+lifecycle: Go HTTP service backed by PostgreSQL; serves catalog reads and emits SkuUpdated on every mutation.
+zones:
+  - id: handlers
+    name: HTTP Handlers
+    role: contract
+    summary: Chi router and SKU DTO mapping.
+    paths:
+      - internal/http
+  - id: repo
+    name: Catalog Repository
+    role: core
+    summary: PostgreSQL queries joining skus and sku_enrichments.
+    paths:
+      - internal/store
+start_here:
+  - path: internal/http/skus.go
+    symbol: HandleUpdateSku
+    why: Shows transactional write + Kafka SkuUpdated emission.
+traps: []
+tasks:
+  - label: Run Catalog API tests
+    command: go test ./...

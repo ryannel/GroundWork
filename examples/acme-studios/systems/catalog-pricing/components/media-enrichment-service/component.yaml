@@ -1,0 +1,17 @@
+id: media-enrichment-service
+name: Media & Acoustic Enrichment Service
+kind: service
+tech: Go
+home: media-enrichment-service
+depth: full
+depends_on:
+  - module:acme-http-kit
+  - module:acme-event-contracts
+summary: >-
+  Enriches raw ERP SKUs with localized copy, acoustic NRC test certificates, fire ratings, and 3D PBR material
+  textures.
+does: >-
+  Processes uploaded textures and acoustic spec sheets into S3 CDN assets and updates sku_enrichments in
+  Catalog DB.
+cites:
+  - media-enrichment-service:cmd/server/main.go#L1-45

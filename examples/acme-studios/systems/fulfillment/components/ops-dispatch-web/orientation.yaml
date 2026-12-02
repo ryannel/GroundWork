@@ -1,0 +1,16 @@
+lifecycle: React ops dashboard protected by Okta SSO; calls Fulfillment Router and Installer Scheduler.
+zones:
+  - id: board
+    name: Dispatch Board UI
+    role: feature
+    summary: Depot queue and manual dispatch controls.
+    paths:
+      - src/pages/DispatchBoard.tsx
+start_here:
+  - path: src/pages/DispatchBoard.tsx
+    symbol: DispatchBoard
+    why: Primary ops console view.
+traps: []
+tasks:
+  - label: Start Ops Dispatch dev server
+    command: npm run dev --workspace=ops-dispatch-web

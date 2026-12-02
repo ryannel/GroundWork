@@ -1,0 +1,15 @@
+id: trade-portal-web
+name: B2B Trade Partner Portal
+kind: app
+form: web
+tech: Next.js / React
+home: trade-portal-web
+depth: full
+depends_on:
+  - module:design-system-ui
+summary: >-
+  Dedicated B2B portal for architecture firms to apply for KYB trade verification, manage net-60 credit lines,
+  and review trade quotes.
+does: Submits KYB onboarding to Accounts API and checks active credit lines via Financing API.
+cites:
+  - trade-portal-web:src/app/trade/page.tsx#L1-50

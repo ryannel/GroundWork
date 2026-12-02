@@ -1,9 +1,17 @@
 id: storefront-web
-name: Storefront Web App
+name: Acme Storefront Web
 kind: app
-tech: Next.js 15 / React 19
+form: web
+tech: Next.js / React
 home: storefront-web
 depth: full
-does: "Public e-commerce storefront for browsing modular collections, inspirations, and launching the 3D configurator."
+depends_on:
+  - module:design-system-ui
+summary: >-
+  Customer-facing storefront for browsing modular acoustic furniture, searching ready-to-ship inventory, and
+  viewing product detail pages.
+does: >-
+  Queries Storefront BFF for catalog, search facets, and regional offers, and dispatches add-to-cart
+  interactions.
 cites:
-  - storefront-web:src/index.ts#L1-40
+  - storefront-web:src/app/layout.tsx#L1-40

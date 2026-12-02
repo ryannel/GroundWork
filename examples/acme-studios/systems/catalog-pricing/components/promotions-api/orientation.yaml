@@ -1,0 +1,18 @@
+lifecycle: >-
+  Called by Pricing Engine on every cart/BOM price calculation; combines active offers with Eligibility Rules
+  Engine.
+zones:
+  - id: evaluator
+    name: Discount Stacker
+    role: core
+    summary: Resolves mutually exclusive vs. stackable trade rebates.
+    paths:
+      - internal/discounts
+start_here:
+  - path: internal/discounts/evaluate.go
+    symbol: EvaluateCartOffers
+    why: Core discount stacking logic.
+traps: []
+tasks:
+  - label: Run Promotions API tests
+    command: go test ./...

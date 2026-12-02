@@ -1,8 +1,21 @@
 id: identity
-name: Identity & Accounts
+name: Identity, Trade Accounts & Session Auth
+aka:
+  - Accounts
+  - Trade Portal
+  - CIAM Gateway
 domain: domain:platform-identity
 team: team:platform
 mapped: true
-summary: Customer and trade-architect profiles, firm memberships, saved designs portal, and Okta CIAM integration.
+summary: >-
+  Customer and B2B trade account management, Okta CIAM OIDC session gateway, KYB trade status onboarding, and
+  saved-project portals.
 homes:
-  - repo: accounts-platform
+  account-portal:
+    repo: account-portal
+  accounts-api:
+    repo: accounts-api
+  trade-portal-web:
+    repo: trade-portal-web
+  session-auth-gateway:
+    repo: session-auth-gateway

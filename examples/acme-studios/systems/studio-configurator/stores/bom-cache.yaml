@@ -1,13 +1,29 @@
 id: bom-cache
-name: BOM Rule Cache
+name: BOM Calculation Cache
 form: cache
 tech: Redis 7
 owner: service:bom-calculator
-summary: Low-latency cache for deterministic BOM expansions and finish compatibility matrices.
+summary: Short-lived cache keyed by parametric geometry hash to avoid recomputing identical Bills of Materials.
+data_classes:
+  - internal
+retention:
+  period: PT6H
+  basis: Ephemeral computation cache
+  mechanism: hard-delete
 records:
-  - id: bom-cache-entry
+  - id: bom-snapshot
     kind: record
-    table: bom_entries
     fields:
-      - { name: hash_key, type: string, required: true }
-      - { name: parts_json, type: json, required: true }
+      - name: spec_hash
+        type: string
+        required: true
+      - name: parts
+        type:
+          array: object
+        required: true
+      - name: total_weight_kg
+        type: number
+        required: true
+      - name: pallet_count
+        type: integer
+        required: true

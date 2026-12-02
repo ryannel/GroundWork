@@ -1,9 +1,17 @@
 id: account-portal
-name: Customer & Trade Portal
+name: Customer Account Portal
 kind: app
-tech: React 19 / TypeScript
-home: accounts-platform
+form: web
+tech: Next.js / React
+home: account-portal
 depth: full
-does: "Self-service portal for managing saved 3D builds, active orders, delivery schedules, and trade team members."
+depends_on:
+  - module:design-system-ui
+summary: >-
+  Self-service portal where customers view saved 3D studio builds, order history, fulfillment tracking, and
+  consultation bookings.
+does: >-
+  Loads profile from Accounts API, active orders from Orders API, and live delivery status from Fulfillment
+  Router.
 cites:
-  - accounts-platform:src/index.ts#L1-40
+  - account-portal:src/app/account/page.tsx#L1-50

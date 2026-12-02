@@ -1,0 +1,25 @@
+interfaces:
+  - id: webhook-rest
+    kind: rest
+    known_from: implementation
+    base_path: /webhooks
+    auth: Stripe-Signature HMAC-SHA256
+    entries:
+      - id: ingest-stripe-webhook
+        method: POST
+        path: /stripe
+        summary: Verify and ingest asynchronous Stripe payment lifecycle webhook.
+        request: schema:psp-webhook-ingestor/stripe-webhook-event
+schemas:
+  - id: stripe-webhook-event
+    kind: payload
+    fields:
+      - name: id
+        type: string
+        required: true
+      - name: type
+        type: string
+        required: true
+      - name: data
+        type: object
+        required: true

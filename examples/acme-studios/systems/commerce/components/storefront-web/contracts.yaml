@@ -1,0 +1,4 @@
+interactions:
+  - id: add-sku-to-cart
+    "on": screen:storefront-web/product-detail
+    action: Add ready-to-ship SKU to mixed cart

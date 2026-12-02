@@ -1,0 +1,4 @@
+interactions:
+  - id: submit-order
+    "on": screen:checkout-web/summary
+    action: Place confirmed mixed-cart order

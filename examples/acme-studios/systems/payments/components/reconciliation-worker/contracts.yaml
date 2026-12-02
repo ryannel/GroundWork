@@ -1,0 +1,5 @@
+jobs:
+  - id: reconcile-daily-settlements
+    name: Nightly Stripe Settlement Reconciliation
+    cron: 30 3 * * *
+    summary: Pulls Stripe balance transactions and reconciles them against Payments DB ledger rows.

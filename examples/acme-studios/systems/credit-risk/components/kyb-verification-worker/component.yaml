@@ -1,0 +1,14 @@
+id: kyb-verification-worker
+name: Trade KYB Verification Worker
+kind: service
+tech: Python / Celery
+home: kyb-verification-worker
+depth: full
+summary: >-
+  Asynchronous B2B company verification worker validating architectural studios via Dun & Bradstreet and
+  assigning net-30 limits.
+does: >-
+  Receives KYB verification requests from Accounts API, queries Dun & Bradstreet, persists KYB dossiers, and
+  emits TradeLimitUpdated.
+cites:
+  - kyb-verification-worker:worker/main.py#L1-45

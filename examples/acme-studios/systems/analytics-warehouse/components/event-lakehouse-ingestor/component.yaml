@@ -1,0 +1,16 @@
+id: event-lakehouse-ingestor
+name: Domain Event Lakehouse Ingestor
+kind: service
+tech: Python / Apache Flink
+home: event-lakehouse-ingestor
+depth: full
+depends_on:
+  - module:acme-event-contracts
+summary: >-
+  Streams Kafka domain events from all commercial systems, strips direct PII, and micro-batches fact rows into
+  Snowflake.
+does: >-
+  Subscribes to DesignSaved, OrderCreated, OrderCancelled, PaymentCaptured, FinancingApproved, LeadCaptured,
+  and DeliveryCompleted.
+cites:
+  - event-lakehouse-ingestor:src/ingestor/pipeline.py#L1-65

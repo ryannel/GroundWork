@@ -1,10 +1,25 @@
 id: consultations
-name: Consultations & Lead Capture
+name: Consultations, Lead Capture & CRM
+aka:
+  - Showroom Bookings
+  - Lead Platform
+  - CRM Sync
 domain: domain:consultations-crm
 team: team:consultations
 mapped: true
-summary: Showroom and virtual studio consultation booking, lead capture forms, and Salesforce CRM sync.
+summary: >-
+  Showroom locator, 3D design consultation scheduling, omnichannel lead capture, market-specific forms
+  configuration, and Salesforce CRM synchronization.
 homes:
-  - repo: consultations-web
-  - repo: consultations-api
-  - repo: crm-sync-worker
+  consultations-web:
+    repo: consultations-web
+  consultations-api:
+    repo: consultations-api
+  crm-sync-worker:
+    repo: crm-sync-worker
+  lead-ingestion-api:
+    repo: lead-ingestion-api
+  forms-config-api:
+    repo: forms-config-api
+  showroom-locator-web:
+    repo: showroom-locator-web

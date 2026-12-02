@@ -1,9 +1,16 @@
 id: configurator-api
 name: Configurator API
 kind: service
-tech: Rust / Axum
+tech: TypeScript / Fastify
 home: studio-configurator-api
 depth: full
-does: "Validates parametric studio designs, orchestrates BOM & pricing calculation, persists saved builds, and queues renders."
+summary: Primary backend for saving, validating, pricing, and sharing 3D modular studio builds.
+does: >-
+  Coordinates structural constraint validation, deterministic BOM calculation, market pricing, policy CRUD,
+  and asynchronous 4K render jobs.
 cites:
-  - studio-configurator-api:src/main.rs#L1-55
+  - studio-configurator-api:src/server.ts#L1-80
+triage:
+  - surface: route:GET:/healthz
+    disposition: operational
+    reason: Kubernetes liveness probe

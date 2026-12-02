@@ -1,23 +1,93 @@
 id: catalog-db
-name: Catalog & Pricing Database
+name: Catalog & Assortment DB
 form: database
 tech: PostgreSQL 16
 owner: service:catalog-api
-summary: Authoritative catalog of ready-to-ship furniture SKUs, modular build components, and regional price books.
+summary: >-
+  Authoritative store for regional SKUs, modular component specs, acoustic ratings, finish options, and
+  localized product copy.
+data_classes:
+  - public
+  - internal
+retention:
+  period: indefinite
+  basis: Historical SKU reference for warranty and replacement parts
+  mechanism: archive
 records:
   - id: sku-record
     kind: record
     table: skus
+    data_classes:
+      - public
     fields:
-      - { name: sku_code, type: string, db_type: text, required: true }
-      - { name: category, type: string, db_type: text, required: true }
-      - { name: fulfillment_type, type: string, db_type: text, required: true }
-      - { name: active, type: boolean, db_type: bool, required: true }
-  - id: price-book-record
+      - id: sku-code
+        name: sku_code
+        type: string
+        db_type: text
+        required: true
+      - id: sku-name
+        name: name
+        type: string
+        db_type: text
+        required: true
+      - id: sku-category
+        name: category
+        type:
+          enum:
+            - desk
+            - chair
+            - acoustic_panel
+            - frame_module
+            - power_bus
+            - lighting
+        db_type: text
+        required: true
+      - id: sku-fulfillment
+        name: fulfillment_kind
+        type:
+          enum:
+            - ready_to_ship
+            - made_to_order
+        db_type: text
+        required: true
+      - id: sku-acoustic-db
+        name: acoustic_nrc
+        type: number
+        db_type: numeric(3,2)
+        required: false
+      - id: sku-active
+        name: active
+        type: boolean
+        db_type: bool
+        required: true
+  - id: enrichment-record
     kind: record
-    table: regional_prices
+    table: sku_enrichments
+    data_classes:
+      - public
     fields:
-      - { name: id, type: uuid, db_type: uuid, required: true }
-      - { name: sku_code, type: string, db_type: text, required: true, references: "skus(sku_code)" }
-      - { name: market_code, type: string, db_type: text, required: true }
-      - { name: unit_cents, type: integer, db_type: bigint, required: true }
+      - id: enr-sku
+        name: sku_code
+        type: string
+        db_type: text
+        required: true
+      - id: enr-locale
+        name: locale
+        type: string
+        db_type: text
+        required: true
+      - id: enr-copy
+        name: localized_description
+        type: string
+        db_type: text
+        required: true
+      - id: enr-pbr-url
+        name: pbr_texture_url
+        type: string
+        db_type: text
+        required: false
+      - id: enr-fire-cert
+        name: fire_rating_cert
+        type: string
+        db_type: text
+        required: false

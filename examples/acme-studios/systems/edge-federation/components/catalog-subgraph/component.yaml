@@ -1,0 +1,12 @@
+id: catalog-subgraph
+name: Catalog & Pricing GraphQL Subgraph
+kind: service
+tech: TypeScript / Apollo Subgraph
+home: catalog-subgraph
+depth: full
+depends_on:
+  - module:acme-http-kit
+summary: Apollo Federation subgraph stitching Product Catalog, live Market Pricing, and Promotional Offers.
+does: Composes Product, PriceQuote, and Offer entities from Catalog API, Pricing Engine, and Offers API.
+cites:
+  - catalog-subgraph:src/schema.ts#L1-50

@@ -1,9 +1,14 @@
 id: crm-sync-worker
-name: CRM Sync Worker
-kind: worker
+name: Salesforce CRM Sync Worker
+kind: service
 tech: Go
 home: crm-sync-worker
 depth: full
-does: "Consumes lead and consultation events and upserts Leads and Opportunities into Salesforce CRM."
+depends_on:
+  - module:acme-event-contracts
+summary: Synchronizes booked consultations and omnichannel leads into Salesforce CRM Leads and Opportunities.
+does: >-
+  Consumes ConsultationBooked and LeadCaptured events and upserts Lead/Opportunity records in Salesforce CRM
+  with exponential backoff.
 cites:
-  - crm-sync-worker:cmd/sync/main.go#L1-45
+  - crm-sync-worker:cmd/worker/main.go#L1-50

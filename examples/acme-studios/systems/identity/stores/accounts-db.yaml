@@ -1,16 +1,55 @@
 id: accounts-db
-name: Accounts & Trade Firms DB
+name: Customer & Trade Accounts DB
 form: database
 tech: PostgreSQL 16
 owner: service:accounts-api
-summary: Stores customer profiles, verified trade architectural firms, and pricing tier entitlements.
-data_classes: [pii]
+summary: >-
+  Stores customer profiles, architectural firm trade accounts, KYB verification status, and saved delivery
+  addresses.
+data_classes:
+  - pii
+  - internal
+retention:
+  period: P7Y
+  basis: Account audit trail and B2B tax invoice compliance
+  mechanism: anonymise
 records:
-  - id: account-record
+  - id: account-profile-record
     kind: record
     table: accounts
+    data_classes:
+      - pii
     fields:
-      - { name: id, type: uuid, db_type: uuid, required: true }
-      - { name: email, type: string, db_type: text, required: true }
-      - { name: account_type, type: string, db_type: text, required: true }
-      - { name: trade_tier, type: string, db_type: text, required: false }
+      - name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: okta_sub
+        type: string
+        db_type: text
+        required: true
+      - name: email
+        type: string
+        db_type: text
+        required: true
+      - name: account_type
+        type:
+          enum:
+            - consumer
+            - trade_firm
+            - enterprise
+        db_type: text
+        required: true
+      - name: trade_tier
+        type:
+          enum:
+            - none
+            - pending_kyb
+            - verified_trade
+            - premier_trade
+        db_type: text
+        required: true
+      - name: company_registration_no
+        type: string
+        db_type: text
+        required: false

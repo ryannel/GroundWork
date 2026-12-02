@@ -1,0 +1,16 @@
+lifecycle: PyFlink streaming pipeline ingesting Kafka domain events into Snowflake fact tables.
+zones:
+  - id: pipeline
+    name: Streaming Ingestors
+    role: core
+    summary: PII scrubbing, schema evolution, and Snowpipe Streaming sinks.
+    paths:
+      - src/ingestor
+start_here:
+  - path: src/ingestor/pipeline.py
+    symbol: build_pipeline
+    why: Kafka topic subscriptions and Snowpipe sink.
+traps: []
+tasks:
+  - label: Run ingestor unit tests
+    command: pytest tests/

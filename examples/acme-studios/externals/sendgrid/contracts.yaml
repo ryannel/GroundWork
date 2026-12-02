@@ -2,8 +2,26 @@ interfaces:
   - id: rest-api
     kind: rest
     known_from: vendor-doc
+    auth: Bearer API key
     entries:
       - id: send-email
         method: POST
         path: /v3/mail/send
-        summary: Dispatch templated transactional email.
+        summary: Dispatch templated transactional email (order confirmation, consultation reminder, invoice).
+        request: schema:sendgrid/mail-send-request
+schemas:
+  - id: mail-send-request
+    kind: dto
+    fields:
+      - name: to_email
+        type: string
+        required: true
+      - name: template_id
+        type: string
+        required: true
+      - name: locale
+        type: string
+        required: true
+      - name: dynamic_data
+        type: object
+        required: true

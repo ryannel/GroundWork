@@ -3,12 +3,69 @@ interfaces:
     kind: rest
     known_from: implementation
     base_path: /v1
+    auth: Internal service JWT
     entries:
       - id: authorize-payment
         method: POST
         path: /payments/authorize
-        summary: Create and authorize a Stripe payment intent for an order.
+        summary: Authorize payment funds via Stripe with manual capture for split-shipment orders.
+        idempotent: true
+        request: schema:payments-api/authorize-request
+        response: schema:payments-api/payment-response
       - id: capture-payment
         method: POST
         path: /payments/{id}/capture
-        summary: Capture an authorized payment when goods dispatch.
+        summary: Capture authorized funds incrementally as each shipment group dispatches.
+        idempotent: true
+        request: schema:payments-api/capture-request
+        response: schema:payments-api/payment-response
+      - id: refund-payment
+        method: POST
+        path: /payments/{id}/refund
+        summary: Issue a full or partial refund for a cancelled order.
+        idempotent: true
+        request: schema:payments-api/refund-request
+        response: schema:payments-api/payment-response
+schemas:
+  - id: authorize-request
+    kind: dto
+    fields:
+      - name: orderId
+        type: uuid
+        required: true
+      - name: amountCents
+        type: integer
+        required: true
+      - name: currency
+        type: string
+        required: true
+      - name: paymentMethodToken
+        type: string
+        required: true
+  - id: capture-request
+    kind: dto
+    fields:
+      - name: amountToCaptureCents
+        type: integer
+        required: true
+  - id: refund-request
+    kind: dto
+    fields:
+      - name: amountCents
+        type: integer
+        required: true
+      - name: reason
+        type: string
+        required: true
+  - id: payment-response
+    kind: dto
+    fields:
+      - name: paymentId
+        type: uuid
+        required: true
+      - name: status
+        type: string
+        required: true
+      - name: pspReference
+        type: string
+        required: true

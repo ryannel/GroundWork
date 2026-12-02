@@ -1,0 +1,16 @@
+lifecycle: Next.js booking experience backed by Forms Config API and Consultations API.
+zones:
+  - id: booking-ui
+    name: Slot Picker & Form
+    role: feature
+    summary: Calendar slot selection and 3D design attachment.
+    paths:
+      - src/app/consultations/book
+start_here:
+  - path: src/app/consultations/book/page.tsx
+    symbol: BookSessionPage
+    why: Main consultation booking screen.
+traps: []
+tasks:
+  - label: Start Booking Web dev server
+    command: npm run dev --workspace=consultations-web

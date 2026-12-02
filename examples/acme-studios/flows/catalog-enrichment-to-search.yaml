@@ -1,0 +1,19 @@
+id: catalog-enrichment-to-search
+name: Catalog Publish, Media Enrichment & Search Indexing
+summary: >-
+  Merchandising publishes a new modular acoustic SKU, automatically triggering Media Enrichment asset
+  generation and hybrid vector re-indexing.
+actor: actor:merchandising-manager
+steps:
+  - id: publish-sku
+    label: Catalog API publishes SKU change and emits ProductUpdated
+    ref: handler:catalog-api/publish-product
+  - id: enrich-media
+    label: Media Enrichment Service builds responsive thumbnails and 3D preview assets
+    ref: handler:media-enrichment-service/enrich-product-media
+  - id: reindex-search
+    label: Search Service updates semantic embeddings and full-text search index
+    ref: handler:search-service/reindex-product
+  - id: search-storefront
+    label: Storefront BFF serves updated SKU in hybrid acoustic search results
+    ref: handler:storefront-bff/search-catalog

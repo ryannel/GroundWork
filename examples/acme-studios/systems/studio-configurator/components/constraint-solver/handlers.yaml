@@ -1,0 +1,26 @@
+handlers:
+  - id: validate-spec
+    trigger: endpoint:constraint-solver/validate-spec
+    status: verified
+    summary: Loads active market policy rules and runs SAT/CSP structural, airflow, and electrical checks.
+    steps:
+      - id: load-rules
+        say: Load active market policy rules
+        read: schema:designs-db/policy-rule-record
+        from: store:designs-db
+      - id: solve
+        say: Execute SAT/CSP solver over panel spans, door clearances, and electrical bus limits
+        does: Run constraint propagation and generate minimal repair patches on conflict
+      - id: respond
+        return: 200
+  - id: reload-policies
+    trigger: endpoint:constraint-solver/reload-policies
+    status: verified
+    summary: Refreshes in-memory compiled constraint graph from active policy rules.
+    steps:
+      - id: fetch-policies
+        say: Read all active policy rules
+        read: schema:designs-db/policy-rule-record
+        from: store:designs-db
+      - id: respond
+        return: 200

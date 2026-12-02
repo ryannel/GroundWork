@@ -1,0 +1,64 @@
+handlers:
+  - id: ingest-design-saved
+    trigger: subscription:event-lakehouse-ingestor/on-design-saved
+    status: verified
+    summary: Writes pseudonymous 3D design save fact to Commercial Warehouse.
+    steps:
+      - id: write-fact
+        say: Append DesignSaved fact row
+        write: schema:commercial-warehouse/commercial-event-fact
+        to: store:commercial-warehouse
+  - id: ingest-order-created
+    trigger: subscription:event-lakehouse-ingestor/on-order-created
+    status: verified
+    summary: Writes OrderCreated commercial revenue fact to Commercial Warehouse.
+    steps:
+      - id: write-fact
+        say: Append OrderCreated fact row
+        write: schema:commercial-warehouse/commercial-event-fact
+        to: store:commercial-warehouse
+  - id: ingest-order-cancelled
+    trigger: subscription:event-lakehouse-ingestor/on-order-cancelled
+    status: verified
+    summary: Writes OrderCancelled churn/cancellation fact to Commercial Warehouse.
+    steps:
+      - id: write-fact
+        say: Append OrderCancelled fact row
+        write: schema:commercial-warehouse/commercial-event-fact
+        to: store:commercial-warehouse
+  - id: ingest-payment-captured
+    trigger: subscription:event-lakehouse-ingestor/on-payment-captured
+    status: verified
+    summary: Writes PaymentCaptured revenue settlement fact to Commercial Warehouse.
+    steps:
+      - id: write-fact
+        say: Append PaymentCaptured fact row
+        write: schema:commercial-warehouse/commercial-event-fact
+        to: store:commercial-warehouse
+  - id: ingest-financing-approved
+    trigger: subscription:event-lakehouse-ingestor/on-financing-approved
+    status: verified
+    summary: Writes FinancingApproved B2B credit conversion fact to Commercial Warehouse.
+    steps:
+      - id: write-fact
+        say: Append FinancingApproved fact row
+        write: schema:commercial-warehouse/commercial-event-fact
+        to: store:commercial-warehouse
+  - id: ingest-lead-captured
+    trigger: subscription:event-lakehouse-ingestor/on-lead-captured
+    status: verified
+    summary: Strips PII and writes LeadCaptured attribution fact to Commercial Warehouse.
+    steps:
+      - id: write-fact
+        say: Append LeadCaptured fact row
+        write: schema:commercial-warehouse/commercial-event-fact
+        to: store:commercial-warehouse
+  - id: ingest-delivery-completed
+    trigger: subscription:event-lakehouse-ingestor/on-delivery-completed
+    status: verified
+    summary: Writes DeliveryCompleted lead-time fact to Commercial Warehouse.
+    steps:
+      - id: write-fact
+        say: Append DeliveryCompleted fact row
+        write: schema:commercial-warehouse/commercial-event-fact
+        to: store:commercial-warehouse

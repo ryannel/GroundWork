@@ -2,12 +2,76 @@ interfaces:
   - id: rest-api
     kind: rest
     known_from: vendor-doc
+    auth: HTTP Basic (merchant credentials)
     entries:
       - id: create-financing-session
         method: POST
         path: /v2/sessions
-        summary: Create an interactive financing quote session.
+        summary: Create an interactive B2B net-30 financing quote session.
+        request: schema:klarna-trade/session-request
+        response: schema:klarna-trade/session-response
       - id: authorize-credit
         method: POST
         path: /v2/authorizations
-        summary: Lock approved credit terms against an order ID.
+        summary: Lock approved net-30 credit terms against an order ID.
+        idempotent: true
+        request: schema:klarna-trade/authorize-request
+        response: schema:klarna-trade/authorize-response
+      - id: void-credit
+        method: POST
+        path: /v2/authorizations/{authorizationId}/void
+        summary: Void an uncaptured trade credit authorization when an order is cancelled.
+        idempotent: true
+schemas:
+  - id: session-request
+    kind: dto
+    fields:
+      - name: firm_tax_id
+        type: string
+        required: true
+      - name: amount_cents
+        type: integer
+        required: true
+      - name: currency
+        type: string
+        required: true
+      - name: term_days
+        type: integer
+        required: true
+  - id: session-response
+    kind: dto
+    fields:
+      - name: session_id
+        type: string
+        required: true
+      - name: client_token
+        type: string
+        required: true
+      - name: expires_at
+        type: datetime
+        required: true
+  - id: authorize-request
+    kind: dto
+    fields:
+      - name: session_id
+        type: string
+        required: true
+      - name: order_id
+        type: string
+        required: true
+      - name: amount_cents
+        type: integer
+        required: true
+  - id: authorize-response
+    kind: dto
+    fields:
+      - name: authorization_id
+        type: string
+        required: true
+      - name: status
+        type:
+          enum:
+            - approved
+            - declined
+            - pending_manual_review
+        required: true

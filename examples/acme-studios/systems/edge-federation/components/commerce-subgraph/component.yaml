@@ -1,0 +1,12 @@
+id: commerce-subgraph
+name: Commerce & Checkout GraphQL Subgraph
+kind: service
+tech: TypeScript / Apollo Subgraph
+home: commerce-subgraph
+depth: full
+depends_on:
+  - module:acme-http-kit
+summary: Apollo Federation subgraph exposing cart mutations, checkout hydration, and legal terms versions.
+does: Routes cart writes to Cart API and hydrates checkout with active legal terms from Terms & Consent Service.
+cites:
+  - commerce-subgraph:src/schema.ts#L1-50

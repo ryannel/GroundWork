@@ -1,9 +1,12 @@
 id: financing-api
-name: Financing API
+name: Financing Quote & Contract API
 kind: service
-tech: TypeScript / Fastify
+tech: Kotlin / Spring Boot
 home: financing-api
 depth: full
-does: "Creates installment or net-30 financing sessions and locks approved credit terms against orders."
+summary: Quotes B2B net-30 and consumer installment options, locks lender credit authorizations, and handles voids.
+does: >-
+  Checks commercial financing subsidies with Offers API, delegates lender calls to Lender Gateway, and
+  persists contracts in Financing DB.
 cites:
-  - financing-api:src/server.ts#L1-44
+  - financing-api:src/main/kotlin/com/acme/financing/FinancingApp.kt#L1-55

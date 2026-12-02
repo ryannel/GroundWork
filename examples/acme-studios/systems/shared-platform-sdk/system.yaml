@@ -1,0 +1,16 @@
+id: shared-platform-sdk
+name: Shared Platform SDK & Event Contracts
+aka:
+  - Platform Libraries
+  - Common Contracts
+domain: domain:platform-identity
+team: team:platform
+mapped: true
+summary: >-
+  Foundational internal libraries for HTTP observability/mTLS, idempotency middleware, and versioned Kafka
+  event envelope schemas.
+homes:
+  acme-http-kit:
+    repo: acme-http-kit
+  acme-event-contracts:
+    repo: acme-event-contracts

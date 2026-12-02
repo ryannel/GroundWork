@@ -1,0 +1,10 @@
+id: forms-config-api
+name: Market Forms Config API
+kind: service
+tech: TypeScript / Fastify
+home: forms-config-api
+depth: full
+summary: Serves market-localized lead form field schemas, consent wording, and showroom routing metadata.
+does: Provides dynamic form schemas to Booking Web, Showroom Locator Web, and Lead Ingestion API.
+cites:
+  - forms-config-api:src/server.ts#L1-40

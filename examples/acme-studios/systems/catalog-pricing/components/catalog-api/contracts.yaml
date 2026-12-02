@@ -3,12 +3,71 @@ interfaces:
     kind: rest
     known_from: implementation
     base_path: /v1
+    auth: Public read; Merchandiser JWT for writes
     entries:
       - id: list-skus
         method: GET
         path: /skus
-        summary: Query active SKUs by market, category, or fulfillment type.
+        summary: List active SKUs filtered by market, category, or fulfillment kind.
+        response: schema:catalog-api/sku-list-response
+      - id: get-sku
+        method: GET
+        path: /skus/{skuCode}
+        summary: Retrieve full SKU specifications including enriched localized copy and PBR textures.
+        response: schema:catalog-api/sku-detail-response
       - id: update-sku
         method: PUT
         path: /skus/{skuCode}
-        summary: Update SKU specifications or regional availability.
+        summary: Upsert SKU metadata and broadcast SkuUpdated to search and subgraphs.
+        request: schema:catalog-api/update-sku-request
+        response: schema:catalog-api/sku-detail-response
+schemas:
+  - id: sku-list-response
+    kind: dto
+    fields:
+      - name: items
+        type:
+          array: object
+        required: true
+      - name: total
+        type: integer
+        required: true
+  - id: sku-detail-response
+    kind: dto
+    fields:
+      - name: skuCode
+        type: string
+        required: true
+      - name: name
+        type: string
+        required: true
+      - name: fulfillmentKind
+        type:
+          enum:
+            - ready_to_ship
+            - made_to_order
+        required: true
+      - name: acousticNrc
+        type: number
+        required: false
+      - name: pbrTextureUrl
+        type: string
+        required: false
+  - id: update-sku-request
+    kind: dto
+    fields:
+      - name: name
+        type: string
+        required: true
+      - name: category
+        type: string
+        required: true
+      - name: fulfillmentKind
+        type:
+          enum:
+            - ready_to_ship
+            - made_to_order
+        required: true
+      - name: active
+        type: boolean
+        required: true

@@ -2,12 +2,57 @@ interfaces:
   - id: rest-api
     kind: rest
     known_from: vendor-doc
+    auth: OAuth2 JWT Bearer Flow
     entries:
       - id: upsert-lead
         method: POST
         path: /services/data/v60.0/sobjects/Lead
-        summary: Upsert consultation or trade inquiry lead.
+        summary: Upsert consultation, sample kit, or trade inquiry lead in Salesforce CRM.
+        request: schema:salesforce-crm/lead-upsert-request
+        response: schema:salesforce-crm/sobject-upsert-response
       - id: create-opportunity
         method: POST
         path: /services/data/v60.0/sobjects/Opportunity
-        summary: Create studio build sales opportunity linked to saved design.
+        summary: Create studio build sales opportunity linked to a saved 3D design and showroom.
+        request: schema:salesforce-crm/opportunity-request
+        response: schema:salesforce-crm/sobject-upsert-response
+schemas:
+  - id: lead-upsert-request
+    kind: dto
+    fields:
+      - name: external_lead_id
+        type: string
+        required: true
+      - name: email
+        type: string
+        required: true
+      - name: market_code
+        type: string
+        required: true
+      - name: source_channel
+        type: string
+        required: true
+  - id: opportunity-request
+    kind: dto
+    fields:
+      - name: lead_id
+        type: string
+        required: true
+      - name: design_id
+        type: string
+        required: false
+      - name: estimated_value_cents
+        type: integer
+        required: true
+      - name: showroom_code
+        type: string
+        required: true
+  - id: sobject-upsert-response
+    kind: dto
+    fields:
+      - name: id
+        type: string
+        required: true
+      - name: created
+        type: boolean
+        required: true

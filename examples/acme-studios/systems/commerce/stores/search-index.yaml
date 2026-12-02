@@ -1,0 +1,36 @@
+id: search-index
+name: Catalog & Acoustic Search Index
+form: vector
+tech: OpenSearch 2.15 (Hybrid BM25 + Vector)
+owner: service:search-service
+summary: >-
+  Hybrid keyword and semantic embedding index for storefront furniture discovery, acoustic rating filtering,
+  and ready-to-ship facets.
+data_classes:
+  - public
+retention:
+  period: indefinite
+  basis: Derived catalog search index rebuilt from Catalog DB
+  mechanism: hard-delete
+records:
+  - id: catalog-doc
+    kind: record
+    fields:
+      - name: sku_code
+        type: string
+        required: true
+      - name: market_code
+        type: string
+        required: true
+      - name: title
+        type: string
+        required: true
+      - name: acoustic_nrc
+        type: number
+        required: false
+      - name: unit_price_cents
+        type: integer
+        required: true
+      - name: in_stock
+        type: boolean
+        required: true

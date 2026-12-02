@@ -1,0 +1,22 @@
+id: mixed-cart-order-cancellation
+name: Order Cancellation & Saga Compensation
+summary: >-
+  Customer cancels an unshipped order from Account Portal, triggering Order Orchestrator to release ERP
+  warehouse holds and refund the payment via Stripe.
+actor: actor:customer
+steps:
+  - id: portal-cancel
+    label: Customer clicks Cancel Order in Account Portal
+    ref: interaction:account-portal/cancel-order-btn
+  - id: cancel-api
+    label: Orders API marks order cancelled and publishes OrderCancelled
+    ref: handler:orders-api/cancel-order
+  - id: saga-compensate
+    label: Order Orchestrator releases ERP stock hold and triggers payment refund
+    ref: handler:order-orchestrator/compensate-cancelled-order
+  - id: refund-stripe
+    label: Payments API refunds payment intent at Stripe and emits PaymentRefunded
+    ref: handler:payments-api/refund-payment
+  - id: ingest-analytics
+    label: Event Lakehouse Ingestor records cancellation fact in Commercial Warehouse
+    ref: handler:event-lakehouse-ingestor/ingest-order-cancelled

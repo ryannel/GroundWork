@@ -1,0 +1,17 @@
+handlers:
+  - id: reconcile-daily-settlements
+    trigger: job:reconciliation-worker/reconcile-daily-settlements
+    status: verified
+    summary: Fetches settled Stripe balance transactions, compares with Payments DB, and records settlement batch.
+    steps:
+      - id: fetch-stripe
+        say: Fetch daily settled Stripe balance transactions
+        call: endpoint:stripe/list-balance-transactions
+      - id: read-ledger
+        say: Read captured payment intents for settlement date
+        read: schema:payments-db/payment-intent-record
+        from: store:payments-db
+      - id: write-batch
+        say: Persist settlement reconciliation batch summary
+        write: schema:payments-db/settlement-batch-record
+        to: store:payments-db

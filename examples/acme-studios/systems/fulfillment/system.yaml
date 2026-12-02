@@ -1,9 +1,21 @@
 id: fulfillment
-name: Fulfillment & Installation
+name: Fulfillment, Freight & White-Glove Installation
+aka:
+  - Logistics
+  - Factory Dispatch
+  - Installer Ops
 domain: domain:fulfillment
 team: team:fulfillment
 mapped: true
-summary: Routes confirmed orders to warehouse dispatch or factory build queues, books DHL Freight, and schedules white-glove installers.
+summary: >-
+  Routes confirmed orders into warehouse picks and factory custom builds, books DHL Freight consignments,
+  tracks transit milestones, and schedules white-glove installation crews.
 homes:
-  - repo: fulfillment-router
-  - repo: installer-scheduler
+  fulfillment-router:
+    repo: fulfillment-router
+  installer-scheduler:
+    repo: installer-scheduler
+  carrier-tracking-worker:
+    repo: carrier-tracking-worker
+  ops-dispatch-web:
+    repo: ops-dispatch-web

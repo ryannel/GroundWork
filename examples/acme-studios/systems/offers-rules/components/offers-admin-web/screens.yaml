@@ -1,0 +1,10 @@
+screens:
+  - id: campaign-editor
+    name: Commercial Offer Editor
+    kind: page
+    route: /admin/offers
+    regions:
+      - id: active-campaigns
+        name: Active Market Campaigns
+      - id: rule-tester
+        name: CEL Eligibility Sandbox

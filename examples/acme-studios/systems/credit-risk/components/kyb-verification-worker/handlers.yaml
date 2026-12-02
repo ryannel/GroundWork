@@ -1,0 +1,20 @@
+handlers:
+  - id: start-kyb
+    trigger: endpoint:kyb-verification-worker/start-kyb
+    status: verified
+    summary: >-
+      Queries Dun & Bradstreet company profile, computes approved net-30 credit limit, persists dossier, and
+      emits TradeLimitUpdated.
+    steps:
+      - id: lookup-dnb
+        say: Verify company registration and failure risk score via Dun & Bradstreet
+        call: endpoint:dun-and-bradstreet/verify-company
+      - id: save-dossier
+        say: Persist KYB verification dossier
+        write: schema:risk-ledger-db/kyb-dossier-record
+        to: store:risk-ledger-db
+      - id: emit-limit
+        say: Publish TradeLimitUpdated event
+        publish: message:risk-events/trade-limit-updated
+      - id: respond
+        return: 202

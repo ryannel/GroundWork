@@ -1,0 +1,16 @@
+lifecycle: React admin portal for commercial merchandisers backed by Offers API.
+zones:
+  - id: editor
+    name: Campaign Editor UI
+    role: feature
+    summary: Offer form and CEL rule tester.
+    paths:
+      - src/pages/CampaignEditor.tsx
+start_here:
+  - path: src/pages/CampaignEditor.tsx
+    symbol: CampaignEditor
+    why: Main offer authoring workflow.
+traps: []
+tasks:
+  - label: Run Offers Admin dev server
+    command: npm run dev --workspace=offers-admin-web

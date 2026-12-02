@@ -1,0 +1,30 @@
+handlers:
+  - id: capture-lead
+    trigger: endpoint:lead-ingestion-api/capture-lead
+    status: verified
+    summary: Validates payload against market form config, records GDPR consent, saves lead, and emits LeadCaptured.
+    steps:
+      - id: load-form-cfg
+        say: Fetch market form validation schema
+        call: endpoint:forms-config-api/get-form-config
+      - id: record-consent
+        say: Record marketing consent in Consent Ledger
+        call: endpoint:terms-consent-service/record-consent
+      - id: save-lead
+        say: Persist lead record in Leads DB
+        write: schema:leads-db/lead-record
+        to: store:leads-db
+      - id: emit-lead
+        say: Publish LeadCaptured event
+        publish: message:lead-events/lead-captured
+      - id: respond
+        return: 201
+  - id: anonymise-expired-leads
+    trigger: job:lead-ingestion-api/anonymise-expired-leads
+    status: verified
+    summary: Scrubs PII on leads exceeding the 2-year GDPR retention window.
+    steps:
+      - id: scrub-leads
+        say: Anonymise expired lead PII rows
+        write: schema:leads-db/lead-record
+        to: store:leads-db

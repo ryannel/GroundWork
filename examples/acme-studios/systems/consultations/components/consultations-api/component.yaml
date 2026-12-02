@@ -4,6 +4,9 @@ kind: service
 tech: TypeScript / Fastify
 home: consultations-api
 depth: full
-does: "Manages consultant calendars, booking creation, and showroom quote lookups."
+summary: Schedules showroom and virtual 3D studio design consultations and checks existing Showroom POS quotes.
+does: >-
+  Persists consultation appointments, looks up walk-in quotes in Showroom POS, and publishes
+  ConsultationBooked events.
 cites:
-  - consultations-api:src/server.ts#L1-42
+  - consultations-api:src/server.ts#L1-55

@@ -1,0 +1,12 @@
+id: eligibility-rules-engine
+name: Eligibility Rules Engine
+kind: service
+tech: Go / CEL
+home: eligibility-rules-engine
+depth: full
+depends_on:
+  - module:acme-http-kit
+summary: High-throughput CEL expression evaluator determining offer, bundle, and financing template eligibility.
+does: Evaluates Common Expression Language (CEL) rules against cart contents, market, channel, and trade tier.
+cites:
+  - eligibility-rules-engine:cmd/server/main.go#L1-45

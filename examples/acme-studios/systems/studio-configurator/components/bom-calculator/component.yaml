@@ -1,9 +1,16 @@
 id: bom-calculator
 name: BOM Calculator
 kind: service
-tech: Go / Chi
+tech: Rust / Actix
 home: studio-bom-calculator
 depth: full
-does: "Resolves structural constraints, fasteners, acoustic tolerances, and factory lead times from a 3D module graph."
+depends_on:
+  - module:studio-geometry-sdk
+summary: >-
+  Deterministic Bill of Materials engine converting validated 3D specs into factory part SKUs, weights, and
+  pallet counts.
+does: >-
+  Computes exact panel, extrusion, acoustic tile, fastener, and power-bus quantities with Redis caching by
+  canonical geometry hash.
 cites:
-  - studio-bom-calculator:cmd/server/main.go#L1-48
+  - studio-bom-calculator:src/main.rs#L1-60

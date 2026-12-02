@@ -1,17 +1,49 @@
 id: consultations-db
-name: Consultations Database
+name: Consultations & Showrooms DB
 form: database
 tech: PostgreSQL 16
 owner: service:consultations-api
-summary: Stores studio consultation bookings, consultant availability, and linked 3D design IDs.
-data_classes: [pii]
+summary: Stores booked showroom/video design consultations, consultant schedules, and attached 3D studio designs.
+data_classes:
+  - pii
+  - internal
+retention:
+  period: P3Y
+  basis: Customer service follow-up and showroom analytics
+  mechanism: anonymise
 records:
-  - id: booking-record
+  - id: consultation-record
     kind: record
-    table: consultation_bookings
+    table: consultations
+    data_classes:
+      - pii
     fields:
-      - { name: id, type: uuid, db_type: uuid, required: true }
-      - { name: customer_email, type: string, db_type: text, required: true }
-      - { name: showroom_code, type: string, db_type: text, required: true }
-      - { name: design_id, type: uuid, db_type: uuid, required: false }
-      - { name: slot_start, type: datetime, db_type: timestamptz, required: true }
+      - name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: customer_email
+        type: string
+        db_type: text
+        required: true
+      - name: showroom_code
+        type: string
+        db_type: text
+        required: true
+      - name: design_id
+        type: uuid
+        db_type: uuid
+        required: false
+      - name: scheduled_at
+        type: datetime
+        db_type: timestamptz
+        required: true
+      - name: status
+        type:
+          enum:
+            - booked
+            - completed
+            - cancelled
+            - converted
+        db_type: text
+        required: true

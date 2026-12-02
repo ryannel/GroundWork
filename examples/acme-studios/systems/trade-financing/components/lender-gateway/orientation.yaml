@@ -1,0 +1,18 @@
+lifecycle: >-
+  Adapter service isolating external lender quirks (Klarna Trade, Nordic Bank Finance) behind one internal
+  REST contract.
+zones:
+  - id: adapters
+    name: Lender Adapters
+    role: adapter
+    summary: Per-lender mTLS clients and error mappers.
+    paths:
+      - src/main/kotlin/com/acme/lenders/adapters
+start_here:
+  - path: src/main/kotlin/com/acme/lenders/adapters/LenderRouter.kt
+    symbol: routeCommit
+    why: Lender selection and retry policy.
+traps: []
+tasks:
+  - label: Run Lender Gateway tests
+    command: ./gradlew test

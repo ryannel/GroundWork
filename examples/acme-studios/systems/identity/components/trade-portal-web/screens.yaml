@@ -1,0 +1,10 @@
+screens:
+  - id: trade-onboarding
+    name: Trade Account Onboarding & Credit Dashboard
+    kind: page
+    route: /trade/onboarding
+    regions:
+      - id: kyb-form
+        name: Company Registration & VAT Verification Form
+      - id: credit-summary
+        name: Approved Trade Credit & Net-60 Terms

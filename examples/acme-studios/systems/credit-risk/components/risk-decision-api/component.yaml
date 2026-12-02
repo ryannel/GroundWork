@@ -1,0 +1,10 @@
+id: risk-decision-api
+name: Credit & Fraud Risk Decision API
+kind: service
+tech: Python / FastAPI
+home: risk-decision-api
+depth: full
+summary: Real-time fraud scoring and credit exposure check invoked during checkout for high-value studio builds.
+does: Scores order velocity, shipping/billing mismatches, and B2B credit utilization against Risk Ledger DB.
+cites:
+  - risk-decision-api:app/main.py#L1-50

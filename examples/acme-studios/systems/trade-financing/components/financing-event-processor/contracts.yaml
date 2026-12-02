@@ -1,0 +1,4 @@
+subscriptions:
+  - id: on-trade-limit-updated
+    message: message:risk-events/trade-limit-updated
+    group: financing-event-processor-v1

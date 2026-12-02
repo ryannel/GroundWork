@@ -1,13 +1,34 @@
 id: catalog-updates
-name: Catalog Updates Topic
+name: Catalog & Assortment Updates
+form: stream
 tech: Kafka
 owner: service:catalog-api
-summary: Publishes SKU availability, finish retirements, and regional price-book updates.
+summary: Published whenever SKU metadata, availability, or enriched product media changes.
+data_classes:
+  - public
+retention:
+  period: P14D
+  basis: Search and subgraph catch-up window
+  mechanism: hard-delete
 messages:
   - id: sku-updated
     name: SkuUpdated
-    summary: Emitted whenever a SKU's price, finish, or lead-time metadata changes.
-    fields:
-      - { name: sku_code, type: string, required: true }
-      - { name: market_code, type: string, required: true }
-      - { name: fulfillment_type, type: string, required: true }
+    semantics: event
+    key: sku_code
+    summary: Emitted when a SKU is created, enriched, or toggled active/inactive.
+    schema:
+      id: sku-updated-payload
+      kind: payload
+      fields:
+        - name: sku_code
+          type: string
+          required: true
+        - name: market_code
+          type: string
+          required: true
+        - name: fulfillment_kind
+          type: string
+          required: true
+        - name: active
+          type: boolean
+          required: true

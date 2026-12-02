@@ -1,12 +1,64 @@
 id: fulfillment-events
 name: Fulfillment & Delivery Events
+form: stream
 tech: Kafka
 owner: service:fulfillment-router
-summary: Emits dispatch, freight booking, and installation scheduled events.
+summary: Published on shipment dispatch, carrier ETA updates, installation booking, and final delivery.
+data_classes:
+  - internal
+retention:
+  period: P30D
+  basis: Order saga and customer notifications replay
+  mechanism: hard-delete
 messages:
   - id: shipment-dispatched
     name: ShipmentDispatched
-    summary: Emitted when a warehouse parcel or custom studio freight consignment ships.
-    fields:
-      - { name: order_id, type: uuid, required: true }
-      - { name: consignment_id, type: string, required: true }
+    semantics: event
+    key: order_id
+    summary: Emitted when a warehouse parcel or custom-build freight consignment leaves the depot.
+    schema:
+      id: shipment-dispatched-payload
+      kind: payload
+      fields:
+        - name: order_id
+          type: uuid
+          required: true
+        - name: consignment_id
+          type: string
+          required: true
+        - name: tracking_number
+          type: string
+          required: true
+  - id: installation-scheduled
+    name: InstallationScheduled
+    semantics: event
+    key: order_id
+    summary: Emitted when a white-glove installation crew confirms an on-site delivery and assembly window.
+    schema:
+      id: installation-scheduled-payload
+      kind: payload
+      fields:
+        - name: order_id
+          type: uuid
+          required: true
+        - name: appointment_id
+          type: uuid
+          required: true
+        - name: window_start
+          type: datetime
+          required: true
+  - id: delivery-completed
+    name: DeliveryCompleted
+    semantics: event
+    key: order_id
+    summary: Emitted when carrier confirms delivery or white-glove crew signs off acoustic studio handover.
+    schema:
+      id: delivery-completed-payload
+      kind: payload
+      fields:
+        - name: order_id
+          type: uuid
+          required: true
+        - name: delivered_at
+          type: datetime
+          required: true

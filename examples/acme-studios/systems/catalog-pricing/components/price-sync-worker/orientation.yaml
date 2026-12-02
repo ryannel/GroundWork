@@ -1,0 +1,18 @@
+lifecycle: >-
+  Cron-triggered at 02:00 UTC; reads Regional ERP cost sheets, updates market_price_lists, and emits
+  PriceListPublished.
+zones:
+  - id: sync
+    name: ERP Cost Importer
+    role: core
+    summary: Margin rules and FX rounding per market.
+    paths:
+      - internal/sync
+start_here:
+  - path: internal/sync/job.go
+    symbol: RunNightlySync
+    why: Entry point for ERP price synchronization.
+traps: []
+tasks:
+  - label: Run price sync dry-run
+    command: go run ./cmd/worker --dry-run

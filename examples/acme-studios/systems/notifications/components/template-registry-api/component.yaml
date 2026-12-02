@@ -1,0 +1,10 @@
+id: template-registry-api
+name: Notification Template Registry API
+kind: service
+tech: TypeScript / Fastify
+home: template-registry-api
+depth: full
+summary: Manages market-localized email and SMS template bindings and SendGrid dynamic template IDs.
+does: Resolves template keys + market codes into provider template IDs and subject/body overrides.
+cites:
+  - template-registry-api:src/server.ts#L1-40

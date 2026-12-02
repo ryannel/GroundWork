@@ -2,8 +2,35 @@ interfaces:
   - id: pos-rest
     kind: rest
     known_from: consumer-observed
+    auth: Partner API Key
     entries:
       - id: lookup-quote
         method: GET
         path: /pos/v1/quotes/lookup
         summary: Look up an existing in-showroom quote by customer email.
+        response: schema:showroom-pos/pos-quote-response
+      - id: list-showrooms
+        method: GET
+        path: /pos/v1/showrooms
+        summary: List active regional showrooms, acoustic listening rooms, and opening hours.
+        response: schema:showroom-pos/showroom-list-response
+schemas:
+  - id: pos-quote-response
+    kind: dto
+    fields:
+      - name: quote_id
+        type: string
+        required: false
+      - name: showroom_code
+        type: string
+        required: false
+      - name: total_cents
+        type: integer
+        required: false
+  - id: showroom-list-response
+    kind: dto
+    fields:
+      - name: showrooms
+        type:
+          array: object
+        required: true

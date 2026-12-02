@@ -1,0 +1,12 @@
+id: reconciliation-worker
+name: Nightly Settlement Reconciler
+kind: service
+tech: Go
+home: reconciliation-worker
+depth: full
+summary: >-
+  Reconciles daily Stripe balance transactions against Payments DB and posts settlement totals to Regional
+  ERP.
+does: Runs nightly at 03:30 UTC to detect settlement discrepancies and write audit batches.
+cites:
+  - reconciliation-worker:cmd/worker/main.go#L1-40

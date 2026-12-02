@@ -2,8 +2,75 @@ handlers:
   - id: send-order-confirmation
     trigger: subscription:notification-dispatcher/on-order-created
     status: verified
-    summary: Renders localized order confirmation and dispatches via SendGrid.
+    summary: Resolves localized order confirmation template and dispatches email via SendGrid.
     steps:
-      - id: send-mail
-        say: Send confirmation email via SendGrid
+      - id: get-tpl
+        say: Resolve localized order confirmation template
+        call: endpoint:template-registry-api/get-template
+      - id: send-email
+        say: Send order confirmation via SendGrid
         call: endpoint:sendgrid/send-email
+      - id: log-receipt
+        say: Record delivery receipt in Notifications DB
+        write: schema:notifications-db/delivery-receipt-record
+        to: store:notifications-db
+  - id: send-shipment-alert
+    trigger: subscription:notification-dispatcher/on-shipment-dispatched
+    status: verified
+    summary: Sends shipment tracking email via SendGrid and freight dispatch SMS via Twilio.
+    steps:
+      - id: get-tpl
+        say: Resolve shipment dispatch template
+        call: endpoint:template-registry-api/get-template
+      - id: send-email
+        say: Send tracking email via SendGrid
+        call: endpoint:sendgrid/send-email
+      - id: send-sms
+        say: Send freight tracking SMS via Twilio
+        call: endpoint:twilio-sms/send-sms
+      - id: log-receipt
+        say: Persist delivery receipt
+        write: schema:notifications-db/delivery-receipt-record
+        to: store:notifications-db
+  - id: send-install-sms
+    trigger: subscription:notification-dispatcher/on-installation-scheduled
+    status: verified
+    summary: Sends white-glove installer window confirmation SMS via Twilio.
+    steps:
+      - id: send-sms
+        say: Send installer appointment SMS via Twilio
+        call: endpoint:twilio-sms/send-sms
+      - id: log-receipt
+        say: Persist SMS delivery receipt
+        write: schema:notifications-db/delivery-receipt-record
+        to: store:notifications-db
+  - id: send-financing-decision
+    trigger: subscription:notification-dispatcher/on-financing-approved
+    status: verified
+    summary: Sends B2B trade financing approval confirmation email via SendGrid.
+    steps:
+      - id: get-tpl
+        say: Resolve financing approval template
+        call: endpoint:template-registry-api/get-template
+      - id: send-email
+        say: Send approval email via SendGrid
+        call: endpoint:sendgrid/send-email
+      - id: log-receipt
+        say: Persist delivery receipt
+        write: schema:notifications-db/delivery-receipt-record
+        to: store:notifications-db
+  - id: handle-send-command
+    trigger: subscription:notification-dispatcher/on-send-command
+    status: verified
+    summary: Processes ad-hoc SQS notification commands (e.g. KYB trade activation) via SendGrid.
+    steps:
+      - id: get-tpl
+        say: Resolve command template
+        call: endpoint:template-registry-api/get-template
+      - id: send-email
+        say: Send email via SendGrid
+        call: endpoint:sendgrid/send-email
+      - id: log-receipt
+        say: Persist delivery receipt
+        write: schema:notifications-db/delivery-receipt-record
+        to: store:notifications-db

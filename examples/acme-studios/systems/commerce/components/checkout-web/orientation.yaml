@@ -1,0 +1,18 @@
+lifecycle: >-
+  Next.js checkout app; hydrates checkout context via Storefront BFF and submits idempotent POST /v1/orders
+  directly.
+zones:
+  - id: summary
+    name: Checkout Summary & Payment
+    role: feature
+    summary: Delivery schedule cards, Stripe Elements, and Klarna Trade widget.
+    paths:
+      - src/app/checkout/summary
+start_here:
+  - path: src/app/checkout/summary/page.tsx
+    symbol: CheckoutSummaryPage
+    why: Primary checkout flow and order submission.
+traps: []
+tasks:
+  - label: Start Checkout dev server
+    command: npm run dev --workspace=checkout-web

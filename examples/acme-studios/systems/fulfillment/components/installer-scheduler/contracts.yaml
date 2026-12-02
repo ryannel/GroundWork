@@ -3,8 +3,36 @@ interfaces:
     kind: rest
     known_from: implementation
     base_path: /v1
+    auth: Internal service JWT
     entries:
       - id: book-slot
         method: POST
         path: /installations/slots
-        summary: Reserve an installation crew window for a custom studio delivery.
+        summary: Reserve a regional white-glove installation crew appointment for a custom studio build.
+        request: schema:installer-scheduler/book-slot-request
+        response: schema:installer-scheduler/book-slot-response
+schemas:
+  - id: book-slot-request
+    kind: dto
+    fields:
+      - name: orderId
+        type: uuid
+        required: true
+      - name: postalCode
+        type: string
+        required: true
+      - name: earliestDate
+        type: string
+        required: true
+  - id: book-slot-response
+    kind: dto
+    fields:
+      - name: appointmentId
+        type: uuid
+        required: true
+      - name: crewRegion
+        type: string
+        required: true
+      - name: windowStart
+        type: datetime
+        required: true

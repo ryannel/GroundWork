@@ -1,0 +1,27 @@
+id: media-assets-bucket
+name: Product Media & PBR Texture Bucket
+form: bucket
+tech: AWS S3 + CloudFront
+owner: service:media-enrichment-service
+summary: >-
+  Public CDN bucket storing high-resolution product photography, acoustic datasheets, and 3D PBR material
+  maps.
+data_classes:
+  - public
+retention:
+  period: indefinite
+  basis: Public catalog media archive
+  mechanism: archive
+records:
+  - id: media-asset
+    kind: record
+    fields:
+      - name: asset_key
+        type: string
+        required: true
+      - name: sku_code
+        type: string
+        required: true
+      - name: mime_type
+        type: string
+        required: true

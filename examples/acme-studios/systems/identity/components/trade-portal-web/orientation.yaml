@@ -1,0 +1,16 @@
+lifecycle: Next.js B2B trade portal serving architectural practices and studio procurement leads.
+zones:
+  - id: onboarding
+    name: KYB & Credit Dashboard
+    role: feature
+    summary: Company verification forms and credit status cards.
+    paths:
+      - src/app/trade
+start_here:
+  - path: src/app/trade/page.tsx
+    symbol: TradeOnboardingPage
+    why: Main KYB onboarding page.
+traps: []
+tasks:
+  - label: Start Trade Portal dev server
+    command: npm run dev --workspace=trade-portal-web

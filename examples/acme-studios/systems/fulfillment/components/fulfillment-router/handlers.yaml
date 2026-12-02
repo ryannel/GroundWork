@@ -2,20 +2,55 @@ handlers:
   - id: route-order
     trigger: subscription:fulfillment-router/on-order-created
     status: verified
-    summary: Submits build order to Regional ERP, books freight with DHL, schedules installer, and persists fulfillment record.
+    summary: >-
+      Submits custom studio build order to Regional ERP, quotes and books DHL Freight, schedules white-glove
+      installer, and emits ShipmentDispatched.
     steps:
-      - id: submit-build
-        say: Submit manufacturing build order to Regional ERP
+      - id: submit-erp
+        say: Submit custom studio BOM to Regional ERP factory queue
         call: endpoint:regional-erp/submit-build-order
-      - id: book-freight
-        say: Book palletized consignment with DHL Freight
+      - id: quote-dhl
+        say: Quote palletized freight cost and lead time
+        call: endpoint:dhl-freight/quote-freight
+      - id: book-dhl
+        say: Book DHL Freight consignment with tail-lift
         call: endpoint:dhl-freight/book-consignment
       - id: schedule-install
-        say: Reserve white-glove installer window
+        say: Reserve white-glove installation crew slot
         call: endpoint:installer-scheduler/book-slot
-      - id: persist-fulfillment
-        say: Persist fulfillment record
+      - id: save-fulfillment
+        say: Persist fulfillment order and consignment ID
         write: schema:fulfillment-db/fulfillment-order-record
+        to: store:fulfillment-db
       - id: emit-dispatched
-        say: Emit ShipmentDispatched event
+        say: Publish ShipmentDispatched event
         publish: message:fulfillment-events/shipment-dispatched
+  - id: get-fulfillment-status
+    trigger: endpoint:fulfillment-router/get-fulfillment-status
+    status: verified
+    summary: Reads fulfillment order status and linked installation appointment.
+    steps:
+      - id: read-fulfillment
+        say: Read fulfillment order record
+        read: schema:fulfillment-db/fulfillment-order-record
+        from: store:fulfillment-db
+      - id: read-install
+        say: Read installation appointment window
+        read: schema:fulfillment-db/install-slot-record
+        from: store:fulfillment-db
+      - id: respond
+        return: 200
+  - id: dispatch-consignment
+    trigger: endpoint:fulfillment-router/dispatch-consignment
+    status: verified
+    summary: Marks consignment dispatched from Ops Dispatch console and emits ShipmentDispatched.
+    steps:
+      - id: update-dispatched
+        say: Update fulfillment status to dispatched
+        write: schema:fulfillment-db/fulfillment-order-record
+        to: store:fulfillment-db
+      - id: emit-dispatched
+        say: Publish ShipmentDispatched event
+        publish: message:fulfillment-events/shipment-dispatched
+      - id: respond
+        return: 200

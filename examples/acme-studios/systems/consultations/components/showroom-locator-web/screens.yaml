@@ -1,0 +1,10 @@
+screens:
+  - id: showroom-map
+    name: Showroom & Listening Room Map
+    kind: page
+    route: /showrooms
+    regions:
+      - id: map-canvas
+        name: Interactive Regional Showroom Map
+      - id: sample-kit-drawer
+        name: Order Acoustic Material Sample Kit

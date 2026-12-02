@@ -1,0 +1,15 @@
+id: config-policy-admin
+name: Config Policy Admin UI
+kind: app
+form: admin
+tech: React / Vite
+home: studio-config-policy-admin
+depth: full
+depends_on:
+  - module:design-system-ui
+summary: Internal merchandising UI for authoring regional finish compatibility matrices and building code rules.
+does: >-
+  Allows merchandisers to publish structural, fire-rating, and electrical rules into Configurator API and
+  trigger live solver reloads.
+cites:
+  - studio-config-policy-admin:src/App.tsx#L1-40

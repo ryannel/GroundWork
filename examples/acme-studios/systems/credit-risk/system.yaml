@@ -1,0 +1,16 @@
+id: credit-risk
+name: Credit Risk & KYB Decisioning
+aka:
+  - Risk Engine
+  - KYB Underwriting
+domain: domain:payments-financing
+team: team:risk
+mapped: true
+summary: >-
+  Real-time checkout fraud scoring and asynchronous B2B architectural studio KYB verification & credit limit
+  underwriting.
+homes:
+  risk-decision-api:
+    repo: risk-decision-api
+  kyb-verification-worker:
+    repo: kyb-verification-worker

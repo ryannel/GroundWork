@@ -1,0 +1,22 @@
+id: trade-account-onboarding-kyb
+name: Architecture Firm KYB Trade Onboarding
+summary: >-
+  New architecture practice submits company registration and VAT ID for Dun & Bradstreet KYB verification to
+  unlock B2B trade pricing and net-60 credit.
+actor: actor:trade-architect
+steps:
+  - id: open-portal
+    label: Trade Architect opens B2B Trade Portal onboarding screen
+    ref: screen:trade-portal-web/trade-onboarding
+  - id: submit-kyb
+    label: Accounts API records B2B terms consent and requests credit/KYB screening
+    ref: handler:accounts-api/submit-trade-onboarding
+  - id: assess-risk
+    label: Risk Decision API evaluates company creditworthiness via Dun & Bradstreet
+    ref: handler:risk-decision-api/assess-trade-credit
+  - id: activate-trade
+    label: KYB Verification Worker activates verified trade tier on Accounts API
+    ref: handler:kyb-verification-worker/sync-kyb-status
+  - id: send-welcome
+    label: Notification Dispatcher processes SQS command to email trade welcome pack
+    ref: handler:notification-dispatcher/handle-send-command

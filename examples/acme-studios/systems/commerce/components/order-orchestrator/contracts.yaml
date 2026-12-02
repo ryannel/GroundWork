@@ -1,0 +1,10 @@
+subscriptions:
+  - id: on-order-created
+    message: message:order-events/order-created
+    group: order-orchestrator-v1
+  - id: on-shipment-dispatched
+    message: message:fulfillment-events/shipment-dispatched
+    group: order-orchestrator-v1
+  - id: on-order-cancelled
+    message: message:order-events/order-cancelled
+    group: order-orchestrator-v1

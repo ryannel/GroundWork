@@ -3,14 +3,86 @@ name: Fulfillment & Dispatch DB
 form: database
 tech: PostgreSQL 16
 owner: service:fulfillment-router
-summary: Tracks fulfillment orders, factory build queues, freight consignments, and installation appointments.
+summary: >-
+  Tracks fulfillment orders, factory build queues, DHL freight consignments, tracking milestones, and
+  installation appointments.
+data_classes:
+  - pii
+  - internal
+retention:
+  period: P5Y
+  basis: Delivery proof and warranty installation record
+  mechanism: archive
 records:
   - id: fulfillment-order-record
     kind: record
     table: fulfillment_orders
+    data_classes:
+      - pii
+      - internal
     fields:
-      - { id: f-id, name: id, type: uuid, db_type: uuid, required: true }
-      - { id: f-order-id, name: order_id, type: uuid, db_type: uuid, required: true }
-      - { id: f-channel, name: channel, type: string, db_type: text, required: true }
-      - { id: f-status, name: status, type: string, db_type: text, required: true }
-      - { id: f-consignment, name: freight_consignment_id, type: string, db_type: text, required: false }
+      - id: f-id
+        name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - id: f-order-id
+        name: order_id
+        type: uuid
+        db_type: uuid
+        required: true
+      - id: f-channel
+        name: channel
+        type:
+          enum:
+            - warehouse_parcel
+            - factory_freight
+        db_type: text
+        required: true
+      - id: f-status
+        name: status
+        type:
+          enum:
+            - queued
+            - in_production
+            - booked_freight
+            - dispatched
+            - delivered
+        db_type: text
+        required: true
+      - id: f-consignment
+        name: freight_consignment_id
+        type: string
+        db_type: text
+        required: false
+  - id: install-slot-record
+    kind: record
+    table: installation_appointments
+    data_classes:
+      - pii
+    fields:
+      - name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: order_id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: crew_region
+        type: string
+        db_type: text
+        required: true
+      - name: window_start
+        type: datetime
+        db_type: timestamptz
+        required: true
+      - name: status
+        type:
+          enum:
+            - scheduled
+            - en_route
+            - completed
+            - rescheduled
+        db_type: text
+        required: true

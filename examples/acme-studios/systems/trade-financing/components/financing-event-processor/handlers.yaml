@@ -1,0 +1,9 @@
+handlers:
+  - id: sync-trade-limit
+    trigger: subscription:financing-event-processor/on-trade-limit-updated
+    status: verified
+    summary: Updates trade account net-30 credit ceiling in Accounts API after KYB risk underwriting.
+    steps:
+      - id: update-account-tier
+        say: Update trade credit limit on account profile
+        call: endpoint:accounts-api/update-trade-status

@@ -1,0 +1,16 @@
+lifecycle: Apollo Subgraph stitching catalog products, pricing, and offers.
+zones:
+  - id: resolvers
+    name: Subgraph Resolvers
+    role: core
+    summary: DataLoader-batched REST calls to catalog and pricing services.
+    paths:
+      - src/resolvers
+start_here:
+  - path: src/resolvers/product.ts
+    symbol: productResolvers
+    why: Entity stitching across catalog, pricing, and offers.
+traps: []
+tasks:
+  - label: Run Catalog Subgraph tests
+    command: npm test --workspace=catalog-subgraph

@@ -1,0 +1,16 @@
+lifecycle: Go scheduling service matching postal codes to certified regional white-glove installation crews.
+zones:
+  - id: scheduler
+    name: Crew Slot Allocator
+    role: core
+    summary: Regional capacity and travel-time slot assignment.
+    paths:
+      - internal/schedule
+start_here:
+  - path: internal/schedule/book.go
+    symbol: BookInstallerSlot
+    why: Slot reservation handler.
+traps: []
+tasks:
+  - label: Run scheduler tests
+    command: go test ./...

@@ -3,8 +3,49 @@ interfaces:
     kind: rest
     known_from: implementation
     base_path: /v1
+    auth: Internal service JWT
     entries:
       - id: price-items
         method: POST
-        path: /price/quote
-        summary: Calculate net, tax, and trade-discounted pricing for a list of SKUs or BOM parts.
+        path: /prices/calculate
+        summary: Calculate authoritative regional prices, promotional discounts, and tax for line items or BOMs.
+        request: schema:pricing-engine/price-items-request
+        response: schema:pricing-engine/price-items-response
+schemas:
+  - id: price-items-request
+    kind: dto
+    fields:
+      - name: marketCode
+        type: string
+        required: true
+      - name: postalCode
+        type: string
+        required: false
+      - name: tradeTier
+        type: string
+        required: false
+      - name: promoCode
+        type: string
+        required: false
+      - name: items
+        type:
+          array: object
+        required: true
+  - id: price-items-response
+    kind: dto
+    fields:
+      - name: currency
+        type: string
+        required: true
+      - name: subtotalCents
+        type: integer
+        required: true
+      - name: discountCents
+        type: integer
+        required: true
+      - name: taxCents
+        type: integer
+        required: true
+      - name: totalCents
+        type: integer
+        required: true

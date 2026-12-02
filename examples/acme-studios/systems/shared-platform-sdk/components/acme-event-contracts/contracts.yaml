@@ -1,0 +1,8 @@
+interfaces:
+  - id: contracts-pkg
+    kind: sdk
+    known_from: implementation
+    entries:
+      - id: event-envelope
+        name: "@acme/event-contracts"
+        summary: CloudEvents v1.0 envelope and typed domain event codecs.

@@ -1,0 +1,10 @@
+screens:
+  - id: dispatch-board
+    name: Regional Dispatch & Crew Board
+    kind: page
+    route: /ops/dispatch
+    regions:
+      - id: consignment-queue
+        name: Active Freight Consignments
+      - id: crew-calendar
+        name: White-Glove Installer Schedule

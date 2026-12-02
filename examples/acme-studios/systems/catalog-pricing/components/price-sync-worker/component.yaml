@@ -1,0 +1,14 @@
+id: price-sync-worker
+name: ERP Price Sync Worker
+kind: service
+tech: Go
+home: price-sync-worker
+depth: full
+depends_on:
+  - module:acme-event-contracts
+summary: Scheduled worker syncing regional manufacturing costs and FX rates from Regional ERP into Pricing DB.
+does: >-
+  Pulls nightly raw-material cost sheets from Regional ERP, recalculates regional base prices, and emits
+  PriceListPublished.
+cites:
+  - price-sync-worker:cmd/worker/main.go#L1-50

@@ -1,0 +1,4 @@
+interactions:
+  - id: trigger-dispatch
+    "on": screen:ops-dispatch-web/dispatch-board
+    action: Mark freight consignment dispatched and notify customer

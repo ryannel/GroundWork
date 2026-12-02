@@ -1,17 +1,62 @@
 handlers:
+  - id: create-quote
+    trigger: endpoint:financing-api/create-quote
+    status: verified
+    summary: Checks active zero-APR subsidy offers and requests a financing quote session via Lender Gateway.
+    steps:
+      - id: check-subsidy
+        say: Check active financing subsidy offers
+        call: endpoint:offers-api/list-active-offers
+      - id: request-lender
+        say: Request lender quote session via Lender Gateway
+        call: endpoint:lender-gateway/quote-lender
+      - id: save-quote
+        say: Persist quoted financing session
+        write: schema:financing-db/financing-contract-record
+        to: store:financing-db
+      - id: respond
+        return: 201
   - id: authorize-order
     trigger: endpoint:financing-api/authorize-order
     status: verified
-    summary: Authorizes credit with Klarna Trade, persists contract, and emits FinancingApproved.
+    summary: >-
+      Locks credit authorization with lender via Lender Gateway, persists approved contract, and emits
+      FinancingApproved.
     steps:
-      - id: call-klarna
-        say: Authorize credit with Klarna Trade Finance
-        call: endpoint:klarna-trade/authorize-credit
-      - id: save-contract
-        say: Save financing contract
-        write: schema:financing-db/financing-contract
+      - id: read-contract
+        say: Load quoted financing session
+        read: schema:financing-db/financing-contract-record
+        from: store:financing-db
+      - id: commit-lender
+        say: Lock credit authorization with lender
+        call: endpoint:lender-gateway/commit-lender
+      - id: save-approved
+        say: Mark financing contract approved
+        write: schema:financing-db/financing-contract-record
+        to: store:financing-db
       - id: emit-approved
         say: Publish FinancingApproved event
         publish: message:financing-events/financing-approved
       - id: respond
-        return: 201
+        return: 200
+  - id: void-authorization
+    trigger: endpoint:financing-api/void-authorization
+    status: verified
+    summary: Voids lender credit authorization and emits FinancingVoided.
+    steps:
+      - id: read-contract
+        say: Load approved financing contract
+        read: schema:financing-db/financing-contract-record
+        from: store:financing-db
+      - id: void-lender
+        say: Void credit in Klarna Trade
+        call: endpoint:klarna-trade/void-credit
+      - id: update-voided
+        say: Mark contract voided
+        write: schema:financing-db/financing-contract-record
+        to: store:financing-db
+      - id: emit-voided
+        say: Publish FinancingVoided event
+        publish: message:financing-events/financing-voided
+      - id: respond
+        return: 200

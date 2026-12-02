@@ -1,0 +1,23 @@
+id: studio-geometry-sdk
+name: Studio Geometry SDK
+kind: module
+form: library
+tech: TypeScript / WASM
+home: studio-geometry-sdk
+depth: module-boundary
+summary: Shared parametric snap-grid geometry, acoustic panel layout math, and deterministic spec hashing library.
+does: >-
+  Provides pure-function 3D snap-grid coordinates, wall-panel collision checks, and canonical BOM spec hashing
+  shared across web and backend.
+public_modules:
+  - name: snapGrid
+    summary: 300mm modular acoustic frame coordinate snapping and alignment.
+  - name: specHash
+    summary: Canonical SHA-256 hashing of normalized parametric configurations.
+  - name: cadExport
+    summary: Lightweight 2D floorplan SVG and IFC footprint serializer.
+invariants:
+  - Must remain pure and deterministic with zero network or filesystem I/O.
+  - Must produce identical spec hashes in browser WASM and Node/Rust runtimes.
+cites:
+  - studio-geometry-sdk:src/index.ts#L1-45

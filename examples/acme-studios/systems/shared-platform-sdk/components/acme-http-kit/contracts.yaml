@@ -1,0 +1,8 @@
+interfaces:
+  - id: sdk-pkg
+    kind: sdk
+    known_from: implementation
+    entries:
+      - id: http-middleware
+        name: "@acme/http-kit"
+        summary: OTel tracing, mTLS client, and Idempotency-Key middleware.

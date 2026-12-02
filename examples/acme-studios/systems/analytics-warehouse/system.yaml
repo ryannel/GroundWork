@@ -1,0 +1,14 @@
+id: analytics-warehouse
+name: Commercial Analytics & Data Warehouse
+aka:
+  - BI Lakehouse
+  - Revenue Analytics
+domain: domain:platform-identity
+team: team:data-platform
+mapped: true
+summary: >-
+  Streams domain events across configurator, commerce, payments, financing, consultations, and fulfillment
+  into the Snowflake commercial warehouse for conversion funnel and margin reporting.
+homes:
+  event-lakehouse-ingestor:
+    repo: event-lakehouse-ingestor

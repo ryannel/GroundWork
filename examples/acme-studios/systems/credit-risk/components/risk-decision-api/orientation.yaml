@@ -1,0 +1,16 @@
+lifecycle: FastAPI scoring service invoked synchronously by Orders API before payment authorization.
+zones:
+  - id: scoring
+    name: Risk Scoring Model
+    role: core
+    summary: Feature rules and trade credit exposure checks.
+    paths:
+      - app/scoring
+start_here:
+  - path: app/scoring/engine.py
+    symbol: evaluate_order_risk
+    why: Order risk scoring pipeline.
+traps: []
+tasks:
+  - label: Run risk scoring tests
+    command: pytest

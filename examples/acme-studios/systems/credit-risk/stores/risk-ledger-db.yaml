@@ -1,0 +1,77 @@
+id: risk-ledger-db
+name: Credit Risk & KYB Ledger DB
+form: database
+tech: PostgreSQL 16
+owner: service:risk-decision-api
+summary: >-
+  Audit store of real-time checkout fraud scores, KYB verification dossiers, and approved B2B trade credit
+  limits.
+data_classes:
+  - pii
+  - financial
+retention:
+  period: P7Y
+  basis: AML/KYB regulatory audit retention
+  mechanism: archive
+records:
+  - id: risk-decision-record
+    kind: record
+    table: risk_decisions
+    data_classes:
+      - financial
+    fields:
+      - name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: order_id
+        type: uuid
+        db_type: uuid
+        required: false
+      - name: account_id
+        type: uuid
+        db_type: uuid
+        required: false
+      - name: score
+        type: integer
+        db_type: int4
+        required: true
+      - name: decision
+        type:
+          enum:
+            - approve
+            - manual_review
+            - decline
+        db_type: text
+        required: true
+  - id: kyb-dossier-record
+    kind: record
+    table: kyb_dossiers
+    data_classes:
+      - pii
+      - financial
+    fields:
+      - name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: account_id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: duns_number
+        type: string
+        db_type: text
+        required: true
+      - name: approved_credit_cents
+        type: integer
+        db_type: bigint
+        required: true
+      - name: status
+        type:
+          enum:
+            - verified
+            - rejected
+            - pending
+        db_type: text
+        required: true

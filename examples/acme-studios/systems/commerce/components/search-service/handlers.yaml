@@ -1,0 +1,33 @@
+handlers:
+  - id: search-catalog
+    trigger: endpoint:search-service/search-catalog
+    status: verified
+    summary: Executes hybrid BM25 + vector search against OpenSearch index.
+    steps:
+      - id: query-index
+        say: Query OpenSearch catalog documents
+        read: schema:search-index/catalog-doc
+        from: store:search-index
+      - id: respond
+        return: 200
+  - id: index-sku-update
+    trigger: subscription:search-service/on-sku-updated
+    status: verified
+    summary: Fetches enriched SKU detail from Catalog API and upserts search document.
+    steps:
+      - id: fetch-sku
+        say: Fetch enriched SKU metadata
+        call: endpoint:catalog-api/get-sku
+      - id: upsert-doc
+        say: Upsert document in OpenSearch index
+        write: schema:search-index/catalog-doc
+        to: store:search-index
+  - id: reindex-market-prices
+    trigger: subscription:search-service/on-price-published
+    status: verified
+    summary: Refreshes regional price facets in OpenSearch after nightly ERP price sync.
+    steps:
+      - id: bulk-update
+        say: Bulk update regional price fields in OpenSearch
+        write: schema:search-index/catalog-doc
+        to: store:search-index

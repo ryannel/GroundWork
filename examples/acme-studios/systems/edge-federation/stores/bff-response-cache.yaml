@@ -1,0 +1,30 @@
+id: bff-response-cache
+name: BFF GraphQL Response Cache
+form: cache
+tech: Redis 7
+owner: service:storefront-bff
+summary: >-
+  Caches persisted GraphQL query responses for catalog browse and pricing fragments with short market-scoped
+  TTLs.
+data_classes:
+  - public
+  - internal
+retention:
+  period: PT15M
+  basis: Edge response cache freshness
+  mechanism: ttl
+records:
+  - id: graphql-cache-entry
+    kind: record
+    data_classes:
+      - public
+    fields:
+      - name: query_hash
+        type: string
+        required: true
+      - name: market_code
+        type: string
+        required: true
+      - name: payload_json
+        type: object
+        required: true

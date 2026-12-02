@@ -1,0 +1,20 @@
+handlers:
+  - id: load-book-session
+    trigger: screen:booking-web/book-session
+    status: verified
+    summary: Loads localized booking form schema and available consultant slots.
+    steps:
+      - id: fetch-form
+        say: Load market booking form config
+        call: endpoint:forms-config-api/get-form-config
+      - id: fetch-slots
+        say: Load available showroom appointment slots
+        call: endpoint:consultations-api/list-slots
+  - id: on-confirm-booking
+    trigger: interaction:booking-web/confirm-booking
+    status: verified
+    summary: Submits consultation booking with optional saved 3D design to Consultations API.
+    steps:
+      - id: submit-booking
+        say: Create consultation booking
+        call: endpoint:consultations-api/create-booking

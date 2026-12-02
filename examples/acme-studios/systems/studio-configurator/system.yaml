@@ -1,11 +1,29 @@
 id: studio-configurator
 name: 3D Studio Configurator
+aka:
+  - Parametric Builder
+  - Studio CAD Engine
 domain: domain:configurator
 team: team:configurator
 mapped: true
-summary: Interactive 3D parametric builder for modular studio suites, structural validation, BOM generation, and photorealistic renders.
+summary: >-
+  Interactive 3D modular studio builder, CSP structural constraint solver, BOM calculator, policy admin, and
+  4K render pipeline.
+purpose: >-
+  Enables home customers and trade architects to design structurally valid acoustic suites and modular
+  workspaces, compute deterministic Bills of Materials, and generate shareable 4K renders.
 homes:
-  - repo: studio-configurator-web
-  - repo: studio-configurator-api
-  - repo: studio-bom-calculator
-  - repo: studio-render-worker
+  studio-configurator-web:
+    repo: studio-configurator-web
+  studio-configurator-api:
+    repo: studio-configurator-api
+  studio-bom-calculator:
+    repo: studio-bom-calculator
+  studio-render-worker:
+    repo: studio-render-worker
+  studio-constraint-solver:
+    repo: studio-constraint-solver
+  studio-config-policy-admin:
+    repo: studio-config-policy-admin
+  studio-geometry-sdk:
+    repo: studio-geometry-sdk

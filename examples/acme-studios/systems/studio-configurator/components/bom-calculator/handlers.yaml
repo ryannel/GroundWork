@@ -2,16 +2,23 @@ handlers:
   - id: calculate-bom
     trigger: endpoint:bom-calculator/calculate-bom
     status: verified
-    summary: Checks BOM Redis cache, expands structural parts against catalog SKUs, and caches result.
+    summary: >-
+      Checks BOM cache by spec hash; on miss fetches catalog part specs, computes deterministic BOM, and
+      caches result.
     steps:
       - id: check-cache
-        say: Look up cached BOM by config hash
-        read: schema:bom-cache/bom-cache-entry
-      - id: verify-skus
-        say: Verify part availability in Catalog API
-        call: endpoint:catalog-api/list-skus
-      - id: write-cache
-        say: Cache computed BOM
-        write: schema:bom-cache/bom-cache-entry
+        say: Check BOM Cache by canonical spec hash
+        read: schema:bom-cache/bom-snapshot
+        from: store:bom-cache
+      - id: cache-miss
+        if: BOM snapshot not in cache
+        then:
+          - id: fetch-catalog
+            say: Fetch active modular panel and hardware SKUs
+            call: endpoint:catalog-api/list-skus
+          - id: write-cache
+            say: Store computed BOM snapshot in Redis
+            write: schema:bom-cache/bom-snapshot
+            to: store:bom-cache
       - id: respond
         return: 200

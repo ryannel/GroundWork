@@ -1,0 +1,16 @@
+lifecycle: Versioned schema package checked in CI for backward compatibility.
+zones:
+  - id: schemas
+    name: Event Schemas
+    role: core
+    summary: CloudEvents envelope and domain event payload definitions.
+    paths:
+      - schemas
+start_here:
+  - path: schemas/envelope.json
+    symbol: CloudEventEnvelope
+    why: Required envelope metadata.
+traps: []
+tasks:
+  - label: Validate event schemas
+    command: npm run validate --workspace=acme-event-contracts

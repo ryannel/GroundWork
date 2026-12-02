@@ -2,16 +2,36 @@ handlers:
   - id: create-booking
     trigger: endpoint:consultations-api/create-booking
     status: verified
-    summary: Checks showroom quote context, stores booking, and publishes ConsultationBooked.
+    summary: >-
+      Checks Showroom POS for existing walk-in quotes, verifies optional 3D design, saves booking, and emits
+      ConsultationBooked.
     steps:
-      - id: lookup-pos
-        say: Check existing showroom quote in POS
+      - id: check-pos
+        say: Lookup existing walk-in quote in Showroom POS
         call: endpoint:showroom-pos/lookup-quote
+      - id: verify-design
+        if: booking references a saved 3D designId
+        then:
+          - id: fetch-design
+            say: Verify saved 3D studio design
+            call: endpoint:configurator-api/get-design
       - id: save-booking
-        say: Persist consultation booking
-        write: schema:consultations-db/booking-record
+        say: Persist consultation appointment
+        write: schema:consultations-db/consultation-record
+        to: store:consultations-db
       - id: emit-booked
-        say: Emit ConsultationBooked event
+        say: Publish ConsultationBooked event
         publish: message:lead-events/consultation-booked
       - id: respond
         return: 201
+  - id: list-slots
+    trigger: endpoint:consultations-api/list-slots
+    status: verified
+    summary: Queries booked consultations for a showroom to compute open appointment slots.
+    steps:
+      - id: read-bookings
+        say: Read existing bookings for showroom
+        read: schema:consultations-db/consultation-record
+        from: store:consultations-db
+      - id: respond
+        return: 200

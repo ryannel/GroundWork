@@ -2,11 +2,36 @@ handlers:
   - id: sync-booking
     trigger: subscription:crm-sync-worker/on-consultation-booked
     status: verified
-    summary: Upserts lead and creates sales opportunity in Salesforce.
+    summary: Upserts Salesforce Lead and creates Studio Build Opportunity linked to the saved 3D design.
     steps:
-      - id: upsert-sf-lead
-        say: Upsert Salesforce Lead
+      - id: read-booking
+        say: Load consultation details
+        read: schema:consultations-db/consultation-record
+        from: store:consultations-db
+      - id: retry-sf
+        retry:
+          times: 3
+          description: Retry transient Salesforce API 5xx/429
+        steps:
+          - id: upsert-lead
+            say: Upsert Lead in Salesforce CRM
+            call: endpoint:salesforce-crm/upsert-lead
+          - id: create-opp
+            say: Create Opportunity in Salesforce CRM
+            call: endpoint:salesforce-crm/create-opportunity
+  - id: sync-lead
+    trigger: subscription:crm-sync-worker/on-lead-captured
+    status: verified
+    summary: Upserts omnichannel web or sample-kit lead into Salesforce CRM and stamps sync timestamp.
+    steps:
+      - id: read-lead
+        say: Load lead record from Leads DB
+        read: schema:leads-db/lead-record
+        from: store:leads-db
+      - id: upsert-lead
+        say: Upsert Lead in Salesforce CRM
         call: endpoint:salesforce-crm/upsert-lead
-      - id: create-sf-opp
-        say: Create Salesforce Opportunity
-        call: endpoint:salesforce-crm/create-opportunity
+      - id: mark-synced
+        say: Stamp crm_synced_at in Leads DB
+        write: schema:leads-db/lead-record
+        to: store:leads-db

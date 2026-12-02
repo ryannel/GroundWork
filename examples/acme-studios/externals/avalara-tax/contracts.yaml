@@ -1,0 +1,44 @@
+interfaces:
+  - id: rest-api
+    kind: rest
+    known_from: vendor-doc
+    auth: HTTP Basic (account + license key)
+    entries:
+      - id: calculate-tax
+        method: POST
+        path: /api/v2/transactions/create
+        summary: >-
+          Calculate line-level VAT or sales tax based on ship-to address, SKU tax codes, and B2B VAT
+          exemption.
+        request: schema:avalara-tax/tax-calc-request
+        response: schema:avalara-tax/tax-calc-response
+schemas:
+  - id: tax-calc-request
+    kind: dto
+    fields:
+      - name: market_code
+        type: string
+        required: true
+      - name: postal_code
+        type: string
+        required: true
+      - name: vat_number
+        type: string
+        required: false
+      - name: lines
+        type:
+          array: object
+        required: true
+  - id: tax-calc-response
+    kind: dto
+    fields:
+      - name: total_tax_cents
+        type: integer
+        required: true
+      - name: reverse_charge_applied
+        type: boolean
+        required: true
+      - name: line_taxes
+        type:
+          array: object
+        required: true

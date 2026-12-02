@@ -1,0 +1,27 @@
+lifecycle: >-
+  Fastify API orchestrating 3D design saves through Constraint Solver -> BOM Calculator -> Pricing Engine ->
+  Designs DB + Render Worker.
+zones:
+  - id: routes
+    name: HTTP Route Handlers
+    role: contract
+    summary: Design CRUD and merchandiser policy endpoints.
+    paths:
+      - src/routes
+  - id: orchestration
+    name: Design Validation Pipeline
+    role: core
+    summary: Sequences constraint check, BOM calculation, and pricing.
+    paths:
+      - src/services/designPipeline.ts
+start_here:
+  - path: src/services/designPipeline.ts
+    symbol: saveValidatedDesign
+    why: Full validation + BOM + pricing orchestration.
+traps:
+  - title: Locked designs are immutable
+    detail: Once status reaches locked_for_order, edits must clone into a new designId.
+    cite: studio-configurator-api:src/services/designPipeline.ts#L88-105
+tasks:
+  - label: Run Configurator API tests
+    command: npm test --workspace=studio-configurator-api

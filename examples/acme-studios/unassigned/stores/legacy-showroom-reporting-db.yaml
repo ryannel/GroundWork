@@ -4,3 +4,10 @@ form: database
 tech: SQL Server 2019
 owner: unknown
 summary: Read-only BI mirror fed by legacy showroom ETL jobs; no confirmed owning engineering team.
+data_classes:
+  - internal
+  - financial
+retention:
+  period: P7Y
+  basis: Legacy regional accounting archive
+  mechanism: archive

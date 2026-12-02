@@ -1,0 +1,16 @@
+id: design-system-ui
+name: Acme Design System UI
+kind: module
+form: library
+tech: React / TypeScript / Tailwind
+home: design-system-ui
+depth: module-boundary
+infrastructure: true
+summary: >-
+  Shared React component library, typography tokens, and accessible form primitives consumed by all Acme
+  Studios web and admin applications.
+does: >-
+  Provides design tokens, accessible modals, currency formatters, and acoustic swatch pickers across
+  storefront, configurator, checkout, and admin apps.
+cites:
+  - design-system-ui:src/index.ts#L1-40

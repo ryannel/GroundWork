@@ -1,0 +1,71 @@
+id: leads-db
+name: Omnichannel Leads & Forms DB
+form: database
+tech: PostgreSQL 16
+owner: service:lead-ingestion-api
+summary: Stores incoming web inquiry leads, sample-kit requests, market form configurations, and CRM sync status.
+data_classes:
+  - pii
+retention:
+  period: P2Y
+  basis: GDPR marketing lead retention policy
+  mechanism: anonymise
+  job: job:lead-ingestion-api/anonymise-expired-leads
+records:
+  - id: lead-record
+    kind: record
+    table: leads
+    data_classes:
+      - pii
+    fields:
+      - name: id
+        type: uuid
+        db_type: uuid
+        required: true
+      - name: email
+        type: string
+        db_type: text
+        required: true
+      - name: market_code
+        type: string
+        db_type: text
+        required: true
+      - name: channel
+        type:
+          enum:
+            - web_form
+            - sample_kit
+            - showroom_walkin
+            - trade_referral
+        db_type: text
+        required: true
+      - name: design_id
+        type: uuid
+        db_type: uuid
+        required: false
+      - name: crm_synced_at
+        type: datetime
+        db_type: timestamptz
+        required: false
+  - id: form-config-record
+    kind: record
+    table: market_form_configs
+    data_classes:
+      - internal
+    fields:
+      - name: form_slug
+        type: string
+        db_type: text
+        required: true
+      - name: market_code
+        type: string
+        db_type: text
+        required: true
+      - name: fields_schema_json
+        type: object
+        db_type: jsonb
+        required: true
+      - name: consent_doc_slug
+        type: string
+        db_type: text
+        required: true

@@ -1,0 +1,4 @@
+interactions:
+  - id: submit-offer
+    "on": screen:offers-admin-web/campaign-editor
+    action: Publish commercial offer to target market

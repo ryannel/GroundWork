@@ -1,0 +1,14 @@
+id: lender-gateway
+name: Multi-Lender Integration Gateway
+kind: service
+tech: Kotlin / Spring Boot
+home: lender-gateway
+depth: full
+summary: >-
+  Unified bank and trade-finance adapter routing requests to Klarna Trade (B2B net-30) and Nordic Bank Finance
+  (consumer installments).
+does: >-
+  Translates canonical Acme financing DTOs into lender-specific REST protocols with per-lender circuit
+  breakers and mTLS.
+cites:
+  - lender-gateway:src/main/kotlin/com/acme/lenders/LenderGatewayApp.kt#L1-50

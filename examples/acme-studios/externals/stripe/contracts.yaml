@@ -2,16 +2,116 @@ interfaces:
   - id: rest-api
     kind: rest
     known_from: vendor-doc
+    auth: Stripe secret API key (Bearer)
     entries:
       - id: create-payment-intent
         method: POST
         path: /v1/payment_intents
-        summary: Create and authorize a payment intent for checkout.
+        summary: Create and authorize a card, Apple Pay, or SEPA payment intent for checkout.
+        idempotent: true
+        request: schema:stripe/payment-intent-request
+        response: schema:stripe/payment-intent-response
+        errors:
+          - status: 402
+            when: Card declined or insufficient funds
+          - status: 429
+            when: Stripe API rate limit exceeded
       - id: capture-payment
         method: POST
         path: /v1/payment_intents/{id}/capture
-        summary: Capture authorized funds when shipment dispatches.
+        summary: Capture authorized funds incrementally or in full when a shipment group dispatches.
+        idempotent: true
+        request: schema:stripe/capture-request
+        response: schema:stripe/payment-intent-response
       - id: refund-payment
         method: POST
         path: /v1/refunds
-        summary: Issue a full or partial refund.
+        summary: Issue a full or partial refund for a cancelled or adjusted order.
+        idempotent: true
+        request: schema:stripe/refund-request
+        response: schema:stripe/refund-response
+      - id: list-balance-transactions
+        method: GET
+        path: /v1/balance_transactions
+        summary: List settled balance transactions for nightly payout reconciliation.
+        response: schema:stripe/balance-transactions-response
+schemas:
+  - id: payment-intent-request
+    kind: dto
+    fields:
+      - name: amount
+        type: integer
+        required: true
+        summary: Amount in minor currency units (cents).
+      - name: currency
+        type: string
+        required: true
+      - name: capture_method
+        type:
+          enum:
+            - manual
+            - automatic
+        required: true
+      - name: order_id
+        type: string
+        required: true
+  - id: payment-intent-response
+    kind: dto
+    fields:
+      - name: id
+        type: string
+        required: true
+      - name: status
+        type:
+          enum:
+            - requires_capture
+            - succeeded
+            - canceled
+            - requires_payment_method
+        required: true
+      - name: amount_capturable
+        type: integer
+        required: true
+      - name: amount_received
+        type: integer
+        required: true
+  - id: capture-request
+    kind: dto
+    fields:
+      - name: amount_to_capture
+        type: integer
+        required: true
+  - id: refund-request
+    kind: dto
+    fields:
+      - name: payment_intent
+        type: string
+        required: true
+      - name: amount
+        type: integer
+        required: false
+      - name: reason
+        type: string
+        required: false
+  - id: refund-response
+    kind: dto
+    fields:
+      - name: id
+        type: string
+        required: true
+      - name: status
+        type: string
+        required: true
+      - name: amount
+        type: integer
+        required: true
+  - id: balance-transactions-response
+    kind: dto
+    fields:
+      - name: data
+        type:
+          array: object
+        required: true
+      - name: has_more
+        type: boolean
+        required: true

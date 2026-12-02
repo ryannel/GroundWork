@@ -1,10 +1,24 @@
 id: catalog-pricing
-name: Catalog, Pricing & Offers
+name: Catalog, Enrichment & Pricing
+aka:
+  - Assortment & Price
+  - Merchandising Backbone
 domain: domain:catalog-pricing
 team: team:catalog-pricing
 mapped: true
-summary: Regional SKU catalog, material finishes, multi-currency pricing, trade tier rules, and promotional bundles.
+summary: >-
+  Regional SKU assortment, acoustic/material enrichment, dynamic market pricing, ERP cost sync, promotions
+  evaluation, and tax calculation.
 homes:
-  - repo: catalog-api
-  - repo: pricing-engine
-  - repo: promotions-api
+  catalog-api:
+    repo: catalog-api
+  pricing-engine:
+    repo: pricing-engine
+  promotions-api:
+    repo: promotions-api
+  media-enrichment-service:
+    repo: media-enrichment-service
+  price-sync-worker:
+    repo: price-sync-worker
+  tax-facade:
+    repo: tax-facade

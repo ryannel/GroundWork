@@ -1,0 +1,40 @@
+id: notification-queue
+name: Transactional Notification Command Queue
+form: queue
+tech: AWS SQS
+owner: service:notification-dispatcher
+summary: >-
+  Direct command queue for ad-hoc transactional notifications such as KYB trade activation and passwordless
+  links.
+data_classes:
+  - pii
+retention:
+  period: P4D
+  basis: SQS delivery retry window
+  mechanism: hard-delete
+messages:
+  - id: send-notification
+    name: SendNotificationCommand
+    semantics: command
+    summary: Requests immediate email or SMS delivery using a registered template key.
+    data_classes:
+      - pii
+    schema:
+      id: send-notification-payload
+      kind: payload
+      fields:
+        - name: template_key
+          type: string
+          required: true
+        - name: channel
+          type:
+            enum:
+              - email
+              - sms
+          required: true
+        - name: recipient
+          type: string
+          required: true
+        - name: variables
+          type: object
+          required: true

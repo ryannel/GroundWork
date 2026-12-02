@@ -1,0 +1,14 @@
+id: lead-ingestion-api
+name: Omnichannel Lead Ingestion API
+kind: service
+tech: TypeScript / Fastify
+home: lead-ingestion-api
+depth: full
+summary: >-
+  Unified lead capture API for web inquiries, acoustic sample-kit orders, and trade partner referrals, plus
+  GDPR lead anonymisation.
+does: >-
+  Validates incoming lead payloads against Forms Config API, records GDPR consent, persists leads, and emits
+  LeadCaptured.
+cites:
+  - lead-ingestion-api:src/server.ts#L1-50

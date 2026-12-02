@@ -1,0 +1,11 @@
+interfaces:
+  - id: graphql-v1
+    kind: graphql
+    known_from: implementation
+    base_path: /graphql
+    auth: Internal supergraph token
+    entries:
+      - id: resolve-catalog
+        operation: query
+        name: resolveCatalog
+        summary: Resolve product entities stitched with live pricing and active market offers.

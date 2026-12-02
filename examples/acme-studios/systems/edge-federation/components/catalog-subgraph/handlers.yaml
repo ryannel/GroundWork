@@ -1,0 +1,25 @@
+handlers:
+  - id: resolve-catalog
+    trigger: endpoint:catalog-subgraph/resolve-catalog
+    status: verified
+    summary: Fans out in parallel to Catalog API, Pricing Engine, and Offers API.
+    steps:
+      - id: fanout-catalog
+        parallel:
+          - lane: call-catalog
+            steps:
+              - id: call-catalog
+                say: Fetch products from Catalog API
+                call: endpoint:catalog-api/list-products
+          - lane: call-pricing
+            steps:
+              - id: call-pricing
+                say: Resolve market pricing from Pricing Engine
+                call: endpoint:pricing-engine/quote-price
+          - lane: call-offers
+            steps:
+              - id: call-offers
+                say: Resolve active commercial offers from Offers API
+                call: endpoint:offers-api/resolve-offers
+      - id: respond
+        return: 200

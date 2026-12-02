@@ -2,12 +2,84 @@ interfaces:
   - id: erp-rest
     kind: rest
     known_from: consumer-observed
+    auth: mTLS + Partner API Key
     entries:
       - id: reserve-warehouse-stock
         method: POST
         path: /erp/v2/stock/reservations
         summary: Place a 48-hour hold on ready-to-ship regional warehouse stock.
+        idempotent: true
+        request: schema:regional-erp/stock-hold-request
+        response: schema:regional-erp/stock-hold-response
+      - id: release-warehouse-stock
+        method: DELETE
+        path: /erp/v2/stock/reservations/{holdId}
+        summary: Release an expired or cancelled 48-hour warehouse stock hold.
+        idempotent: true
       - id: submit-build-order
         method: POST
         path: /erp/v2/manufacturing/orders
         summary: Queue a custom studio BOM for regional factory production.
+        idempotent: true
+        request: schema:regional-erp/build-order-request
+        response: schema:regional-erp/build-order-response
+      - id: get-cost-sheet
+        method: GET
+        path: /erp/v2/pricing/cost-sheet
+        summary: Export nightly raw-material and SKU manufacturing cost sheets per region.
+        response: schema:regional-erp/cost-sheet-response
+schemas:
+  - id: stock-hold-request
+    kind: dto
+    fields:
+      - name: order_id
+        type: uuid
+        required: true
+      - name: market_code
+        type: string
+        required: true
+      - name: lines
+        type:
+          array: object
+        required: true
+  - id: stock-hold-response
+    kind: dto
+    fields:
+      - name: hold_id
+        type: string
+        required: true
+      - name: expires_at
+        type: datetime
+        required: true
+  - id: build-order-request
+    kind: dto
+    fields:
+      - name: order_id
+        type: uuid
+        required: true
+      - name: bom_hash
+        type: string
+        required: true
+      - name: parts
+        type:
+          array: object
+        required: true
+  - id: build-order-response
+    kind: dto
+    fields:
+      - name: factory_work_order_id
+        type: string
+        required: true
+      - name: estimated_completion_date
+        type: string
+        required: true
+  - id: cost-sheet-response
+    kind: dto
+    fields:
+      - name: effective_date
+        type: string
+        required: true
+      - name: sku_costs
+        type:
+          array: object
+        required: true

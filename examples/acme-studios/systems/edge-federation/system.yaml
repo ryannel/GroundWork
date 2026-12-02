@@ -1,8 +1,21 @@
 id: edge-federation
-name: Edge Gateway & Federation
+name: Edge Federation & Design System
+aka:
+  - GraphQL Supergraph
+  - Storefront BFF
+  - Web Platform
 domain: domain:platform-identity
 team: team:platform
 mapped: true
-summary: Federated GraphQL supergraph and Storefront BFF unifying catalog, pricing, configurator, cart, and account reads.
+summary: >-
+  Apollo Federation GraphQL supergraph router, domain subgraphs (catalog and commerce), edge response cache,
+  and the shared Acme React design system.
 homes:
-  - repo: graphql-supergraph
+  storefront-bff:
+    repo: storefront-bff
+  catalog-subgraph:
+    repo: catalog-subgraph
+  commerce-subgraph:
+    repo: commerce-subgraph
+  design-system-ui:
+    repo: design-system-ui

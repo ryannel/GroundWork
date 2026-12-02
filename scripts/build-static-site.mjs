@@ -18,8 +18,16 @@ execFileSync("npm", ["--workspace", "@groundwork/ui", "run", "build"], {
 console.log("2/3 Assembling static site in site/dist/...");
 fs.rmSync(SITE_DIST, { recursive: true, force: true });
 fs.mkdirSync(DEMO_DIST, { recursive: true });
-fs.copyFileSync(path.join(SITE_SRC, "index.html"), path.join(SITE_DIST, "index.html"));
-fs.copyFileSync(path.join(SITE_SRC, "styles.css"), path.join(SITE_DIST, "styles.css"));
+for (const entry of fs.readdirSync(SITE_SRC, { withFileTypes: true })) {
+  if (entry.name === "dist") continue;
+  const srcPath = path.join(SITE_SRC, entry.name);
+  const destPath = path.join(SITE_DIST, entry.name);
+  if (entry.isDirectory()) {
+    fs.cpSync(srcPath, destPath, { recursive: true });
+  } else {
+    fs.copyFileSync(srcPath, destPath);
+  }
+}
 fs.copyFileSync(path.join(REPO_ROOT, "packages/ui/public/favicon.svg"), path.join(SITE_DIST, "favicon.svg"));
 fs.cpSync(UI_DIST, DEMO_DIST, { recursive: true });
 fs.writeFileSync(path.join(SITE_DIST, ".nojekyll"), "", "utf8");

@@ -1,0 +1,35 @@
+procedures:
+  - id: render-and-upload
+    summary: Loads design spec, runs headless ray-tracer, uploads 4K assets to S3, and emits RenderCompleted.
+    steps:
+      - id: load-design
+        say: Load saved design geometry
+        read: schema:designs-db/design-record
+        from: store:designs-db
+      - id: upload-s3
+        say: Upload 4K PNG and CAD package to S3 bucket
+        write: schema:renders-bucket/render-artifact
+        to: store:renders-bucket
+      - id: emit-done
+        say: Publish RenderCompleted event
+        publish: message:design-events/render-completed
+handlers:
+  - id: enqueue-render
+    trigger: endpoint:render-worker/enqueue-render
+    status: verified
+    summary: Validates render request and kicks off GPU render pipeline.
+    steps:
+      - id: run-render
+        say: Execute render and upload pipeline
+        run: procedure:render-worker/render-and-upload
+        async: true
+      - id: respond
+        return: 202
+  - id: handle-design-saved
+    trigger: subscription:render-worker/on-design-saved
+    status: verified
+    summary: Automatically renders hero isometric preview whenever a new studio design is saved.
+    steps:
+      - id: run-render
+        say: Generate preview render for saved design
+        run: procedure:render-worker/render-and-upload

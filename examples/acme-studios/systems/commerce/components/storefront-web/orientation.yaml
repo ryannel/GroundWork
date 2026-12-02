@@ -1,0 +1,22 @@
+lifecycle: Next.js App Router storefront communicating exclusively through Storefront BFF GraphQL supergraph.
+zones:
+  - id: pdp
+    name: Product Detail Pages
+    role: feature
+    summary: SSR product specs, acoustic datasheets, and add-to-cart.
+    paths:
+      - src/app/products
+  - id: catalog
+    name: Faceted Search UI
+    role: feature
+    summary: Filterable catalog grid powered by Search Service.
+    paths:
+      - src/app/catalog
+start_here:
+  - path: src/app/products/[slug]/page.tsx
+    symbol: ProductDetailPage
+    why: Main PDP data fetching and hydration.
+traps: []
+tasks:
+  - label: Start Storefront dev server
+    command: npm run dev --workspace=storefront-web

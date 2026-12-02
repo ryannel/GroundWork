@@ -1,0 +1,32 @@
+handlers:
+  - id: exchange-session
+    trigger: endpoint:session-auth-gateway/exchange-session
+    status: verified
+    summary: Validates Okta CIAM userinfo, persists session in Sessions Redis, and returns session cookie metadata.
+    steps:
+      - id: fetch-userinfo
+        say: Fetch OIDC profile from Okta CIAM
+        call: endpoint:okta-ciam/get-userinfo
+      - id: store-session
+        say: Write encrypted session to Sessions Redis
+        write: schema:sessions-redis/session-entry
+        to: store:sessions-redis
+      - id: respond
+        return: 200
+  - id: verify-session
+    trigger: endpoint:session-auth-gateway/verify-session
+    status: verified
+    summary: Reads session entry from Sessions Redis and falls back to Okta introspection on cache miss.
+    steps:
+      - id: read-session
+        say: Read session from Sessions Redis
+        read: schema:sessions-redis/session-entry
+        from: store:sessions-redis
+      - id: on-miss
+        if: session token requires fresh introspection
+        then:
+          - id: introspect
+            say: Introspect bearer token at Okta CIAM
+            call: endpoint:okta-ciam/introspect-token
+      - id: respond
+        return: 200

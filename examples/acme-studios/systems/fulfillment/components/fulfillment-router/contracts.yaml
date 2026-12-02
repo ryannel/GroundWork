@@ -3,13 +3,38 @@ interfaces:
     kind: rest
     known_from: implementation
     base_path: /v1
+    auth: Internal service JWT or Ops JWT
     entries:
       - id: get-fulfillment-status
         method: GET
         path: /fulfillments/{orderId}
-        summary: Return fulfillment state, freight tracking, and installation appointment for an order.
+        summary: Retrieve fulfillment pipeline status, tracking numbers, and installation window for an order.
+        response: schema:fulfillment-router/fulfillment-status-response
+      - id: dispatch-consignment
+        method: POST
+        path: /fulfillments/{orderId}/dispatch
+        summary: Manually mark a fulfillment order dispatched from Ops Dispatch console and emit ShipmentDispatched.
+        response: schema:fulfillment-router/fulfillment-status-response
 subscriptions:
   - id: on-order-created
-    topic: topic:order-events
     message: message:order-events/order-created
-    summary: Initiates warehouse pick or factory build routing for new orders.
+    group: fulfillment-router-v1
+    delivery:
+      retries: 5
+      dead_letter: fulfillment-router-dlq
+schemas:
+  - id: fulfillment-status-response
+    kind: dto
+    fields:
+      - name: orderId
+        type: uuid
+        required: true
+      - name: status
+        type: string
+        required: true
+      - name: consignmentId
+        type: string
+        required: false
+      - name: installationWindow
+        type: datetime
+        required: false
