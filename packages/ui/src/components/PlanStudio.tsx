@@ -10,9 +10,12 @@ import {
   ListChecks,
   MessageSquarePlus,
   Monitor,
+  Moon,
   Palette,
   ShieldCheck,
   Smartphone,
+  Sun,
+  Upload,
   Workflow,
   XCircle,
 } from "lucide-react";
@@ -20,6 +23,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { EntityNavOptions } from "../router";
 import type { LoadedComponent, LoadedPlanPayload, ScreenBlueprintPayload, ScreensApiResponse, SpacePayload } from "../types";
 import { FlowWalkthrough } from "./FlowWalkthrough";
+import { ProgramBoard } from "./ProgramBoard";
 import { EntityLink } from "./shared/EntityLink";
 import { InteractiveViewport, type ContentBounds } from "./shared/InteractiveViewport";
 import { ScreenWireframeCard } from "./shared/ScreensExplorer";
@@ -387,9 +391,30 @@ export function PlanStudio({
   const [selectedNode, setSelectedNode] = useState<string | null>(null);
 
   // Design prototype state
+  const [activeScreenIdx, setActiveScreenIdx] = useState(0);
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
+  const [protoTheme, setProtoTheme] = useState<"light" | "dark">("light");
   const [xray, setXray] = useState(true);
   const [activeState, setActiveState] = useState("default");
+  const [compareBaseline, setCompareBaseline] = useState(false);
+  const [uploadingBaseline, setUploadingBaseline] = useState(false);
+
+  // Execution view mode
+  const [execView, setExecView] = useState<"board" | "dag" | "table">("board");
+
+  // Listen for clickable Architecture X-Ray clicks inside prototype iframe
+  useEffect(() => {
+    const onMsg = (ev: MessageEvent) => {
+      if (ev.data && typeof ev.data === "object" && ev.data.type === "gw:xray-click" && typeof ev.data.target === "string") {
+        const target = ev.data.target as string;
+        if (target.includes(":")) {
+          onOpenEntity(target, undefined, plan.id);
+        }
+      }
+    };
+    window.addEventListener("message", onMsg);
+    return () => window.removeEventListener("message", onMsg);
+  }, [onOpenEntity, plan.id]);
 
   // Inline review form
   const [reviewTarget, setReviewTarget] = useState(plan.diff[0]?.entity_id ?? plan.id);
@@ -450,10 +475,44 @@ export function PlanStudio({
     }
   };
 
-  const firstScreen = plan.design?.screens[0];
-  const protoUrl = firstScreen
-    ? buildPrototypeUrl(space.workspace.id, space.project_id, plan.slug, firstScreen.prototype, xray, activeState)
+  const designScreens = plan.design?.screens ?? [];
+  const activeScreen = designScreens[Math.min(activeScreenIdx, Math.max(0, designScreens.length - 1))];
+  const wsQuery = `workspace=${encodeURIComponent(space.workspace.id)}${space.project_id ? `&project=${encodeURIComponent(space.project_id)}` : ""}&plan=${encodeURIComponent(plan.slug)}`;
+  const protoUrl = activeScreen
+    ? buildPrototypeUrl(space.workspace.id, space.project_id, plan.slug, activeScreen.prototype, xray, activeState, protoTheme)
     : null;
+  const baselineUrl = activeScreen?.baseline
+    ? `/api/plan-asset?${wsQuery}&file=${encodeURIComponent(activeScreen.baseline)}`
+    : null;
+
+  const uploadBaselineFile = async (file: File) => {
+    if (!activeScreen) return;
+    setUploadingBaseline(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsDataURL(file);
+      });
+      await fetch("/api/plan-asset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          workspace: space.workspace.id,
+          project: space.project_id ?? undefined,
+          plan_slug: plan.slug,
+          screen_id: activeScreen.screen,
+          data_url: dataUrl,
+        }),
+      });
+      onRefresh();
+    } finally {
+      setUploadingBaseline(false);
+    }
+  };
+
+  const compiledTokens = plan.compiled_tokens ?? space.design_system?.tokens ?? [];
 
   return (
     <div className="studio-shell">
@@ -620,7 +679,8 @@ export function PlanStudio({
                   <div className="stat-label">2. Design</div>
                   <div className="stat-value" style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                     <span>
-                      {plan.design?.screens.length ?? 0} {(plan.design?.screens.length ?? 0) === 1 ? "screen" : "screens"}
+                      {designScreens.length} {designScreens.length === 1 ? "screen" : "screens"}
+                      {(plan.design?.artifacts?.length ?? 0) > 0 ? ` · ${plan.design!.artifacts!.length} artifacts` : ""}
                     </span>
                     <ArrowRight size={15} color="var(--accent)" />
                   </div>
@@ -644,12 +704,79 @@ export function PlanStudio({
               <div className="grid-2">
                 <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
                   <div className="section-card">
-                    <div className="section-title">Problem &amp; Why</div>
+                    <div className="section-title">Scope &amp; Problem</div>
                     <p style={{ margin: "0 0 8px 0", fontSize: 13.5, lineHeight: 1.55 }}>{plan.manifest.problem.summary}</p>
                     {plan.manifest.problem.why && (
-                      <p style={{ margin: 0, fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.5 }}>{plan.manifest.problem.why}</p>
+                      <p style={{ margin: "0 0 10px 0", fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.5 }}>{plan.manifest.problem.why}</p>
+                    )}
+                    {(plan.manifest.problem.outcomes?.length ?? 0) > 0 && (
+                      <div style={{ marginTop: 8 }}>
+                        <div style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", color: "var(--emerald)", marginBottom: 4 }}>In-Scope Outcomes</div>
+                        <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, lineHeight: 1.5 }}>
+                          {plan.manifest.problem.outcomes!.map((o, i) => <li key={i}>{o}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                    {(plan.manifest.problem.must_not_change?.length ?? 0) > 0 && (
+                      <div style={{ marginTop: 8 }}>
+                        <div style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", color: "var(--amber)", marginBottom: 4 }}>Must Not Change (Invariants)</div>
+                        <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, lineHeight: 1.5 }}>
+                          {plan.manifest.problem.must_not_change!.map((m, i) => <li key={i}>{m}</li>)}
+                        </ul>
+                      </div>
+                    )}
+                    {(plan.manifest.problem.non_goals?.length ?? 0) > 0 && (
+                      <div style={{ marginTop: 8 }}>
+                        <div style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", color: "var(--text-faint)", marginBottom: 4 }}>Non-Goals</div>
+                        <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.5 }}>
+                          {plan.manifest.problem.non_goals!.map((ng, i) => <li key={i}>{ng}</li>)}
+                        </ul>
+                      </div>
                     )}
                   </div>
+
+                  {(plan.manifest.decisions?.length ?? 0) > 0 && (
+                    <div className="section-card">
+                      <div className="section-title">Decision Records ({plan.manifest.decisions!.length})</div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                        {plan.manifest.decisions!.map((d) => (
+                          <div key={d.id} style={{ padding: "8px 10px", border: "1px solid var(--border)", borderRadius: 8, background: "var(--surface-muted)" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                              <span style={{ fontWeight: 700, fontSize: 13 }}>{d.title}</span>
+                              <div style={{ display: "flex", gap: 4 }}>
+                                {d.reversibility && (
+                                  <span className={`badge ${d.reversibility === "one-way" ? "rose" : "teal"}`} style={{ fontSize: 10 }}>
+                                    {d.reversibility}
+                                  </span>
+                                )}
+                                <span className="badge indigo" style={{ fontSize: 10 }}>{d.status}</span>
+                              </div>
+                            </div>
+                            {d.choice && <div style={{ fontSize: 12.5, marginTop: 4 }}>{d.choice}</div>}
+                            {d.rationale && <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 3 }}>{d.rationale}</div>}
+                            {(d.rejected?.length ?? 0) > 0 && (
+                              <div style={{ marginTop: 6, fontSize: 11.5, color: "var(--text-muted)" }}>
+                                <strong>Rejected:</strong>{" "}
+                                {d.rejected!.map((r, i) => (
+                                  <span key={i}>
+                                    {i > 0 ? " · " : ""}
+                                    <code>{r.option}</code> ({r.why_not})
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                            {(d.affects?.length ?? 0) > 0 && (
+                              <div style={{ display: "flex", gap: 5, flexWrap: "wrap", marginTop: 6 }}>
+                                {d.affects!.map((a) => (
+                                  <EntityLink key={a} id={a} variant="neutral" onOpen={(id) => onOpenEntity(id, undefined, plan.id)} />
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   <div className="section-card">
                     <div className="section-title">Affected Entities ({plan.diff.length})</div>
@@ -664,18 +791,9 @@ export function PlanStudio({
                       ))}
                     </div>
                   </div>
+                </div>
 
-                  <div className="section-card">
-                    <div className="section-title">Named Pillar Sign-Offs</div>
-                    <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                      {Object.entries(plan.manifest.signoffs ?? {}).map(([pillar, s]) => (
-                        <span key={pillar} className="badge emerald">
-                          <CheckCircle2 size={12} /> {pillar}: {s.by} ({s.at})
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-
+                <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
                   <div className="section-card">
                     <div className="section-title">Maturity Gate (Ready)</div>
                     {plan.gate_ready.passed ? (
@@ -683,16 +801,96 @@ export function PlanStudio({
                         <CheckCircle2 size={16} /> All 6 cross-pillar gates passed.
                       </div>
                     ) : (
-                      plan.gate_ready.violations.map((v, i) => (
+                      plan.gate_ready.violations.filter((v) => v.severity === "error").map((v, i) => (
                         <div key={i} style={{ color: "var(--rose)", fontSize: 12.5, marginBottom: 4, display: "flex", alignItems: "center", gap: 6 }}>
                           <XCircle size={14} /> <strong>[{v.gate}]</strong> {v.message}
                         </div>
                       ))
                     )}
+                    {plan.gate_ready.violations.filter((v) => v.severity === "warning").map((v, i) => (
+                      <div key={`w-${i}`} style={{ color: "var(--amber)", fontSize: 12, marginTop: 6, lineHeight: 1.45 }}>
+                        <strong>[{v.gate}]</strong> {v.message}
+                      </div>
+                    ))}
                   </div>
-                </div>
 
-                <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+                  <div className="section-card">
+                    <div className="section-title">Named Pillar Sign-Offs</div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                      {Object.entries(plan.manifest.signoffs ?? {}).map(([pillar, s]) => (
+                        <div key={pillar} style={{ padding: "7px 10px", borderRadius: 7, background: "var(--surface-muted)", border: "1px solid var(--border)" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                            <span className="badge emerald">
+                              <CheckCircle2 size={11} /> {pillar}: {s.by} ({s.at})
+                            </span>
+                          </div>
+                          {s.note && <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4, lineHeight: 1.4 }}>{s.note}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {(plan.manifest.questions?.length ?? 0) > 0 && (
+                    <div className="section-card">
+                      <div className="section-title">Questions ({plan.manifest.questions!.length})</div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        {plan.manifest.questions!.map((q) => (
+                          <div key={q.id} style={{ padding: "8px 10px", borderRadius: 8, background: "var(--surface-muted)", border: "1px solid var(--border)" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                              <span style={{ fontSize: 12.5, fontWeight: 600, lineHeight: 1.4 }}>{q.text}</span>
+                              <span className={`badge ${q.status === "answered" ? "emerald" : "amber"}`} style={{ fontSize: 10, flexShrink: 0 }}>
+                                {q.status}
+                              </span>
+                            </div>
+                            {q.answer && <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4, lineHeight: 1.45 }}>{q.answer}</div>}
+                            {(q.blocks_milestone?.length ?? 0) > 0 && (
+                              <div className="mono" style={{ fontSize: 11, color: "var(--amber)", marginTop: 4 }}>
+                                Blocks milestone: {q.blocks_milestone!.map((m) => m.replace(/^milestone:[^/]+\//, "")).join(", ")}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {(plan.manifest.risks?.length ?? 0) > 0 && (
+                    <div className="section-card">
+                      <div className="section-title">Risks &amp; Mitigations ({plan.manifest.risks!.length})</div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                        {plan.manifest.risks!.map((r) => (
+                          <div key={r.id} style={{ padding: "8px 10px", borderRadius: 8, background: "var(--surface-muted)", border: "1px solid var(--border)" }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                              <span style={{ fontSize: 12.5, fontWeight: 600, lineHeight: 1.4 }}>{r.description}</span>
+                              <span className={`badge ${r.severity === "high" ? "rose" : r.severity === "medium" ? "amber" : "teal"}`} style={{ fontSize: 10, flexShrink: 0 }}>
+                                {r.severity}
+                              </span>
+                            </div>
+                            {r.mitigation && (
+                              <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4, lineHeight: 1.45 }}>
+                                <strong>Mitigation:</strong> {r.mitigation}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {(plan.manifest.assumptions?.length ?? 0) > 0 && (
+                    <div className="section-card">
+                      <div className="section-title">Assumptions ({plan.manifest.assumptions!.length})</div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                        {plan.manifest.assumptions!.map((a) => (
+                          <div key={a.id} style={{ fontSize: 12.5, padding: "6px 8px", borderLeft: "3px solid var(--amber)", background: "var(--surface-muted)", borderRadius: 4 }}>
+                            <div style={{ fontWeight: 600 }}>{a.statement}</div>
+                            {a.if_wrong && <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 2 }}>If wrong: {a.if_wrong}</div>}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
                   <div className="section-card">
                     <div className="section-title">Inline Review Notes ({plan.reviews.length}) — Human → Agent Loop</div>
                     {plan.reviews.map((r) => (
@@ -708,7 +906,7 @@ export function PlanStudio({
                     <form onSubmit={handleSubmitReview} style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 10 }}>
                       <input
                         className="select mono"
-                        style={{ maxWidth: "100%", width: "100%" }}
+                        style={{ width: "100%", maxWidth: "100%" }}
                         value={reviewTarget}
                         onChange={(e) => setReviewTarget(e.target.value)}
                         placeholder="Target canonical ID (e.g. handler:orders-api/create-order#save-hold-expiry)"
@@ -744,106 +942,315 @@ export function PlanStudio({
           )}
 
           {tab === "design" && (
-            <div>
+            <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
               {!plan.manifest.pillars.design.applicable ? (
                 <div className="section-card">
-                  <div className="section-title">Design Pillar Not Applicable</div>
-                  <p style={{ margin: 0, fontSize: 13 }}>{plan.manifest.pillars.design.reason}</p>
-                </div>
-              ) : firstScreen && protoUrl ? (
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 340px", gap: 16 }}>
-                  <div className="section-card" style={{ padding: 0, overflow: "hidden" }}>
-                    <div style={{ padding: "10px 14px", borderBottom: "1px solid var(--border)", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <span className="mono" style={{ fontWeight: 700 }}>{firstScreen.screen}</span>
-                        <span className="badge indigo">fidelity: {firstScreen.fidelity}</span>
+                  <div className="section-title">Design Pillar Not Applicable — Contract &amp; Surface Diff</div>
+                  <p style={{ margin: "0 0 12px 0", fontSize: 13, color: "var(--text-muted)" }}>{plan.manifest.pillars.design.reason}</p>
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    {plan.diff.map((d, idx) => (
+                      <div key={idx} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, padding: "6px 8px", border: "1px solid var(--border)", borderRadius: 6 }}>
+                        <EntityLink id={d.entity_id} onOpen={(id) => onOpenEntity(id, undefined, plan.id)} />
+                        <span className={`badge ${d.kind === "added" ? "emerald" : d.kind === "modified" ? "amber" : "rose"}`}>{d.kind}</span>
                       </div>
-                      <div style={{ display: "flex", gap: 6 }}>
-                        <button className={`icon-btn ${viewport === "desktop" ? "active" : ""}`} onClick={() => setViewport("desktop")}>
-                          <Monitor size={14} /> Desktop
-                        </button>
-                        <button className={`icon-btn ${viewport === "mobile" ? "active" : ""}`} onClick={() => setViewport("mobile")}>
-                          <Smartphone size={14} /> Mobile
-                        </button>
-                        <button className={`icon-btn ${xray ? "active" : ""}`} onClick={() => setXray((x) => !x)}>
-                          <Eye size={14} /> Architecture X-Ray
-                        </button>
-                      </div>
-                    </div>
-                    <div style={{ padding: 20, background: "var(--proto-stage)", display: "flex", justifyContent: "center" }}>
-                      <iframe
-                        title={firstScreen.screen}
-                        src={protoUrl}
-                        sandbox="allow-scripts"
-                        style={{
-                          width: viewport === "mobile" ? 390 : "100%",
-                          height: 360,
-                          border: "1px solid #cbd5e1",
-                          borderRadius: 10,
-                          background: "#fff",
-                        }}
-                      />
-                    </div>
+                    ))}
                   </div>
-                  <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                    <div className="section-card">
-                      <div className="section-title">Screen States</div>
-                      {firstScreen.states.map((st) => (
-                        <button
-                          key={st.id}
-                          className={`icon-btn ${activeState === st.id ? "active" : ""}`}
-                          style={{
-                            width: "100%",
-                            height: "auto",
-                            minHeight: 32,
-                            padding: "6px 10px",
-                            justifyContent: "space-between",
-                            alignItems: "flex-start",
-                            gap: 10,
-                            marginBottom: 4,
-                            border: "1px solid var(--border)",
-                            textAlign: "left",
-                            whiteSpace: "normal",
-                          }}
-                          onClick={() => setActiveState(st.id)}
-                        >
-                          <span className="mono" style={{ whiteSpace: "nowrap", flexShrink: 0 }}>{st.id}</span>
-                          <span style={{ fontSize: 11, textAlign: "right", lineHeight: 1.35, minWidth: 0 }}>{st.label}</span>
-                        </button>
-                      ))}
+                </div>
+              ) : (
+                <>
+                  {/* Multi-screen switcher & screen flows */}
+                  {designScreens.length > 1 && (
+                    <div className="section-card" style={{ padding: "10px 14px", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                        <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text-faint)", textTransform: "uppercase" }}>Screens ({designScreens.length})</span>
+                        {designScreens.map((sc, idx) => (
+                          <button
+                            key={sc.screen}
+                            className={`icon-btn ${idx === activeScreenIdx ? "active" : ""}`}
+                            onClick={() => {
+                              setActiveScreenIdx(idx);
+                              setActiveState(sc.states[0]?.id ?? "default");
+                              setCompareBaseline(false);
+                            }}
+                          >
+                            <span className="mono">{sc.screen.replace(/^screen:[^/]+\//, "")}</span>
+                          </button>
+                        ))}
+                      </div>
+                      {(plan.design?.flows?.length ?? 0) > 0 && (
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+                          <span style={{ fontSize: 11, color: "var(--text-faint)" }}>Flows:</span>
+                          {plan.design!.flows!.map((fl) => (
+                            <span key={fl.id} className="badge indigo" style={{ fontSize: 11 }}>
+                              {fl.name} ({fl.transitions.length} steps)
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
+                  )}
+
+                  {/* Greenfield Direction Explorations (side-by-side compare) */}
+                  {(plan.design?.explorations?.length ?? 0) > 0 && (
                     <div className="section-card">
-                      <div className="section-title">Architecture X-Ray Bindings</div>
-                      {(firstScreen.bindings ?? []).map((b, i) => (
-                        <div key={i} style={{ padding: "8px 0", borderBottom: "1px solid var(--border)", fontSize: 12, display: "flex", flexDirection: "column", gap: 6 }}>
-                          <div className="mono" style={{ color: "var(--text)", fontWeight: 600 }}>{b.selector}</div>
-                          {b.calls && (
-                            <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                              <span className="badge emerald" style={{ fontSize: 10 }}>calls →</span>
-                              <EntityLink id={b.calls} onOpen={(id) => onOpenEntity(id, undefined, plan.id)} />
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+                        <div className="section-title" style={{ margin: 0 }}>Direction Explorations ({plan.design!.explorations!.length})</div>
+                        {plan.design?.locked_direction && (
+                          <span className="badge emerald">Locked: {plan.design.locked_direction}</span>
+                        )}
+                      </div>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))", gap: 12 }}>
+                        {plan.design!.explorations!.map((exp) => {
+                          const expUrl = `/api/prototype?${wsQuery}&file=${encodeURIComponent(exp.preview)}&theme=${protoTheme}${exp.tokens_candidate ? `&tokens=${encodeURIComponent(exp.tokens_candidate)}` : ""}`;
+                          const isLocked = plan.design?.locked_direction === exp.id;
+                          return (
+                            <div key={exp.id} style={{ border: `1.5px solid ${isLocked ? "var(--emerald)" : "var(--border)"}`, borderRadius: 10, overflow: "hidden" }}>
+                              <div style={{ padding: "8px 10px", background: "var(--surface-muted)", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                                <span style={{ fontWeight: 700, fontSize: 12.5 }}>{exp.label}</span>
+                                {isLocked && <span className="badge emerald" style={{ fontSize: 10 }}>Selected</span>}
+                              </div>
+                              <iframe title={exp.label} src={expUrl} sandbox="allow-scripts" style={{ width: "100%", height: 240, border: "none", background: "#fff" }} />
+                              {exp.rationale && <div style={{ padding: "6px 10px", fontSize: 11.5, color: "var(--text-muted)" }}>{exp.rationale}</div>}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Active Screen Prototype Stage */}
+                  {activeScreen && protoUrl && (
+                    <div style={{ display: "grid", gridTemplateColumns: "1fr 340px", gap: 16 }}>
+                      <div className="section-card" style={{ padding: 0, overflow: "hidden" }}>
+                        <div style={{ padding: "10px 14px", borderBottom: "1px solid var(--border)", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <span className="mono" style={{ fontWeight: 700 }}>{activeScreen.screen}</span>
+                            <span className="badge indigo">fidelity: {activeScreen.fidelity}</span>
+                          </div>
+                          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                            <button className={`icon-btn ${viewport === "desktop" ? "active" : ""}`} onClick={() => setViewport("desktop")}>
+                              <Monitor size={14} /> Desktop
+                            </button>
+                            <button className={`icon-btn ${viewport === "mobile" ? "active" : ""}`} onClick={() => setViewport("mobile")}>
+                              <Smartphone size={14} /> Mobile
+                            </button>
+                            <button className={`icon-btn ${protoTheme === "dark" ? "active" : ""}`} onClick={() => setProtoTheme((t) => (t === "light" ? "dark" : "light"))}>
+                              {protoTheme === "dark" ? <Moon size={14} /> : <Sun size={14} />} {protoTheme === "dark" ? "Dark" : "Light"}
+                            </button>
+                            <button className={`icon-btn ${xray ? "active" : ""}`} onClick={() => setXray((x) => !x)}>
+                              <Eye size={14} /> X-Ray
+                            </button>
+                            {baselineUrl && (
+                              <button className={`icon-btn ${compareBaseline ? "active" : ""}`} onClick={() => setCompareBaseline((b) => !b)}>
+                                <GitCompare size={14} /> {compareBaseline ? "Split" : "Baseline"}
+                              </button>
+                            )}
+                            <label className="icon-btn" style={{ cursor: "pointer" }} title="Upload or drop brownfield baseline screenshot">
+                              <Upload size={14} /> {uploadingBaseline ? "Saving…" : "Baseline PNG"}
+                              <input
+                                type="file"
+                                accept="image/png,image/webp,image/jpeg"
+                                style={{ display: "none" }}
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  if (f) void uploadBaselineFile(f);
+                                }}
+                              />
+                            </label>
+                          </div>
+                        </div>
+                        <div style={{ padding: 16, background: "var(--proto-stage)", display: "flex", justifyContent: "center", gap: 14, flexWrap: "wrap" }}>
+                          {compareBaseline && baselineUrl && (
+                            <div style={{ flex: "1 1 320px", display: "flex", flexDirection: "column", gap: 6 }}>
+                              <div className="badge" style={{ alignSelf: "flex-start" }}>Before (Baseline)</div>
+                              <img
+                                src={baselineUrl}
+                                alt={`${activeScreen.screen} baseline`}
+                                style={{ width: "100%", maxHeight: 620, objectFit: "contain", border: "1px solid #cbd5e1", borderRadius: 10, background: "#fff" }}
+                              />
                             </div>
                           )}
-                          {b.reads?.map((r) => (
-                            <div key={r} style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                              <span className="badge teal" style={{ fontSize: 10 }}>reads ←</span>
-                              <EntityLink id={r} onOpen={(id) => onOpenEntity(id, undefined, plan.id)} />
+                          <div style={{ flex: compareBaseline ? "1 1 320px" : "0 1 auto", width: compareBaseline ? undefined : viewport === "mobile" ? 390 : "100%", display: "flex", flexDirection: "column", gap: 6 }}>
+                            {compareBaseline && <div className="badge emerald" style={{ alignSelf: "flex-start" }}>After (Proposed)</div>}
+                            <iframe
+                              title={activeScreen.screen}
+                              src={protoUrl}
+                              sandbox="allow-scripts"
+                              style={{
+                                width: "100%",
+                                height: 620,
+                                border: "1px solid #cbd5e1",
+                                borderRadius: 10,
+                                background: protoTheme === "dark" ? "#0f172a" : "#fff",
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                        <div className="section-card">
+                          <div className="section-title">Screen States</div>
+                          {activeScreen.states.map((st) => (
+                            <button
+                              key={st.id}
+                              className={`icon-btn ${activeState === st.id ? "active" : ""}`}
+                              style={{
+                                width: "100%",
+                                height: "auto",
+                                padding: "7px 10px",
+                                justifyContent: "space-between",
+                                alignItems: "flex-start",
+                                gap: 10,
+                                marginBottom: 4,
+                                border: "1px solid var(--border)",
+                                textAlign: "left",
+                                whiteSpace: "normal",
+                                lineHeight: 1.35,
+                              }}
+                              onClick={() => setActiveState(st.id)}
+                            >
+                              <span className="mono" style={{ whiteSpace: "nowrap", flexShrink: 0 }}>{st.id}</span>
+                              <span style={{ fontSize: 11, textAlign: "right", wordBreak: "break-word" }}>{st.label}</span>
+                            </button>
+                          ))}
+                        </div>
+                        <div className="section-card">
+                          <div className="section-title">Architecture X-Ray Bindings</div>
+                          {(activeScreen.bindings ?? []).map((b, i) => (
+                            <div key={i} style={{ padding: "8px 0", borderBottom: "1px solid var(--border)", fontSize: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+                              <div className="mono" style={{ color: "var(--text)", fontWeight: 600 }}>{b.selector}</div>
+                              {b.calls && (
+                                <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                  <span className="badge emerald" style={{ fontSize: 10 }}>calls →</span>
+                                  <EntityLink id={b.calls} onOpen={(id) => onOpenEntity(id, undefined, plan.id)} />
+                                </div>
+                              )}
+                              {b.reads?.map((r) => (
+                                <div key={r} style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                  <span className="badge teal" style={{ fontSize: 10 }}>reads ←</span>
+                                  <EntityLink id={r} onOpen={(id) => onOpenEntity(id, undefined, plan.id)} />
+                                </div>
+                              ))}
                             </div>
                           ))}
                         </div>
-                      ))}
+                        {activeScreen.a11y && (
+                          <div className="section-card">
+                            <div className="section-title">Accessibility Contract</div>
+                            {(activeScreen.a11y.live_regions?.length ?? 0) > 0 && (
+                              <div style={{ fontSize: 12, marginBottom: 6 }}>
+                                <strong>Live regions:</strong> {activeScreen.a11y.live_regions!.join(", ")}
+                              </div>
+                            )}
+                            {(activeScreen.a11y.keyboard_order?.length ?? 0) > 0 && (
+                              <div style={{ fontSize: 12 }}>
+                                <strong>Tab order:</strong> {activeScreen.a11y.keyboard_order!.join(" → ")}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </div>
-              ) : null}
+                  )}
+
+                  {/* Non-HTML Visual Artifacts (Games / Native / Lookdev) */}
+                  {(plan.design?.artifacts?.length ?? 0) > 0 && (
+                    <div className="section-card">
+                      <div className="section-title">Visual &amp; Media Artifacts ({plan.design!.artifacts!.length})</div>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 12 }}>
+                        {plan.design!.artifacts!.map((art) => {
+                          const artUrl = `/api/plan-asset?${wsQuery}&file=${encodeURIComponent(art.path)}`;
+                          const isImg = art.kind === "image" || /\.(png|webp|jpe?g|svg)$/i.test(art.path);
+                          return (
+                            <div key={art.id} style={{ border: "1px solid var(--border)", borderRadius: 8, padding: 10, display: "flex", flexDirection: "column", gap: 6 }}>
+                              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                                <span style={{ fontWeight: 700, fontSize: 12.5 }}>{art.label ?? art.id}</span>
+                                <span className="badge indigo" style={{ fontSize: 10 }}>{art.kind}</span>
+                              </div>
+                              {isImg ? (
+                                <img src={artUrl} alt={art.label ?? art.id} style={{ width: "100%", height: 150, objectFit: "cover", borderRadius: 6 }} />
+                              ) : (
+                                <div className="mono" style={{ fontSize: 11, color: "var(--text-muted)" }}>{art.path}</div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Design System Specimen (DTCG Tokens + Direction Anti-Slop Rules) */}
+                  {(compiledTokens.length > 0 || space.design_system?.direction) && (
+                    <div className="section-card">
+                      <div className="section-title">Design System Specimen ({plan.design?.design_system ?? "inherit"})</div>
+                      {space.design_system?.direction && (
+                        <div style={{ marginBottom: 12, fontSize: 12.5, display: "flex", flexDirection: "column", gap: 6 }}>
+                          {space.design_system.direction.summary && <div>{space.design_system.direction.summary}</div>}
+                          {(space.design_system.direction.anti_patterns?.length ?? 0) > 0 && (
+                            <div style={{ color: "var(--rose)" }}>
+                              <strong>Banned patterns:</strong> {space.design_system.direction.anti_patterns!.join(" · ")}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      {compiledTokens.length > 0 && (
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 8 }}>
+                          {compiledTokens.slice(0, 24).map((tok) => (
+                            <div key={tok.path} style={{ border: "1px solid var(--border)", borderRadius: 8, padding: 8, display: "flex", alignItems: "center", gap: 8 }}>
+                              {tok.type === "color" && (
+                                <span style={{ width: 22, height: 22, borderRadius: 6, background: tok.light, border: "1px solid var(--border-strong)", flexShrink: 0 }} />
+                              )}
+                              <div style={{ minWidth: 0 }}>
+                                <div className="mono" style={{ fontSize: 10.5, fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis" }}>{tok.cssVar}</div>
+                                <div className="mono" style={{ fontSize: 10, color: "var(--text-faint)" }}>{tok.light}{tok.dark ? ` / ${tok.dark}` : ""}</div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
+              )}
               <AffectedScreensPanel space={space} plan={plan} onOpenEntity={onOpenEntity} />
             </div>
           )}
 
           {tab === "execution" && (
-            <div style={{ maxWidth: 1220, margin: "0 auto" }}>
-              <ExecutionDag plan={plan} selectedWiId={selectedWiId} onSelectWi={(id) => setSelectedWiId((cur) => (cur === id ? null : id))} />
+            <div style={{ maxWidth: 1320, margin: "0 auto" }}>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: 6, marginBottom: 10 }}>
+                <button className={`icon-btn ${execView === "board" ? "active" : ""}`} onClick={() => setExecView("board")}>
+                  Program Board
+                </button>
+                <button className={`icon-btn ${execView === "dag" ? "active" : ""}`} onClick={() => setExecView("dag")}>
+                  DAG Graph
+                </button>
+                <button className={`icon-btn ${execView === "table" ? "active" : ""}`} onClick={() => setExecView("table")}>
+                  Table
+                </button>
+              </div>
+              {execView === "board" && (
+                <ProgramBoard
+                  plan={plan}
+                  selectedWiId={selectedWiId}
+                  onSelectWi={(id) => setSelectedWiId((cur) => (cur === id ? null : id))}
+                  onJumpToChange={(chg) => {
+                    setHighlightedChangeId(chg);
+                    changeTab("architecture");
+                  }}
+                  onJumpToTest={(tst) => {
+                    setHighlightedTestId(tst);
+                    changeTab("proof");
+                  }}
+                />
+              )}
+              {execView === "dag" && (
+                <ExecutionDag plan={plan} selectedWiId={selectedWiId} onSelectWi={(id) => setSelectedWiId((cur) => (cur === id ? null : id))} />
+              )}
+              {(execView === "table" || execView === "dag") && (
               <div className="section-card">
                 <div className="section-title">Milestones &amp; Work Items</div>
+                <div style={{ overflowX: "auto" }}>
                 <table className="gw-table">
                   <thead>
                     <tr><th>Work Item</th><th>Milestone</th><th>Target</th><th>Implements</th><th>Verified By</th></tr>
@@ -857,9 +1264,9 @@ export function PlanStudio({
                       >
                         <td>
                           <div style={{ fontWeight: 600 }}>{wi.title}</div>
-                          <div className="mono" style={{ color: "var(--text-faint)" }}>{wi.id}</div>
+                          <div className="mono" style={{ color: "var(--text-faint)", fontSize: 11 }} title={wi.id}>{wi.id.replace(/^work-item:[^/]+\//, "")}</div>
                         </td>
-                        <td><span className="badge mono">{wi.milestone}</span></td>
+                        <td><span className="badge mono" title={wi.milestone}>{wi.milestone.replace(/^milestone:[^/]+\//, "")}</span></td>
                         <td className="mono">{wi.target.repo ?? wi.target.new_repo ?? wi.target.external}</td>
                         <td>
                           <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
@@ -875,7 +1282,7 @@ export function PlanStudio({
                                 }}
                                 title={`Inspect ${chg} in 1. Architecture`}
                               >
-                                {chg}
+                                {chg.replace(/^change:[^/]+\//, "")}
                               </button>
                             ))}
                           </div>
@@ -894,7 +1301,7 @@ export function PlanStudio({
                                 }}
                                 title={`Inspect ${tst} in 4. Proof`}
                               >
-                                {tst}
+                                ✓ {tst.replace(/^test:[^/]+\//, "")}
                               </button>
                             ))}
                           </div>
@@ -903,17 +1310,20 @@ export function PlanStudio({
                     ))}
                   </tbody>
                 </table>
+                </div>
               </div>
+              )}
             </div>
           )}
 
           {tab === "proof" && (
-            <div style={{ maxWidth: 1220, margin: "0 auto" }}>
+            <div style={{ maxWidth: 1260, margin: "0 auto" }}>
               <div className="section-card">
                 <div className="section-title">Verification Matrix (Changes &amp; Requirements × Acceptance Tests)</div>
+                <div style={{ overflowX: "auto" }}>
                 <table className="gw-table">
                   <thead>
-                    <tr><th>Test</th><th>Level / Env</th><th>Proves</th><th>Given / When / Then</th><th>Delivered By</th></tr>
+                    <tr><th>Test</th><th>Level / Kind / Env</th><th>Proves</th><th>Given / When / Then &amp; Budgets</th><th>Delivered By</th></tr>
                   </thead>
                   <tbody>
                     {plan.proof.tests.map((t) => {
@@ -923,13 +1333,18 @@ export function PlanStudio({
                           key={t.id}
                           style={highlightedTestId === t.id ? { background: "var(--accent-soft)" } : undefined}
                         >
-                          <td>
+                          <td style={{ minWidth: 210 }}>
                             <div style={{ fontWeight: 700 }}>{t.name}</div>
-                            <div className="mono" style={{ color: "var(--text-faint)" }}>{t.id}</div>
+                            <div className="mono" style={{ color: "var(--text-faint)", fontSize: 11 }} title={t.id}>{t.id.replace(/^test:[^/]+\//, "")}</div>
                           </td>
-                          <td>
+                          <td style={{ whiteSpace: "nowrap" }}>
                             <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
                               <span className="badge indigo">{t.level}</span>
+                              {t.kind && (
+                                <span className={`badge ${t.kind === "check" ? "emerald" : t.kind === "inspect" ? "teal" : "amber"}`}>
+                                  {t.kind}
+                                </span>
+                              )}
                               <span className="badge">{t.env}</span>
                             </div>
                           </td>
@@ -947,15 +1362,17 @@ export function PlanStudio({
                                     }}
                                     title={`Inspect ${p} in 1. Architecture`}
                                   >
-                                    ✓ {p}
+                                    ✓ {p.replace(/^change:[^/]+\//, "")}
                                   </button>
                                 ) : (
-                                  <span key={p} className="badge emerald mono" style={{ alignSelf: "flex-start" }}>✓ {p}</span>
+                                  <span key={p} className="badge emerald mono" style={{ alignSelf: "flex-start" }} title={p}>
+                                    ✓ {p.replace(/^requirement:[^/]+\//, "")}
+                                  </span>
                                 ),
                               )}
                             </div>
                           </td>
-                          <td style={{ fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.5 }}>
+                          <td style={{ fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.5, minWidth: 260 }}>
                             {!t.given && !t.when && !t.then && <span style={{ color: "var(--text-faint)" }}>—</span>}
                             {t.given && (
                               <div style={{ marginBottom: 4 }}>
@@ -975,6 +1392,15 @@ export function PlanStudio({
                                 {Array.isArray(t.then) ? t.then.join("; ") : t.then}
                               </div>
                             )}
+                            {(t.budgets?.length ?? 0) > 0 && (
+                              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 6 }}>
+                                {t.budgets!.map((b, bi) => (
+                                  <span key={bi} className="badge amber mono" style={{ fontSize: 10.5 }}>
+                                    budget: {b.metric} ≤ {b.target}{b.unit ? ` ${b.unit}` : ""}{b.percentile ? ` (${b.percentile})` : ""}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
                           </td>
                           <td>
                             <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>
@@ -989,7 +1415,7 @@ export function PlanStudio({
                                   }}
                                   title={`View ${wi.id} in 3. Execution`}
                                 >
-                                  {wi.id}
+                                  {wi.id.replace(/^work-item:[^/]+\//, "")}
                                 </button>
                               ))}
                             </div>
@@ -999,6 +1425,7 @@ export function PlanStudio({
                     })}
                   </tbody>
                 </table>
+                </div>
               </div>
             </div>
           )}

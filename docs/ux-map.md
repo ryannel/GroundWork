@@ -33,5 +33,22 @@ Verified against `http://localhost:4173/` (static build of `site/dist/` + read-o
 - **Shows:** 3 cross-system flows (`/flows`), 24 explicit gaps including 2 unmapped stubs + 1 unowned store (`/gaps`), and `store:orders-db` Schema & ER Diagram with FK relationship (`order_lines.order_id → orders.id`).
 
 ### Remaining Polish Items (Tracked for Next Pass)
-- Card titles inside `.section-card:has(.gw-table)` scroll horizontally along with wide tables on `3. Execution` / `4. Proof` (wrap `<table className="gw-table">` in a dedicated scroll container if sticky headings are desired).
 - Plan Studio sub-nav tab bar on narrow container widths (`~770px`).
+
+## Full Queue, System & External Views (`/entity/topic:*`, `system:*`, `external:*`)
+- **Shows:** Queue (publishers, consumers, authored messages + deduplicated Scanned AsyncAPI Channels); System (Components, Databases & Stores, Message Queues & Streams, external callers); External (vendor docs, known API contracts).
+- **Verified:** Light & Dark, 2026-11-28.
+
+## Cross-System Flows (`/flows`) & Gaps Scorecard (`/gaps`)
+- **Shows:** Flows (responsive step grid, keyboard `← →` stepper, `QuickPeekDrawer`, 1-click full page); Gaps (3-axis completeness scorecard with full Modeling Depth breakdown including `Full`, `Contract`, `Module`, and `Stubs`; searchable/filterable/collapsible Component Accounting Ledger defaulting to 12 rows so the Explicit Gaps queue is immediately reachable).
+- **Verified:** Light & Dark (Commercial Digital, Acme Commerce), 2026-04-17.
+
+## Plan Studio (`/plans/:slug?tab=overview|architecture|walkthrough|design|execution|proof`)
+- **Shows:**
+  - `Overview`: 4-pillar jump strip, balanced 2-column layout with Scope & Problem (`outcomes`, `must_not_change`, `non_goals`), Decision Records (`choice`, `rejected`, clickable `affects`), Affected Entities (`EntityLink` → `/entity/:id?plan=...` + Browser Back restores Overview), Maturity Gate (PASS + phased milestone warnings), Named Pillar Sign-Offs (with notes), Questions (answered + phased milestone blockers), Risks & Mitigations, Assumptions, and Inline Review Notes form.
+  - `1. Architecture`: `BEFORE | DIFF | AFTER` map toolbar + clickable Overlay Diff cards (23 ops + hybrid `additions/flows/mixed-cart-split-dispatch.yaml`) jumping straight to exact table/endpoint under `Plan Preview`.
+  - `Walkthrough & Flows`: Architecture Flow (with accurate HTTP verb + path resolution for `GET`/`POST`/`subscription:`/`screen:`/`job:` triggers) + Sequence (Mermaid) + Full Screen + `QuickPeekDrawer` with 1-click deep-link and Browser Back restoring exact step.
+  - `2. Design`: Multi-screen switcher (`summary` & `order-tracking`), `flows[]`, `explorations[]` side-by-side compare (`Option A · Locked` vs `Option B`), Desktop/Mobile/Light-Dark/X-Ray prototype iframe (`620px` height with W3C DTCG `tokens.json` + `tokens.patch.json` Light & Dark injection), Baseline PNG upload + Before/After split view, Screen States (`default`, `loading`, `error-409`, `trade-net30`, `error-carrier`), clickable X-Ray bindings, Accessibility Contract, and Design System Specimen.
+  - `3. Execution`: View switcher (`Program Board` default | `DAG Graph` | `Table`); Program Board supports `DAG Waves` (Waves 0–3) vs `Milestones` (4 milestones) columns, `Repo/Target` | `Team` | `Owned Surface` swimlanes, `All` / `Ready Now` / `Critical Path` / `Waiting on Human` filters, `rollout_phase` (`expand` / `migrate` / `contract`) badges, `needs` (`access` / `human_feedback`) badges, hover/click upstream & downstream highlighting, same-wave `owns` overlap warnings, and cross-linked `implements` ↔ `1. Architecture` + `verified_by` ↔ `4. Proof` with Browser Back return. Table wrapped in dedicated horizontal scroll container with concise IDs.
+  - `4. Proof`: Verification Matrix (`check` / `inspect` / `ask` kind badges, quantitative `budgets[]` pills, `Given / When / Then`, clickable `change:` and `work-item:` links, dedicated scroll container with zero right-edge clipping).
+- **Verified:** Light & Dark (`workspace:acme-studios` / `plan:mixed-cart-split-fulfillment`, Chromium 1440×900, 0 console/page/HTTP errors), 2026-12-02.

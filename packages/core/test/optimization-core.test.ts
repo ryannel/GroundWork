@@ -128,17 +128,17 @@ describe("SQLite SpaceStore + AI query primitives", () => {
     }
   });
 
-  it("syncs all 6 bundled non-plan skills and writes .groundwork/skills-lock.json", () => {
+  it("syncs all 7 bundled GroundWork skills and writes .groundwork/skills-lock.json", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-skills-"));
     try {
       const first = syncSkillsToWorkspace(tmpDir);
-      expect(first.total).toBe(6);
-      expect(first.written.length).toBe(6);
+      expect(first.total).toBe(7);
+      expect(first.written.length).toBe(7);
       expect(fs.existsSync(first.lockfile_path)).toBe(true);
 
       const second = syncSkillsToWorkspace(tmpDir);
       expect(second.written.length).toBe(0);
-      expect(second.unchanged.length).toBe(6);
+      expect(second.unchanged.length).toBe(7);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

@@ -28,11 +28,15 @@ export function buildPrototypeUrl(
   file: string,
   xray: boolean,
   state: string,
+  theme?: "light" | "dark",
+  tokens?: string,
 ): string {
+  const themeQuery = theme ? `&theme=${encodeURIComponent(theme)}` : "";
+  const tokensQuery = tokens ? `&tokens=${encodeURIComponent(tokens)}` : "";
   if (IS_STATIC_DEMO) {
     const fileName = file.replace(/^\.\//, "").replace(/^prototypes\//, "");
     const key = safeWorkspaceKey(wsId, projectId ?? undefined);
-    return `./demo-data/prototypes/${key}/${encodeURIComponent(planSlug)}/${encodeURIComponent(fileName)}?xray=${xray ? "1" : "0"}&state=${encodeURIComponent(state)}`;
+    return `./demo-data/prototypes/${key}/${encodeURIComponent(planSlug)}/${encodeURIComponent(fileName)}?xray=${xray ? "1" : "0"}&state=${encodeURIComponent(state)}${themeQuery}${tokensQuery}`;
   }
-  return `/api/prototype?workspace=${encodeURIComponent(wsId)}${projectId ? `&project=${encodeURIComponent(projectId)}` : ""}&plan=${encodeURIComponent(planSlug)}&file=${encodeURIComponent(file)}&xray=${xray ? "1" : "0"}&state=${encodeURIComponent(state)}`;
+  return `/api/prototype?workspace=${encodeURIComponent(wsId)}${projectId ? `&project=${encodeURIComponent(projectId)}` : ""}&plan=${encodeURIComponent(planSlug)}&file=${encodeURIComponent(file)}&xray=${xray ? "1" : "0"}&state=${encodeURIComponent(state)}${themeQuery}${tokensQuery}`;
 }

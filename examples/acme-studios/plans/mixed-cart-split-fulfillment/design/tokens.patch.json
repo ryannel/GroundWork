@@ -1,0 +1,19 @@
+{
+  "color": {
+    "$type": "color",
+    "shipment": {
+      "parcel-accent": {
+        "$value": { "light": "#15803d", "dark": "#4ade80" },
+        "$description": "Accent bar for ready-to-ship warehouse parcel group"
+      },
+      "build-accent": {
+        "$value": { "light": "#4338ca", "dark": "#818cf8" },
+        "$description": "Accent bar for custom factory studio build group"
+      },
+      "capture-bg": {
+        "$value": { "light": "#f4f2ec", "dark": "#262520" },
+        "$description": "Incremental payment capture callout background"
+      }
+    }
+  }
+}

@@ -2,21 +2,51 @@ schema_version: 1
 relies_on:
   - endpoint:regional-erp/reserve-warehouse-stock
   - endpoint:regional-erp/submit-build-order
+  - endpoint:stripe/capture-payment
+  - endpoint:dhl-freight/book-consignment
 changes:
   - id: change:mixed-cart-split-fulfillment/partition-order-groups
-    title: Partition mixed carts into Shipment Groups during order creation
+    title: Partition mixed carts into Shipment Groups in Orders API & Orders DB
+    why: Persisting deterministic shipment_group_id partitions during order creation establishes the single source of truth shared by Checkout, Fulfillment, Payments, and Notifications.
     requires:
       - id: requirement:mixed-cart-split-fulfillment/group-assignment
-        text: Orders API assigns every order line to either an immediate warehouse parcel group or a scheduled custom-build freight group.
+        text: Orders API assigns every order line inside the creation transaction to either an immediate warehouse parcel group or a scheduled custom-build freight group.
       - id: requirement:mixed-cart-split-fulfillment/expose-groups-api
-        text: POST /v1/orders response includes the computed shipmentGroups array with estimated dispatch dates.
+        text: POST /v1/orders and GET /v1/orders/{orderId}/shipments expose computed shipmentGroups with line IDs, dispatch windows, and capture amounts.
     ops:
       - add: field
+        into: schema:orders-db/order-record
+        value: { id: split-mode, name: split_mode, type: string, db_type: text, required: true }
+      - add: field
         into: schema:orders-db/order-line-record
-        value: { id: shipment-group-id, name: shipment_group_id, type: uuid, required: true }
+        value: { id: shipment-group-id, name: shipment_group_id, type: uuid, db_type: uuid, required: true }
       - add: field
         into: schema:orders-api/create-order-response
         value: { id: shipment-groups, name: shipmentGroups, type: array, required: true }
+      - add: endpoint
+        into: service:orders-api
+        value:
+          id: get-shipment-groups
+          method: GET
+          path: /orders/{orderId}/shipments
+          summary: Return per-shipment group status, line items, carrier tracking, and capture state for an order.
+          response: schema:orders-api/create-order-response
+      - add: handler
+        into: service:orders-api
+        value:
+          id: get-shipment-groups
+          trigger: endpoint:orders-api/get-shipment-groups
+          status: verified
+          summary: Loads order shipment groups and merges live fulfillment status.
+          steps:
+            - id: load-order-lines
+              say: Read order lines grouped by shipment_group_id
+              read: schema:orders-db/order-line-record
+            - id: fetch-fulfillment
+              say: Fetch per-group dispatch & consignment status
+              call: endpoint:fulfillment-router/get-fulfillment-status
+            - id: respond
+              return: 200
       - insert_step:
           into: handler:orders-api/create-order
           after: handler:orders-api/create-order#has-stock-items
@@ -25,12 +55,189 @@ changes:
             say: Partition order lines into immediate parcel vs. custom-build freight shipment groups
             write: schema:orders-db/order-line-record#shipment-group-id
             to: store:orders-db
+
+  - id: change:mixed-cart-split-fulfillment/incremental-payment-capture
+    title: Execute idempotent incremental Stripe capture per dispatched Shipment Group
+    why: EU consumer regulations and customer trust require charging card funds as each shipment group leaves the warehouse or factory rather than capturing 100% weeks in advance.
+    requires:
+      - id: requirement:mixed-cart-split-fulfillment/partial-capture-idempotent
+        text: Payments API captures only the dispatched group's amount using a deterministic idempotency key (order_id, shipment_group_id).
+      - id: requirement:mixed-cart-split-fulfillment/capture-ledger-audit
+        text: Payments Ledger records shipment_group_id and capture_sequence on every partial capture transaction.
+    ops:
+      - add: field
+        into: schema:payments-db/payment-record
+        value: { id: p-shipment-group-id, name: shipment_group_id, type: uuid, db_type: uuid, required: false }
+      - add: field
+        into: schema:payments-db/payment-record
+        value: { id: p-capture-sequence, name: capture_sequence, type: integer, db_type: int4, required: false }
+      - add: subscription
+        into: service:payments-api
+        value:
+          id: on-shipment-dispatched
+          topic: topic:fulfillment-events
+          message: message:fulfillment-events/shipment-dispatched
+          summary: Triggers incremental Stripe capture when a shipment group dispatches.
+      - add: handler
+        into: service:payments-api
+        value:
+          id: capture-shipment-group
+          trigger: subscription:payments-api/on-shipment-dispatched
+          status: verified
+          summary: Captures the exact authorized subtotal for the dispatched shipment group via Stripe.
+          steps:
+            - id: load-payment-intent
+              say: Look up authorized payment intent and prior capture sequence
+              read: schema:payments-db/payment-record
+            - id: stripe-partial-capture
+              say: Issue idempotent partial capture for shipment group subtotal
+              call: endpoint:stripe/capture-payment
+            - id: record-capture
+              say: Persist incremental capture ledger row
+              write: schema:payments-db/payment-record
+            - id: emit-captured
+              say: Publish PaymentCaptured event for accounting
+              publish: message:payment-events/payment-authorized
+
   - id: change:mixed-cart-split-fulfillment/route-per-group
-    title: Route each Shipment Group independently in Fulfillment Router
+    title: Route warehouse parcel and custom-build Shipment Groups independently in Fulfillment Router
+    why: Decoupling parcel pick/pack from Regional ERP factory build queues eliminates the 4–6 week wait for in-stock desks and accessories.
     requires:
       - id: requirement:mixed-cart-split-fulfillment/independent-dispatch
-        text: Fulfillment Router dispatches warehouse parcel groups without waiting for factory build completion.
+        text: Fulfillment Router dispatches ready-to-ship parcel groups immediately without blocking on factory build completion.
+      - id: requirement:mixed-cart-split-fulfillment/group-dispatch-event
+        text: Fulfillment Events emits per-group dispatch telemetry carrying shipment_group_id and track type.
     ops:
       - add: field
         into: schema:fulfillment-db/fulfillment-order-record
-        value: { id: f-shipment-group-id, name: shipment_group_id, type: uuid, required: true }
+        value: { id: f-shipment-group-id, name: shipment_group_id, type: uuid, db_type: uuid, required: true }
+      - add: field
+        into: schema:fulfillment-db/fulfillment-order-record
+        value: { id: f-fulfillment-track, name: fulfillment_track, type: string, db_type: text, required: true }
+      - add: message
+        into: topic:fulfillment-events
+        value:
+          id: shipment-group-dispatched
+          name: ShipmentGroupDispatched
+          semantics: event
+          summary: Emitted when an individual parcel or custom-build shipment group is handed to the carrier.
+          fields:
+            - { name: order_id, type: uuid, required: true }
+            - { name: shipment_group_id, type: uuid, required: true }
+            - { name: fulfillment_track, type: string, required: true }
+            - { name: consignment_id, type: string, required: true }
+      - insert_step:
+          into: handler:fulfillment-router/route-order
+          before: handler:fulfillment-router/route-order#submit-build
+          value:
+            id: fan-out-by-group
+            say: Fan out OrderCreated into independent parcel pick and custom-build freight tracks per shipment_group_id
+            write: schema:fulfillment-db/fulfillment-order-record#f-shipment-group-id
+            to: store:fulfillment-db
+
+  - id: change:mixed-cart-split-fulfillment/installer-group-binding
+    title: Bind white-glove installer appointments strictly to custom-build Shipment Groups
+    why: Parcel deliveries arrive via standard DHL courier and must not block or clutter white-glove crew scheduling.
+    requires:
+      - id: requirement:mixed-cart-split-fulfillment/installer-group-lookup
+        text: Installer Scheduler exposes GET /v1/installations/slots/{shipmentGroupId} for per-shipment tracking screens.
+    ops:
+      - add: endpoint
+        into: service:installer-scheduler
+        value:
+          id: get-group-slot
+          method: GET
+          path: /installations/slots/{shipmentGroupId}
+          summary: Retrieve confirmed or pending white-glove installation window for a custom-build shipment group.
+      - add: handler
+        into: service:installer-scheduler
+        value:
+          id: get-group-slot
+          trigger: endpoint:installer-scheduler/get-group-slot
+          status: verified
+          summary: Returns installer window and crew assignment for the requested custom-build shipment group.
+          steps:
+            - id: read-slot
+              say: Look up scheduled installation window by shipment_group_id
+              read: schema:fulfillment-db/fulfillment-order-record
+            - id: respond
+              return: 200
+
+  - id: change:mixed-cart-split-fulfillment/checkout-and-tracking-ui
+    title: Expose Edge Split Preview, Checkout Incremental Capture Notice & Per-Shipment Tracking Screen
+    why: Customers need clear pre-purchase visibility into split delivery dates and incremental card charges, plus a dedicated post-order tracking view for both shipments.
+    requires:
+      - id: requirement:mixed-cart-split-fulfillment/checkout-split-ux
+        text: Checkout Summary displays distinct parcel vs. custom-build shipment cards, incremental capture disclosure, and 409 fallback handling.
+      - id: requirement:mixed-cart-split-fulfillment/tracking-screen-ux
+        text: Order Tracking screen renders live per-group progress steppers, DHL parcel tracking, and custom-build installer slot details.
+    ops:
+      - add: endpoint
+        into: service:storefront-bff
+        value:
+          id: get-checkout-split-preview
+          method: POST
+          path: /cart/split-preview
+          summary: Compute pre-checkout shipment group preview combining warehouse stock and custom build lead times.
+      - add: handler
+        into: service:storefront-bff
+        value:
+          id: get-checkout-split-preview
+          trigger: endpoint:storefront-bff/get-checkout-split-preview
+          status: verified
+          summary: Aggregates cart lines with pricing and warehouse availability to preview split shipment groups.
+          steps:
+            - id: fetch-cart
+              say: Load active cart from Cart API
+              call: endpoint:cart-api/get-cart
+            - id: respond
+              return: 200
+      - add: region
+        into: screen:checkout-web/summary
+        value: { id: payment-capture-notice, name: Incremental Payment Capture Disclosure }
+      - add: screen
+        into: app:checkout-web
+        value:
+          id: order-tracking
+          name: Order Split-Shipment Tracking
+          kind: page
+          route: /checkout/orders/:orderId/tracking
+          summary: Post-order tracking screen showing independent progress for ready-to-ship parcel and custom studio build shipment groups.
+          regions:
+            - { id: shipment-timeline, name: Order Split Progress Overview }
+            - { id: parcel-card, name: Shipment 1 · Ready-to-Ship Parcel Card }
+            - { id: custom-build-card, name: Shipment 2 · Custom Studio Build & Installer Card }
+          interactions:
+            - id: refresh-tracking
+              label: Refresh Live Status
+              calls: endpoint:orders-api/get-shipment-groups
+      - add: handler
+        into: app:checkout-web
+        value:
+          id: load-order-tracking
+          trigger: screen:checkout-web/order-tracking
+          status: verified
+          summary: Hydrates per-shipment tracking state and custom-build installer slot window.
+          steps:
+            - id: load-groups
+              say: Fetch order shipment groups and carrier states
+              call: endpoint:orders-api/get-shipment-groups
+            - id: load-installer
+              say: Fetch confirmed white-glove installer window for custom build group
+              call: endpoint:installer-scheduler/get-group-slot
+
+  - id: change:mixed-cart-split-fulfillment/per-shipment-notifications
+    title: Render split delivery timelines in customer emails and model end-to-end split dispatch flow
+    why: Proactive confirmation emails with direct per-shipment tracking links eliminate "where is my order?" support load.
+    requires:
+      - id: requirement:mixed-cart-split-fulfillment/split-confirmation-email
+        text: Order confirmation emails list each shipment group's items, ETA, capture subtotal, and tracking deep link.
+    adds:
+      - flow:mixed-cart-split-dispatch
+    ops:
+      - insert_step:
+          into: handler:notification-dispatcher/send-order-confirmation
+          before: handler:notification-dispatcher/send-order-confirmation#send-mail
+          value:
+            id: render-split-schedule
+            say: Format multi-shipment group schedule and per-group capture summary for SendGrid template

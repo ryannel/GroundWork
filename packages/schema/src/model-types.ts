@@ -199,7 +199,7 @@ export interface ComponentFile {
   readonly name: string;
   readonly aka?: readonly string[];
   readonly kind: ComponentKind;
-  readonly form?: "web" | "mobile" | "admin" | "cli" | "library" | "runtime" | "tool";
+  readonly form?: "web" | "mobile" | "admin" | "cli" | "library" | "runtime" | "tool" | "desktop" | "game";
   readonly tech?: string;
   readonly home?: string;
   readonly depth?: ModelingDepth;
@@ -243,6 +243,10 @@ export interface SchemaField {
   readonly required?: boolean;
   readonly summary?: string;
   readonly note?: string;
+  readonly sensitivity?: "public" | "internal" | "secret";
+  readonly audience?: readonly string[];
+  readonly stability?: "experimental" | "stable" | "deprecated";
+  readonly breaking?: boolean;
   readonly cites?: readonly Cite[];
 }
 
@@ -263,12 +267,17 @@ export interface EndpointDef {
   readonly name?: string;
   readonly method?: string;
   readonly path?: string;
+  readonly command?: string;
+  readonly mcp_kind?: "tool" | "resource" | "prompt";
   readonly field?: string;
   readonly signature?: string;
   readonly rpc?: string;
   readonly call?: string;
   readonly summary?: string;
   readonly auth?: string;
+  readonly audience?: readonly string[];
+  readonly stability?: "experimental" | "stable" | "deprecated";
+  readonly breaking?: boolean;
   readonly idempotent?: boolean;
   readonly request?: string; // canonical schema:... or "none"
   readonly response?: string; // canonical schema:... or "none"
@@ -279,7 +288,7 @@ export interface EndpointDef {
 
 export interface InterfaceDef {
   readonly id: string;
-  readonly kind: "rest" | "graphql" | "grpc" | "sdk" | "websocket";
+  readonly kind: "rest" | "graphql" | "grpc" | "sdk" | "websocket" | "cli" | "mcp";
   readonly known_from: KnownFrom;
   readonly version?: string;
   readonly base_path?: string;
@@ -332,7 +341,7 @@ export interface StoreFile {
   readonly id: string;
   readonly name: string;
   readonly aka?: readonly string[];
-  readonly form: "database" | "cache" | "bucket" | "warehouse" | "vector" | "managed";
+  readonly form: "database" | "cache" | "bucket" | "warehouse" | "vector" | "managed" | "filesystem" | "memory" | "archive";
   readonly tech?: string;
   readonly owner: string; // canonical service:/app:/component: ID OR "unknown"
   readonly owner_cites?: readonly Cite[];
@@ -362,7 +371,7 @@ export interface TopicFile {
   readonly id: string;
   readonly name: string;
   readonly aka?: readonly string[];
-  readonly form: "stream" | "queue";
+  readonly form: "stream" | "queue" | "in-process";
   readonly tech?: string;
   readonly owner: string; // canonical service:/app:/component: ID OR "unknown"
   readonly owner_cites?: readonly Cite[];
@@ -381,9 +390,10 @@ export interface ScreenRegion {
 export interface ScreenDef {
   readonly id: string;
   readonly name?: string;
-  readonly kind: "page" | "modal" | "sheet" | "print" | "email";
+  readonly kind: "page" | "modal" | "sheet" | "print" | "email" | "hud" | "overlay" | "viewport";
   readonly device?: string;
   readonly route?: string;
+  readonly audience?: readonly string[];
   readonly surface?: string;
   readonly regions?: readonly ScreenRegion[];
   readonly cites?: readonly Cite[];

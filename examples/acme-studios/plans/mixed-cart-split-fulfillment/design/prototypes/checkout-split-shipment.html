@@ -5,29 +5,37 @@
   <title>Acme Studios — Mixed Cart Split Fulfillment</title>
   <style>
     * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
-    body { margin: 0; padding: 24px; background: #f8f7f4; color: #1c1b18; }
-    .card { max-width: 680px; margin: 0 auto; background: #fff; border: 1px solid #e4e1d8; border-radius: 12px; padding: 24px; box-shadow: 0 2px 10px rgba(0,0,0,0.04); }
-    h1 { font-size: 18px; margin: 0 0 4px; }
-    .sub { color: #6b675e; font-size: 13px; margin: 0 0 20px; }
-    .group { border: 1px solid #e4e1d8; border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; background: #fcfbf9; }
-    .group-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
-    .badge { font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 999px; }
-    .badge.fast { background: #dcfce7; color: #166534; }
-    .badge.build { background: #e0e7ff; color: #3730a3; }
-    .item { display: flex; justify-content: space-between; font-size: 13px; padding: 4px 0; color: #3d3a33; }
-    .totals { display: flex; justify-content: space-between; font-weight: 600; font-size: 15px; border-top: 1px solid #e4e1d8; padding-top: 14px; margin-top: 14px; }
-    button { width: 100%; margin-top: 16px; padding: 12px; border: 0; border-radius: 8px; background: #1c1b18; color: #fff; font-weight: 600; font-size: 14px; cursor: pointer; }
-    .banner { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 14px; display: none; }
-    body[data-state="loading"] .banner.loading { display: block; background: #eff6ff; color: #1e40af; }
-    body[data-state="error-409"] .banner.error { display: block; background: #fef2f2; color: #991b1b; }
+    body { margin: 0; padding: 24px; background: var(--color-surface-canvas, #f7f5f0); color: var(--color-ink-primary, #1c1b18); }
+    .card { max-width: 680px; margin: 0 auto; background: var(--color-surface-card, #ffffff); border: 1px solid var(--color-border-default, #e4e0d5); border-radius: var(--radius-card, 12px); padding: var(--spacing-panel, 24px); box-shadow: 0 2px 10px rgba(0,0,0,0.04); }
+    h1 { font-size: 18px; margin: 0 0 4px; letter-spacing: -0.015em; }
+    .sub { color: var(--color-ink-muted, #635f55); font-size: 13px; margin: 0 0 18px; line-height: 1.45; }
+    .group { border: 1px solid var(--color-border-default, #e4e0d5); border-left: 4px solid var(--color-shipment-parcel-accent, #15803d); border-radius: var(--radius-group, 10px); padding: 14px 16px; margin-bottom: 12px; background: var(--color-surface-subtle, #faf9f6); }
+    .group.build { border-left-color: var(--color-shipment-build-accent, #4338ca); }
+    .group-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+    .badge { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; }
+    .badge.fast { background: var(--color-status-fast-bg, #dcfce7); color: var(--color-status-fast-ink, #166534); }
+    .badge.build { background: var(--color-status-build-bg, #e0e7ff); color: var(--color-status-build-ink, #3730a3); }
+    .item { display: flex; justify-content: space-between; font-size: 13px; padding: 4px 0; color: var(--color-ink-primary, #1c1b18); font-variant-numeric: tabular-nums; }
+    .capture-row { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--color-border-default, #e4e0d5); display: flex; justify-content: space-between; font-size: 11.5px; color: var(--color-ink-muted, #635f55); font-variant-numeric: tabular-nums; }
+    .notice { padding: 11px 13px; border-radius: 8px; background: var(--color-shipment-capture-bg, #f4f2ec); border: 1px solid var(--color-border-default, #e4e0d5); font-size: 12px; line-height: 1.45; color: var(--color-ink-muted, #635f55); margin-top: 12px; }
+    .notice strong { color: var(--color-ink-primary, #1c1b18); }
+    .totals { display: flex; justify-content: space-between; font-weight: 600; font-size: 15px; border-top: 1px solid var(--color-border-default, #e4e0d5); padding-top: 14px; margin-top: 14px; font-variant-numeric: tabular-nums; }
+    button { width: 100%; margin-top: 16px; padding: 12px; border: 0; border-radius: var(--radius-button, 8px); background: var(--color-accent-studio, #1c1b18); color: var(--color-accent-studio-ink, #ffffff); font-weight: 600; font-size: 14px; cursor: pointer; }
+    .banner { padding: 10px 12px; border-radius: 8px; font-size: 13px; margin-bottom: 14px; display: none; line-height: 1.4; }
+    body[data-state="loading"] .banner.loading { display: block; background: var(--color-status-build-bg, #e0e7ff); color: var(--color-status-build-ink, #3730a3); }
+    body[data-state="error-409"] .banner.error { display: block; background: var(--color-status-warn-bg, #fef3c7); color: var(--color-status-warn-ink, #92400e); }
+    body[data-state="trade-net30"] .banner.trade { display: block; background: var(--color-status-fast-bg, #dcfce7); color: var(--color-status-fast-ink, #166534); }
+    body[data-state="trade-net30"] .card-capture-copy { display: none; }
+    body:not([data-state="trade-net30"]) .trade-capture-copy { display: none; }
   </style>
 </head>
 <body>
   <div class="card">
     <h1>Checkout Summary · Acme Studios</h1>
-    <p class="sub">Your order will ship in two coordinated deliveries so in-stock items arrive right away.</p>
-    <div id="split-schedule-banner" class="banner loading" aria-live="polite">Reserving warehouse stock and locking factory build slot...</div>
-    <div class="banner error" aria-live="assertive">Ready-to-ship stock for Nordic Task Desk just sold out in your region. Both items can ship together in Shipment 2.</div>
+    <p class="sub">One Order ID, two coordinated deliveries — in-stock items leave our warehouse within 24h while your custom studio build enters production.</p>
+    <div id="split-schedule-banner" class="banner loading" aria-live="polite">Reserving regional warehouse stock and locking your factory build slot...</div>
+    <div id="stock-conflict-alert" class="banner error" aria-live="assertive">Ready-to-ship stock for Nordic Task Desk just sold out in your region (409). We can merge both items into Shipment 2 or swap to Oak Natural.</div>
+    <div class="banner trade" aria-live="polite">Trade Architect Net-30 active via Klarna Trade — single consolidated B2B invoice issued upon first dispatch.</div>
 
     <div data-gw-region="delivery-groups" data-gw-schema="schema:orders-api/create-order-response#shipment-groups">
       <div class="group">
@@ -37,24 +45,31 @@
         </div>
         <div class="item"><span>Nordic Task Desk — Oak (×2)</span><span>€1,780</span></div>
         <div class="item"><span>Acoustic Felt Cable Tray (×2)</span><span>€240</span></div>
+        <div class="capture-row"><span>Incremental card capture on warehouse dispatch</span><strong>€2,020</strong></div>
       </div>
 
-      <div class="group">
+      <div class="group build">
         <div class="group-head">
           <strong>Shipment 2 · Custom Studio Build</strong>
           <span class="badge build">4 weeks · Freight + White-Glove Install</span>
         </div>
         <div class="item"><span>Modular Acoustic Focus Booth (Design #8f42)</span><span>€6,450</span></div>
+        <div class="capture-row"><span>Incremental card capture on factory dispatch</span><strong>€6,450</strong></div>
       </div>
     </div>
 
+    <div class="notice" data-gw-region="payment-capture-notice" data-gw-schema="schema:orders-api/create-order-response#total-cents">
+      <span class="card-capture-copy"><strong>How incremental capture works:</strong> Your card is authorized for €8,470 today, then charged in two parts — €2,020 when Shipment 1 leaves the warehouse and €6,450 when your studio build ships.</span>
+      <span class="trade-capture-copy"><strong>Trade Net-30 terms:</strong> No card hold required. Klarna Trade settles €8,470 under PO #ACME-2026-8841 with 30-day terms.</span>
+    </div>
+
     <div class="totals" data-gw-region="order-totals">
-      <span>Total (incl. VAT & white-glove install)</span>
+      <span>Total (incl. VAT &amp; white-glove install)</span>
       <span>€8,470</span>
     </div>
 
     <button data-gw-action="submit-order" data-gw-endpoint="endpoint:orders-api/create-order">
-      Confirm Order & Schedule Both Shipments
+      Confirm Order &amp; Schedule Both Shipments
     </button>
   </div>
 </body>

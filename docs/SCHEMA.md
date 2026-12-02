@@ -109,7 +109,7 @@ A deployable service, application, or in-process module (component.yaml).
 | `name` | `string` | yes |  |
 | `aka` | `string[]` | no | Human aliases, acronyms, and legacy names for search and discovery. |
 | `kind` | `service` \| `app` \| `module` | yes |  |
-| `form` | `web` \| `mobile` \| `admin` \| `cli` \| `library` \| `runtime` \| `tool` | no |  |
+| `form` | `web` \| `mobile` \| `admin` \| `cli` \| `library` \| `runtime` \| `tool` \| `desktop` \| `game` | no |  |
 | `tech` | `string` | no |  |
 | `home` | `string` | no |  |
 | `depth` | `stub` \| `contract-only` \| `module-boundary` \| `full` | no |  |
@@ -174,7 +174,7 @@ A data store (database, cache, bucket, warehouse, managed SaaS store) with recor
 | `id` | `string` | yes |  |
 | `name` | `string` | yes |  |
 | `aka` | `string[]` | no | Human aliases, acronyms, and legacy names for search and discovery. |
-| `form` | `database` \| `cache` \| `bucket` \| `warehouse` \| `vector` \| `managed` | yes |  |
+| `form` | `database` \| `cache` \| `bucket` \| `warehouse` \| `vector` \| `managed` \| `filesystem` \| `memory` \| `archive` | yes |  |
 | `tech` | `string` | no |  |
 | `owner` | `string` | yes | Canonical component ID (service:/app:/component:) or 'unknown'. |
 | `owner_cites` | `array` | no |  |
@@ -194,7 +194,7 @@ An asynchronous event stream or message queue with message contracts (topics/<id
 | `id` | `string` | yes |  |
 | `name` | `string` | yes |  |
 | `aka` | `string[]` | no | Human aliases, acronyms, and legacy names for search and discovery. |
-| `form` | `stream` \| `queue` | yes |  |
+| `form` | `stream` \| `queue` \| `in-process` | yes |  |
 | `tech` | `string` | no |  |
 | `owner` | `string` | yes | Canonical component ID (service:/app:/component:) or 'unknown'. |
 | `owner_cites` | `array` | no |  |

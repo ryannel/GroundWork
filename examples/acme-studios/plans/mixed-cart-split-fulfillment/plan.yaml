@@ -1,17 +1,28 @@
 schema_version: 1
 id: plan:mixed-cart-split-fulfillment
-title: Split fulfillment schedules for mixed ready-to-ship and custom studio carts
-status: ready
+title: Split Fulfillment, Incremental Capture & Per-Shipment Tracking for Mixed Studio Carts
+status: executing
 date: "2026-12-01"
 problem:
-  summary: Partition mixed orders into independent Shipment Groups so ready-to-ship warehouse items dispatch immediately while made-to-order studio builds enter the factory queue.
-  why: Currently, adding a single custom acoustic booth delays an entire order of in-stock desks and chairs by 4–6 weeks, causing 18% checkout abandonment on mixed carts.
+  summary: Partition mixed ready-to-ship and made-to-order studio carts into independent Shipment Groups across Commerce, Fulfillment, Payments, Edge BFF, and Notifications so warehouse parcels dispatch within 24h while custom architectural builds enter the factory queue with independent incremental payment capture and live customer tracking.
+  why: Adding a single custom acoustic booth or modular wall currently delays an entire order of in-stock desks and chairs by 4–6 weeks, causing 18% checkout abandonment on mixed carts and 31% of post-order support tickets asking why in-stock items have not shipped.
+  outcomes:
+    - Reduce mixed-cart checkout abandonment from 18% to < 7% within 60 days of general availability.
+    - Dispatch ready-to-ship warehouse parcel groups within 24 hours without waiting for Regional ERP factory build completion.
+    - Capture card funds incrementally per dispatched Shipment Group with zero orphan Stripe authorization holds.
+    - Provide self-serve per-shipment tracking and white-glove installer slot visibility under a single customer Order ID.
+  must_not_change:
+    - Customer-facing Order ID remains 1:1 per checkout session (1 Order -> 1..N Shipment Groups).
+    - Existing single-group B2B trade financing (Klarna Trade Net-30) authorization contract and settlement window.
+    - Regional ERP BOM manufacturing lead-time calculation and factory capacity allocation rules.
   non_goals:
-    - Changing factory BOM manufacturing lead-time calculations.
-    - Splitting a single custom studio build across multiple freight deliveries.
+    - Splitting a single custom 3D studio build across multiple freight consignments.
+    - Cross-border multi-currency split invoicing within a single order.
+    - Changing showroom POS walk-in pickup workflows.
 pillars:
   architecture:
     file: ./architecture/changes.yaml
+    additions: ./architecture/additions
   design:
     applicable: true
     file: ./design/design.yaml
@@ -21,27 +32,117 @@ pillars:
   proof:
     file: ./proof/proof.yaml
 signoffs:
-  architecture: { by: "Ryan N.", at: "2026-12-01" }
-  design: { by: "Elena K.", at: "2026-12-01" }
-  execution: { by: "Marcus V.", at: "2026-12-01" }
-  proof: { by: "Priya D.", at: "2026-12-01" }
+  architecture:
+    by: "Ryan N."
+    at: "2026-12-01"
+    note: "Verified expand/migrate/contract DB sequence and Stripe partial-capture idempotency keys."
+  design:
+    by: "Elena K."
+    at: "2026-12-01"
+    note: "Locked Stacked Shipment Cards direction; validated 390px mobile and 409 stock-conflict fallback states."
+  execution:
+    by: "Marcus V."
+    at: "2026-12-01"
+    note: "Confirmed 4-wave cross-repo DAG across 8 repos + Nordic ERP partner ticket ERP-4821."
+  proof:
+    by: "Priya D."
+    at: "2026-12-01"
+    note: "Signed off p95 latency budget (<=180ms), staging E2E matrix, and visual/usability inspection criteria."
 questions:
   - id: question:mixed-cart-split-fulfillment/partial-capture
     text: Should Stripe capture funds per shipment group or once for the full order?
     owner: team:payments
     status: answered
-    answer: Authorize full amount at checkout; capture in two increments as each shipment group dispatches.
+    answer: Authorize full amount at checkout with extended authorization; capture incrementally as each shipment group emits ShipmentDispatched.
   - id: question:mixed-cart-split-fulfillment/install-sync
     text: Does the white-glove installer need to wait for ready-to-ship items?
     owner: team:fulfillment
     status: answered
-    answer: No — ready-to-ship items ship via standard parcel; installer scheduling attaches strictly to the custom-build shipment group.
+    answer: No — ready-to-ship items ship via standard parcel; installer scheduling attaches strictly to the custom-build shipment group ID.
+  - id: question:mixed-cart-split-fulfillment/backfill-window
+    text: Should legacy orders older than 18 months be backfilled with synthetic shipment_group_id values or excluded from NOT NULL via a partial constraint?
+    owner: team:commerce
+    status: open
+    blocks_milestone:
+      - milestone:mixed-cart-split-fulfillment/m4-cutover-and-notifications
 decisions:
-  - id: decision:mixed-cart-split-fulfillment/group-id-on-lines
-    title: Persist shipment_group_id directly on order_lines rather than inferring at dispatch
-    status: accepted
-    reversibility: two-way
   - id: decision:mixed-cart-split-fulfillment/single-order-id
     title: Keep one customer-facing Order ID with 1..N Shipment Groups
     status: accepted
     reversibility: one-way
+    choice: Model Shipment Groups as child partitions inside a single Order rather than creating two independent Orders at checkout.
+    rationale: Preserves unified VAT invoicing, single-click returns, and existing B2B purchase order references while enabling independent dispatch.
+    rejected:
+      - option: Split into two separate Order IDs at checkout
+        why_not: Breaks B2B PO reconciliation, duplicates promo code redemption checks, and confuses customers with two order receipts.
+      - option: Infer shipment groups dynamically at fulfillment time without persisting
+        why_not: Checkout UI, Stripe partial capture, and customer emails would disagree on group boundaries when stock shifts.
+    affects:
+      - store:orders-db
+      - service:orders-api
+      - app:checkout-web
+  - id: decision:mixed-cart-split-fulfillment/group-id-on-lines
+    title: Persist shipment_group_id directly on order_lines with expand-migrate-contract rollout
+    status: accepted
+    reversibility: two-way
+    choice: Add nullable shipment_group_id in Wave 0, dual-write in Wave 1, backfill legacy rows, and enforce NOT NULL in Wave 3.
+    rationale: Allows zero-downtime rolling deploys across orders-api, fulfillment-router, and allocation-worker without lock contention.
+    rejected:
+      - option: Big-bang schema migration with table lock during maintenance window
+        why_not: Violates 99.95% checkout uptime SLO across EU and NA studio markets.
+    affects:
+      - schema:orders-db/order-line-record
+      - schema:fulfillment-db/fulfillment-order-record
+  - id: decision:mixed-cart-split-fulfillment/incremental-stripe-capture
+    title: Trigger incremental Stripe captures from Fulfillment ShipmentDispatched events
+    status: accepted
+    reversibility: two-way
+    choice: Payments API subscribes to fulfillment-events/shipment-dispatched and issues idempotent partial captures keyed by (order_id, shipment_group_id).
+    rationale: Decouples warehouse dispatch throughput from synchronous Stripe API latency and guarantees customers are only charged as goods leave the dock.
+    rejected:
+      - option: Capture full order upfront at checkout
+        why_not: Prohibited by EU consumer protection rules for custom builds with >14-day lead times and increases chargeback rate.
+      - option: Synchronous RPC from Fulfillment Router to Payments API
+        why_not: Couples DHL parcel label printing to payment gateway availability.
+    affects:
+      - service:payments-api
+      - store:payments-db
+      - topic:fulfillment-events
+  - id: decision:mixed-cart-split-fulfillment/stacked-cards-ux
+    title: Present split deliveries as stacked Shipment Group cards with explicit capture badges
+    status: accepted
+    reversibility: two-way
+    choice: Lock direction-stacked-cards across Checkout Summary and the new Order Tracking screen.
+    rationale: Keeps line-item attribution, ETA, carrier tier, and incremental charge amount legible on both 390px mobile and 1280px desktop.
+    rejected:
+      - option: Unified horizontal Gantt timeline
+        why_not: Tested poorly on 390px mobile viewports and obscured which SKUs belong to each delivery window.
+    affects:
+      - screen:checkout-web/summary
+      - screen:checkout-web/order-tracking
+assumptions:
+  - id: assumption:mixed-cart-split-fulfillment/stripe-extended-auth
+    statement: Stripe extended authorization covers up to 31 days for custom studio builds before capture; orders exceeding 31 days re-authorize via saved payment method.
+    if_wrong: Payments API must fall back to split PaymentIntents (deposit + balance invoice) for >31-day custom builds.
+    owner: team:payments
+  - id: assumption:mixed-cart-split-fulfillment/erp-echo-header
+    statement: Nordic ERP partner delivers ticket ERP-4821 echoing shipment_group_id on dispatch webhooks before M2 staging integration.
+    if_wrong: Fulfillment Router must maintain a temporary correlation table mapping ERP consignment IDs back to shipment_group_id.
+    owner: team:erp-partner
+  - id: assumption:mixed-cart-split-fulfillment/parcel-carrier-sla
+    statement: Regional warehouses can pick and hand off in-stock parcel groups to DHL Parcel within 24 hours of OrderCreated.
+    if_wrong: Checkout UI copy must widen the Shipment 1 promise from "Dispatches in 24h" to "Dispatches in 1–2 business days".
+    owner: team:fulfillment
+risks:
+  - id: risk:mixed-cart-split-fulfillment/partial-capture-expiry
+    description: Extended card authorization could expire on 5-week custom acoustic booth builds before factory dispatch.
+    severity: high
+    mitigation: Schedule automated re-authorization check at day 25 and support Klarna Trade Net-30 bypass for B2B architects.
+  - id: risk:mixed-cart-split-fulfillment/warehouse-stock-race
+    description: High-demand desks may sell out between cart preview and POST /v1/orders, invalidating the 2-group split.
+    severity: medium
+    mitigation: Return deterministic 409 stock conflict with fallback payload allowing one-click merge into Shipment 2.
+  - id: risk:mixed-cart-split-fulfillment/duplicate-dispatch-events
+    description: At-least-once Kafka delivery on fulfillment-events could trigger duplicate Stripe capture calls.
+    severity: high
+    mitigation: Enforce unique (order_id, shipment_group_id, capture_sequence) constraint in payments-db and pass deterministic Stripe Idempotency-Key.

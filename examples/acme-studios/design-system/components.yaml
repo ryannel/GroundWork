@@ -1,0 +1,22 @@
+schema_version: 1
+components:
+  - id: ds:shipment-group-card
+    name: ShipmentGroupCard
+    variants: [parcel, custom-build, fallback-combined]
+    required_states: [default, loading, delayed, dispatched]
+    code_ref: checkout-web/src/components/ShipmentGroupCard.tsx
+  - id: ds:incremental-capture-banner
+    name: IncrementalCaptureBanner
+    variants: [card-split, trade-net30]
+    required_states: [default, info-expanded]
+    code_ref: checkout-web/src/components/IncrementalCaptureBanner.tsx
+  - id: ds:shipment-timeline-stepper
+    name: ShipmentTimelineStepper
+    variants: [parcel-4-step, freight-5-step]
+    required_states: [active, completed, delayed]
+    code_ref: checkout-web/src/components/ShipmentTimelineStepper.tsx
+  - id: ds:installer-slot-badge
+    name: InstallerSlotBadge
+    variants: [confirmed, pending-build, reschedule-available]
+    required_states: [default, loading]
+    code_ref: checkout-web/src/components/InstallerSlotBadge.tsx

@@ -18,6 +18,12 @@ export interface PlanQuestion {
   readonly status: "open" | "answered";
   readonly answer?: string;
   readonly blocks?: readonly string[];
+  readonly blocks_milestone?: readonly string[];
+}
+
+export interface PlanDecisionAlternative {
+  readonly option: string;
+  readonly why_not: string;
 }
 
 export interface PlanDecision {
@@ -25,7 +31,17 @@ export interface PlanDecision {
   readonly title: string;
   readonly status: "proposed" | "accepted" | "superseded";
   readonly reversibility?: "one-way" | "two-way";
+  readonly choice?: string;
   readonly rationale?: string;
+  readonly rejected?: readonly PlanDecisionAlternative[];
+  readonly affects?: readonly string[];
+}
+
+export interface PlanAssumption {
+  readonly id: string;
+  readonly statement: string;
+  readonly if_wrong?: string;
+  readonly owner?: string;
 }
 
 export interface PlanRisk {
@@ -45,7 +61,9 @@ export interface PlanManifestFile {
   readonly problem: {
     readonly summary: string;
     readonly why?: string;
+    readonly outcomes?: readonly string[];
     readonly non_goals?: readonly string[];
+    readonly must_not_change?: readonly string[];
   };
   readonly pillars: {
     readonly architecture: {
@@ -71,6 +89,7 @@ export interface PlanManifestFile {
   };
   readonly questions?: readonly PlanQuestion[];
   readonly decisions?: readonly PlanDecision[];
+  readonly assumptions?: readonly PlanAssumption[];
   readonly risks?: readonly PlanRisk[];
 }
 
@@ -80,7 +99,17 @@ export type StepBranch = "steps" | "then" | "else" | "try" | "catch" | "finally"
 
 export type PlanOp =
   | {
-      readonly add: "field" | "endpoint" | "message" | "subscription" | "job" | "screen" | "region" | "handler" | "procedure";
+      readonly add:
+        | "field"
+        | "endpoint"
+        | "message"
+        | "subscription"
+        | "job"
+        | "interaction"
+        | "screen"
+        | "region"
+        | "handler"
+        | "procedure";
       readonly into: string;
       readonly value: Record<string, unknown>;
     }
@@ -121,6 +150,8 @@ export interface PlanChange {
   readonly why?: string;
   readonly requires?: readonly PlanRequirement[];
   readonly blocked_by?: readonly string[];
+  /** Canonical IDs of net-new entities introduced under architecture/additions/ by this change */
+  readonly adds?: readonly string[];
   readonly ops?: readonly PlanOp[];
 }
 
@@ -150,9 +181,11 @@ export interface DesignScreenSpec {
   readonly screen: string;
   readonly prototype: string;
   readonly baseline?: string;
+  readonly baseline_source?: "screenshot" | "figma" | "code-reconstructed";
   readonly fidelity: "low" | "mid" | "high";
   readonly viewports?: readonly string[];
   readonly states: readonly { readonly id: string; readonly label: string }[];
+  readonly states_waived_reason?: string;
   readonly a11y?: {
     readonly live_regions?: readonly string[];
     readonly keyboard_order?: readonly string[];
@@ -171,13 +204,67 @@ export interface DesignFlowSpec {
   }[];
 }
 
+export interface DesignArtifactSpec {
+  readonly id: string;
+  readonly kind: "prototype" | "image" | "video" | "shader-ref" | "scene" | "audio-ref";
+  readonly path: string;
+  readonly label?: string;
+  readonly captures_requirements?: readonly string[];
+}
+
+export interface DesignExplorationSpec {
+  readonly id: string;
+  readonly label: string;
+  readonly preview: string;
+  readonly tokens_candidate?: string;
+  readonly rationale?: string;
+}
+
 export interface PlanDesignFile {
   readonly schema_version: SchemaVersion;
   readonly design_system: "inherit" | "extend" | "new" | "code-cited";
   readonly design_system_source?: Cite;
   readonly tokens_patch?: string;
+  readonly locked_direction?: string;
+  readonly explorations?: readonly DesignExplorationSpec[];
   readonly flows?: readonly DesignFlowSpec[];
-  readonly screens: readonly DesignScreenSpec[];
+  readonly screens?: readonly DesignScreenSpec[];
+  readonly artifacts?: readonly DesignArtifactSpec[];
+}
+
+export interface DesignSystemDirection {
+  readonly schema_version?: SchemaVersion;
+  readonly name?: string;
+  readonly summary?: string;
+  readonly principles?: readonly string[];
+  readonly density?: "compact" | "comfortable" | "spacious";
+  readonly typography_rules?: readonly string[];
+  readonly motion?: {
+    readonly duration_fast?: string;
+    readonly duration_base?: string;
+    readonly easing?: string;
+    readonly reduced_motion?: string;
+  };
+  readonly anti_patterns?: readonly string[];
+  readonly external_refs?: {
+    readonly figma_url?: string;
+    readonly code_connect_map?: string;
+    readonly registry_url?: string;
+  };
+}
+
+export interface DesignSystemComponent {
+  readonly id: string;
+  readonly name: string;
+  readonly variants?: readonly string[];
+  readonly required_states?: readonly string[];
+  readonly code_ref?: string;
+  readonly specimen?: string;
+}
+
+export interface DesignSystemComponentsFile {
+  readonly schema_version?: SchemaVersion;
+  readonly components: readonly DesignSystemComponent[];
 }
 
 // ── Pillar 3: Execution (execution/execution.yaml & progress.yaml) ──────────
@@ -194,13 +281,20 @@ export interface PlanMilestone {
   readonly after?: readonly string[];
 }
 
+export type WorkItemNeed = "human_feedback" | "access" | "hardware";
+export type RolloutPhase = "expand" | "migrate" | "contract";
+
 export interface PlanWorkItem {
   readonly id: string;
   readonly title: string;
+  readonly summary?: string;
   readonly milestone: string;
   readonly team?: string;
   readonly target: WorkItemTarget;
   readonly external_ref?: string;
+  readonly owns?: readonly string[];
+  readonly needs?: readonly WorkItemNeed[];
+  readonly rollout_phase?: RolloutPhase;
   readonly implements?: readonly string[];
   readonly verified_by?: readonly string[];
   readonly verification_none_reason?: string;
@@ -230,12 +324,23 @@ export interface PlanProgressFile {
 
 // ── Pillar 4: Proof (proof/proof.yaml) ──────────────────────────────────────
 
+export interface PlanTestBudget {
+  readonly metric: string;
+  readonly target: number | string;
+  readonly unit?: string;
+  readonly percentile?: string;
+}
+
 export interface PlanTestSpec {
   readonly id: string;
-  readonly level: "unit" | "contract" | "integration" | "service" | "e2e" | "manual";
+  readonly level: "unit" | "contract" | "integration" | "service" | "e2e" | "manual" | "benchmark" | "visual" | "playtest";
+  readonly kind?: "check" | "inspect" | "ask";
   readonly name: string;
   readonly env: "local" | "ci" | "staging" | "prod";
   readonly proves: readonly string[];
+  readonly command?: string;
+  readonly reference?: string;
+  readonly budgets?: readonly PlanTestBudget[];
   readonly given?: string;
   readonly when?: string;
   readonly then?: string | readonly string[];

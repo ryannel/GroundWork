@@ -213,7 +213,7 @@ export function buildComponentBindings(
 
   for (const sub of comp.contracts.subscriptions ?? []) {
     if (sub.surface) addMulti(authoredExplicit, sub.surface, sub.id);
-    const msgSlug = sub.message.split("/").pop();
+    const msgSlug = typeof sub.message === "string" ? sub.message.split("/").pop() : undefined;
     if (msgSlug) {
       const k = computeSurfaceKey({ kind: "subscription", channel: msgSlug });
       addMulti(authoredNatural, k.surface_key, sub.id);

@@ -1,0 +1,11 @@
+id: mixed-cart-split-dispatch
+name: Mixed-Cart Split Fulfillment & Incremental Capture
+summary: End-to-end proposed journey showing how a mixed cart splits into immediate warehouse parcel dispatch + incremental Stripe capture while custom studio builds proceed through factory and white-glove installation.
+actor: actor:customer
+steps:
+  - { id: preview-split, label: Customer reviews split delivery timelines & incremental capture terms on Checkout Summary, ref: screen:checkout-web/summary }
+  - { id: partition-order, label: Orders API partitions lines into parcel and custom-build Shipment Groups in one transaction, ref: handler:orders-api/create-order }
+  - { id: route-groups, label: Fulfillment Router fans out parcel pick immediately and queues factory build independently, ref: handler:fulfillment-router/route-order }
+  - { id: incremental-capture, label: Payments API captures authorized funds incrementally as each Shipment Group dispatches, ref: handler:payments-api/capture-shipment-group }
+  - { id: send-split-email, label: Notification Dispatcher emails multi-shipment schedule and tracking links, ref: handler:notification-dispatcher/send-order-confirmation }
+  - { id: track-shipments, label: Customer monitors live parcel carrier and custom-build installer slot, ref: screen:checkout-web/order-tracking }

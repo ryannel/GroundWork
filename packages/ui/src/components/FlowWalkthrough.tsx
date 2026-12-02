@@ -315,6 +315,7 @@ export function FlowWalkthrough({
   const entityLookup = useMemo(() => {
     const participantsById = new Map<string, Participant>();
     const endpointOwner = new Map<string, string>();
+    const endpointMeta = new Map<string, { method?: string; path?: string }>();
     const messageOwner = new Map<string, string>();
 
     for (const sys of plan.after_systems) {
@@ -337,7 +338,10 @@ export function FlowWalkthrough({
           kind: comp.component.kind === "app" ? "app" : "service",
         });
         for (const iface of comp.contracts.interfaces ?? []) {
-          for (const ep of iface.entries) endpointOwner.set(ep.id, comp.id);
+          for (const ep of iface.entries) {
+            endpointOwner.set(ep.id, comp.id);
+            endpointMeta.set(ep.id, { method: ep.method, path: ep.path });
+          }
         }
       }
       for (const st of sys.stores) {
@@ -371,7 +375,7 @@ export function FlowWalkthrough({
       }
     }
 
-    return { participantsById, endpointOwner, messageOwner };
+    return { participantsById, endpointOwner, endpointMeta, messageOwner };
   }, [plan.after_systems, space.externals]);
 
   const { participants, steps } = useMemo(() => {
@@ -416,13 +420,24 @@ export function FlowWalkthrough({
       return id;
     };
 
+    const epMeta = handler.on ? entityLookup.endpointMeta.get(handler.on) : undefined;
+    const entryTitle = epMeta?.method
+      ? `${epMeta.method} ${epMeta.path ?? handler.on?.replace(/^endpoint:/, "") ?? handler.id}`
+      : handler.on?.startsWith("subscription:")
+        ? `ON ${handler.on.replace(/^subscription:/, "")}`
+        : handler.on?.startsWith("screen:")
+          ? `SCREEN ${handler.on.replace(/^screen:/, "")}`
+          : handler.on?.startsWith("job:")
+            ? `JOB ${handler.on.replace(/^job:/, "")}`
+            : handler.on?.replace(/^endpoint:/, "") ?? handler.id;
+
     const out: WalkthroughStep[] = [
       {
         index: 0,
         numberLabel: "1",
         depth: 0,
         id: "__entry__",
-        title: `POST ${handler.on?.replace(/^endpoint:/, "") ?? handler.id}`,
+        title: entryTitle,
         detail: handler.summary,
         kind: "entry",
         fromId: callerParticipant.id,

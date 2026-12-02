@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Acme Studios — Per-Shipment Order Tracking</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Inter", sans-serif; }
+    body { margin: 0; padding: 24px; background: var(--color-surface-canvas, #f7f5f0); color: var(--color-ink-primary, #1c1b18); }
+    .card { max-width: 720px; margin: 0 auto; background: var(--color-surface-card, #ffffff); border: 1px solid var(--color-border-default, #e4e0d5); border-radius: var(--radius-card, 12px); padding: var(--spacing-panel, 24px); }
+    .header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+    h1 { font-size: 18px; margin: 0 0 4px; letter-spacing: -0.015em; }
+    .sub { color: var(--color-ink-muted, #635f55); font-size: 12.5px; margin: 0; font-variant-numeric: tabular-nums; }
+    .refresh-btn { padding: 7px 12px; border-radius: var(--radius-button, 8px); border: 1px solid var(--color-border-strong, #c8c2b2); background: var(--color-surface-subtle, #faf9f6); color: var(--color-ink-primary, #1c1b18); font-size: 12px; font-weight: 600; cursor: pointer; }
+    .banner { padding: 10px 12px; border-radius: 8px; font-size: 12.5px; margin-bottom: 14px; display: none; }
+    body[data-state="loading"] .banner.loading { display: block; background: var(--color-status-build-bg, #e0e7ff); color: var(--color-status-build-ink, #3730a3); }
+    body[data-state="error-carrier"] .banner.error { display: block; background: var(--color-status-warn-bg, #fef3c7); color: var(--color-status-warn-ink, #92400e); }
+    .overview { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 16px; }
+    .stat { padding: 10px 12px; border-radius: 8px; background: var(--color-surface-subtle, #faf9f6); border: 1px solid var(--color-border-default, #e4e0d5); }
+    .stat-label { font-size: 10.5px; text-transform: uppercase; color: var(--color-ink-muted, #635f55); font-weight: 600; }
+    .stat-val { font-size: 14px; font-weight: 700; margin-top: 3px; font-variant-numeric: tabular-nums; }
+    .group { border: 1px solid var(--color-border-default, #e4e0d5); border-left: 4px solid var(--color-shipment-parcel-accent, #15803d); border-radius: var(--radius-group, 10px); padding: 14px 16px; margin-bottom: 12px; background: var(--color-surface-subtle, #faf9f6); }
+    .group.build { border-left-color: var(--color-shipment-build-accent, #4338ca); }
+    .group-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    .badge { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; }
+    .badge.fast { background: var(--color-status-fast-bg, #dcfce7); color: var(--color-status-fast-ink, #166534); }
+    .badge.build { background: var(--color-status-build-bg, #e0e7ff); color: var(--color-status-build-ink, #3730a3); }
+    .steps { display: flex; gap: 6px; margin: 10px 0; }
+    .step { flex: 1; padding: 6px 8px; border-radius: 6px; font-size: 11px; text-align: center; border: 1px solid var(--color-border-default, #e4e0d5); color: var(--color-ink-muted, #635f55); background: var(--color-surface-card, #fff); }
+    .step.done { border-color: var(--color-shipment-parcel-accent, #15803d); color: var(--color-status-fast-ink, #166534); font-weight: 600; }
+    .step.active { border-color: var(--color-shipment-build-accent, #4338ca); color: var(--color-status-build-ink, #3730a3); font-weight: 600; }
+    .meta-row { display: flex; justify-content: space-between; font-size: 12px; color: var(--color-ink-muted, #635f55); margin-top: 8px; flex-wrap: wrap; gap: 6px; font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div>
+        <h1>Order #ACM-2026-90418 · Split Tracking</h1>
+        <p class="sub">2 Shipment Groups · Placed Dec 1, 2026 · €2,020 captured / €6,450 authorized</p>
+      </div>
+      <button class="refresh-btn" data-gw-action="refresh-tracking" data-gw-endpoint="endpoint:orders-api/get-shipment-groups">
+        Refresh Live Status
+      </button>
+    </div>
+
+    <div id="tracking-sync-banner" class="banner loading" aria-live="polite">Syncing DHL Parcel telemetry and Nordic ERP build queue status...</div>
+    <div class="banner error" aria-live="polite">DHL Parcel live scan is temporarily delayed — displaying last confirmed warehouse handoff (14:22 CET).</div>
+
+    <div class="overview" data-gw-region="shipment-timeline" data-gw-schema="schema:orders-api/create-order-response#shipment-groups">
+      <div class="stat"><div class="stat-label">Shipment 1 · Parcel</div><div class="stat-val">In Transit</div></div>
+      <div class="stat"><div class="stat-label">Shipment 2 · Build</div><div class="stat-val">In Factory</div></div>
+      <div class="stat"><div class="stat-label">White-Glove Install</div><div class="stat-val">Jan 5 · 09:00</div></div>
+    </div>
+
+    <div class="group" data-gw-region="parcel-card">
+      <div class="group-head">
+        <strong>Shipment 1 · Ready-to-Ship Parcel (grp-90418-a)</strong>
+        <span class="badge fast">Dispatched · €2,020 Captured</span>
+      </div>
+      <div class="steps">
+        <div class="step done">1. Reserved</div>
+        <div class="step done">2. Picked</div>
+        <div class="step done">3. Dispatched</div>
+        <div class="step">4. Delivered</div>
+      </div>
+      <div class="meta-row">
+        <span>DHL Parcel #JD014600009281 · ETA Dec 3</span>
+        <span>2× Nordic Task Desk, 2× Cable Tray</span>
+      </div>
+    </div>
+
+    <div class="group build" data-gw-region="custom-build-card" data-gw-endpoint="endpoint:installer-scheduler/get-group-slot">
+      <div class="group-head">
+        <strong>Shipment 2 · Custom Studio Build (grp-90418-b)</strong>
+        <span class="badge build">In Factory · €6,450 Authorized</span>
+      </div>
+      <div class="steps">
+        <div class="step done">1. BOM Locked</div>
+        <div class="step active">2. CNC &amp; Acoustic</div>
+        <div class="step">3. Freight</div>
+        <div class="step">4. White-Glove Install</div>
+      </div>
+      <div class="meta-row">
+        <span>Installer Crew #SE-STHLM-04 · Reserved Jan 5, 09:00–12:00</span>
+        <span>1× Modular Acoustic Focus Booth (#8f42)</span>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

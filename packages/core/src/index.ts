@@ -18,4 +18,7 @@ export * from "./query/index.js";
 export * from "./skills-sync.js";
 export * from "./plan-apply.js";
 export * from "./plan-gates.js";
+export * from "./plan-init.js";
+export * from "./plan-export.js";
+export * from "./design-tokens.js";
 export * from "./id-move.js";

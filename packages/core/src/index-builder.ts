@@ -111,7 +111,10 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
     for (const iface of ext.contracts.interfaces ?? []) {
       byId.set(iface.id, { id: iface.id, kind: "interface", name: iface.id, component_id: ext.id, data: iface });
       for (const ep of iface.entries) {
-        const label = ep.method && ep.path ? `${ep.method} ${iface.base_path ?? ""}${ep.path}` : ep.id;
+        const label =
+          ep.method && ep.path
+            ? `${ep.method} ${iface.base_path ?? ""}${ep.path}`
+            : ep.command ?? ep.signature ?? ep.rpc ?? ep.field ?? ep.name ?? ep.id;
         byId.set(ep.id, { id: ep.id, kind: "endpoint", name: label, component_id: ext.id, data: ep });
         ownerOfEndpoint.set(ep.id, { componentId: ext.id });
       }
@@ -153,7 +156,10 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       for (const iface of sys.stub_contracts.interfaces ?? []) {
         byId.set(iface.id, { id: iface.id, kind: "interface", name: iface.id, system_id: sys.id, data: iface });
         for (const ep of iface.entries) {
-          const label = ep.method && ep.path ? `${ep.method} ${iface.base_path ?? ""}${ep.path}` : ep.id;
+          const label =
+            ep.method && ep.path
+              ? `${ep.method} ${iface.base_path ?? ""}${ep.path}`
+              : ep.command ?? ep.signature ?? ep.rpc ?? ep.field ?? ep.name ?? ep.id;
           byId.set(ep.id, { id: ep.id, kind: "endpoint", name: label, system_id: sys.id, data: ep });
           ownerOfEndpoint.set(ep.id, { componentId: sys.id, systemId: sys.id });
         }
@@ -191,16 +197,23 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       systemOfComponent.set(comp.id, sys.id);
 
       const roles = new Set<string>();
-      if ((comp.contracts.interfaces?.length ?? 0) > 0) roles.add("api");
+      const ifaceKinds = new Set((comp.contracts.interfaces ?? []).map((i) => i.kind));
+      if (ifaceKinds.has("rest") || ifaceKinds.has("graphql") || ifaceKinds.has("grpc") || ifaceKinds.has("websocket")) roles.add("api");
+      if (ifaceKinds.has("mcp") || comp.component.form === "tool") roles.add("mcp");
+      if (ifaceKinds.has("sdk") || comp.component.form === "library") roles.add("sdk");
+      if (ifaceKinds.has("cli") || comp.component.form === "cli") roles.add("cli");
       if ((comp.contracts.subscriptions?.length ?? 0) > 0) roles.add("worker");
       if ((comp.contracts.jobs?.length ?? 0) > 0) roles.add("scheduler");
-      if (comp.component.kind === "app") roles.add("ui");
+      if (comp.component.kind === "app" && comp.component.form !== "cli" && comp.component.form !== "tool") roles.add("ui");
       rolesByComponent.set(comp.id, [...roles]);
 
       for (const iface of comp.contracts.interfaces ?? []) {
         byId.set(iface.id, { id: iface.id, kind: "interface", name: iface.id, system_id: sys.id, component_id: comp.id, data: iface });
         for (const ep of iface.entries) {
-          const label = ep.method && ep.path ? `${ep.method} ${iface.base_path ?? ""}${ep.path}` : ep.id;
+          const label =
+            ep.method && ep.path
+              ? `${ep.method} ${iface.base_path ?? ""}${ep.path}`
+              : ep.command ?? ep.signature ?? ep.rpc ?? ep.field ?? ep.name ?? ep.id;
           byId.set(ep.id, { id: ep.id, kind: "endpoint", name: label, system_id: sys.id, component_id: comp.id, data: ep });
           ownerOfEndpoint.set(ep.id, { componentId: comp.id, systemId: sys.id });
         }

@@ -1,9 +1,30 @@
 schema_version: 1
-items:
-  work-item:mixed-cart-split-fulfillment/orders-schema-groups:
+events:
+  - work_item: work-item:mixed-cart-split-fulfillment/orders-schema-expand
+    status: done
+    at: "2026-12-01T10:30:00Z"
+    by: "Soren L."
+    note: "Expand migration 20261201_add_shipment_group_id deployed to staging and prod with zero lock wait."
+    source_url: "https://github.com/acme-studios/orders-api/pull/415"
+  - work_item: work-item:mixed-cart-split-fulfillment/payments-ledger-expand
+    status: done
+    at: "2026-12-01T14:10:00Z"
+    by: "Ananya R."
+    note: "Added shipment_group_id + capture_sequence columns and unique idempotency constraint on payments-db."
+    source_url: "https://github.com/acme-studios/payments-api/pull/221"
+  - work_item: work-item:mixed-cart-split-fulfillment/erp-group-id-passthrough
     status: in_progress
-    owner: "Soren L."
-  work-item:mixed-cart-split-fulfillment/fulfillment-group-routing:
-    status: todo
-  work-item:mixed-cart-split-fulfillment/checkout-split-ui:
-    status: todo
+    at: "2026-12-01T16:45:00Z"
+    by: "Maja S. (Nordic ERP)"
+    note: "Staging webhook sandbox updated; waiting on EU-North credentials for integration replay."
+  - work_item: work-item:mixed-cart-split-fulfillment/orders-partition-engine
+    status: in_progress
+    at: "2026-12-02T09:15:00Z"
+    by: "Soren L."
+    note: "Partitioning logic and GET /v1/orders/{orderId}/shipments handler implemented; adding 409 fallback tests."
+  - work_item: work-item:mixed-cart-split-fulfillment/installer-group-slot-api
+    status: in_review
+    at: "2026-12-02T11:20:00Z"
+    by: "Lukas H."
+    note: "PR #91 open for review; filters out parcel-only shipment groups and returns crew window JSON."
+    source_url: "https://github.com/acme-studios/installer-scheduler/pull/91"

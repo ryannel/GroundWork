@@ -1,13 +1,21 @@
 import crypto from "node:crypto";
 import type {
+  EndpointDef,
   HandlerDef,
   HandlerStep,
+  InteractionDef,
+  JobDef,
+  MessageDef,
   PlanBaseLockFile,
   PlanOp,
   ProcedureDef,
   SchemaField,
+  ScreenDef,
+  ScreenRegion,
   StepBranch,
+  SubscriptionDef,
 } from "@groundwork/schema";
+import { qualifyId } from "@groundwork/schema";
 import { buildIndex, type SpaceIndex } from "./index-builder.js";
 import type { LoadedComponent, LoadedPlan, LoadedSystem, SpaceModel } from "./model.js";
 
@@ -231,6 +239,171 @@ function applySingleOp(
       else diff.push({ entity_id: target, change_id: changeId, kind: "modified" });
       return nextSystems;
     }
+
+    if (target.startsWith("endpoint:")) {
+      let found = false;
+      const nextSystems = systems.map((sys) => {
+        let sysChanged = false;
+        const nextComps = sys.components.map((comp) => {
+          let compChanged = false;
+          const nextIfaces = (comp.contracts.interfaces ?? []).map((iface) => {
+            const eIdx = iface.entries.findIndex((e) => e.id === target);
+            if (eIdx === -1) return iface;
+            found = true;
+            compChanged = true;
+            sysChanged = true;
+            const nextEntries = [...iface.entries];
+            nextEntries[eIdx] = { ...nextEntries[eIdx]!, ...op.set } as EndpointDef;
+            return { ...iface, entries: nextEntries };
+          });
+          return compChanged ? { ...comp, contracts: { ...comp.contracts, interfaces: nextIfaces } } : comp;
+        });
+        return sysChanged ? { ...sys, components: nextComps } : sys;
+      });
+      if (!found) errors.push(`modify target not found: ${target}`);
+      else diff.push({ entity_id: target, change_id: changeId, kind: "modified" });
+      return nextSystems;
+    }
+
+    if (target.startsWith("schema:")) {
+      const [schemaId, fieldKey] = target.split("#");
+      let found = false;
+      const patchSchema = (sch: import("@groundwork/schema").SchemaDef) => {
+        if (!fieldKey) return { ...sch, ...op.set } as import("@groundwork/schema").SchemaDef;
+        let fieldFound = false;
+        const nextFields = sch.fields.map((f) => {
+          if ((f.id ?? f.name) !== fieldKey && f.name !== fieldKey) return f;
+          fieldFound = true;
+          return { ...f, ...op.set } as SchemaField;
+        });
+        if (!fieldFound) return sch;
+        return { ...sch, fields: nextFields };
+      };
+      const nextSystems = systems.map((sys) => {
+        let changed = false;
+        const nextStores = sys.stores.map((st) => {
+          const recIdx = (st.records ?? []).findIndex((r) => r.id === schemaId);
+          if (recIdx === -1) return st;
+          const orig = st.records![recIdx]!;
+          const updated = patchSchema(orig);
+          if (updated === orig) return st;
+          found = true;
+          changed = true;
+          const nextRecords = [...(st.records ?? [])];
+          nextRecords[recIdx] = updated;
+          return { ...st, records: nextRecords };
+        });
+        const nextComps = sys.components.map((comp) => {
+          const sIdx = (comp.contracts.schemas ?? []).findIndex((s) => s.id === schemaId);
+          if (sIdx === -1) return comp;
+          const orig = comp.contracts.schemas![sIdx]!;
+          const updated = patchSchema(orig);
+          if (updated === orig) return comp;
+          found = true;
+          changed = true;
+          const nextSchemas = [...(comp.contracts.schemas ?? [])];
+          nextSchemas[sIdx] = updated;
+          return { ...comp, contracts: { ...comp.contracts, schemas: nextSchemas } };
+        });
+        return changed ? { ...sys, stores: nextStores, components: nextComps } : sys;
+      });
+      if (!found) errors.push(`modify target not found: ${target}`);
+      else diff.push({ entity_id: target, change_id: changeId, kind: "modified" });
+      return nextSystems;
+    }
+
+    if (target.startsWith("screen:")) {
+      const [screenId, regionId] = target.split("#");
+      let found = false;
+      const nextSystems = systems.map((sys) => {
+        let sysChanged = false;
+        const nextComps = sys.components.map((comp) => {
+          const sIdx = comp.screens.screens.findIndex((s) => s.id === screenId);
+          if (sIdx === -1) return comp;
+          const scr = comp.screens.screens[sIdx]!;
+          let updated: ScreenDef = scr;
+          if (!regionId) {
+            found = true;
+            updated = { ...scr, ...op.set } as ScreenDef;
+          } else {
+            const regions = scr.regions ?? [];
+            const rIdx = regions.findIndex((r) => r.id === regionId);
+            if (rIdx === -1) return comp;
+            found = true;
+            const nextRegions = [...regions];
+            nextRegions[rIdx] = { ...nextRegions[rIdx]!, ...op.set } as ScreenRegion;
+            updated = { ...scr, regions: nextRegions };
+          }
+          sysChanged = true;
+          const nextScreens = [...comp.screens.screens];
+          nextScreens[sIdx] = updated;
+          return { ...comp, screens: { ...comp.screens, screens: nextScreens } };
+        });
+        return sysChanged ? { ...sys, components: nextComps } : sys;
+      });
+      if (!found) errors.push(`modify target not found: ${target}`);
+      else diff.push({ entity_id: target, change_id: changeId, kind: "modified" });
+      return nextSystems;
+    }
+
+    if (target.startsWith("message:")) {
+      let found = false;
+      const nextSystems = systems.map((sys) => {
+        let sysChanged = false;
+        const nextTopics = sys.topics.map((top) => {
+          const mIdx = (top.messages ?? []).findIndex((m) => m.id === target);
+          if (mIdx === -1) return top;
+          found = true;
+          sysChanged = true;
+          const nextMsgs = [...(top.messages ?? [])];
+          nextMsgs[mIdx] = { ...nextMsgs[mIdx]!, ...op.set } as MessageDef;
+          return { ...top, messages: nextMsgs };
+        });
+        return sysChanged ? { ...sys, topics: nextTopics } : sys;
+      });
+      if (!found) errors.push(`modify target not found: ${target}`);
+      else diff.push({ entity_id: target, change_id: changeId, kind: "modified" });
+      return nextSystems;
+    }
+
+    if (target.startsWith("subscription:") || target.startsWith("job:") || target.startsWith("interaction:")) {
+      let found = false;
+      const nextSystems = systems.map((sys) => {
+        let sysChanged = false;
+        const nextComps = sys.components.map((comp) => {
+          if (target.startsWith("subscription:")) {
+            const idx = (comp.contracts.subscriptions ?? []).findIndex((x) => x.id === target);
+            if (idx === -1) return comp;
+            found = true;
+            sysChanged = true;
+            const next = [...(comp.contracts.subscriptions ?? [])];
+            next[idx] = { ...next[idx]!, ...op.set } as SubscriptionDef;
+            return { ...comp, contracts: { ...comp.contracts, subscriptions: next } };
+          }
+          if (target.startsWith("job:")) {
+            const idx = (comp.contracts.jobs ?? []).findIndex((x) => x.id === target);
+            if (idx === -1) return comp;
+            found = true;
+            sysChanged = true;
+            const next = [...(comp.contracts.jobs ?? [])];
+            next[idx] = { ...next[idx]!, ...op.set } as JobDef;
+            return { ...comp, contracts: { ...comp.contracts, jobs: next } };
+          }
+          const idx = (comp.contracts.interactions ?? []).findIndex((x) => x.id === target);
+          if (idx === -1) return comp;
+          found = true;
+          sysChanged = true;
+          const next = [...(comp.contracts.interactions ?? [])];
+          next[idx] = { ...next[idx]!, ...op.set } as InteractionDef;
+          return { ...comp, contracts: { ...comp.contracts, interactions: next } };
+        });
+        return sysChanged ? { ...sys, components: nextComps } : sys;
+      });
+      if (!found) errors.push(`modify target not found: ${target}`);
+      else diff.push({ entity_id: target, change_id: changeId, kind: "modified" });
+      return nextSystems;
+    }
+
     diff.push({ entity_id: target, change_id: changeId, kind: "modified" });
     return [...systems];
   }
@@ -284,6 +457,153 @@ function applySingleOp(
       else diff.push({ entity_id: target, change_id: changeId, kind: "removed" });
       return nextSystems;
     }
+
+    if (target.startsWith("endpoint:")) {
+      let found = false;
+      const nextSystems = systems.map((sys) => {
+        let sysChanged = false;
+        const nextComps = sys.components.map((comp) => {
+          let compChanged = false;
+          const nextIfaces = (comp.contracts.interfaces ?? []).map((iface) => {
+            if (!iface.entries.some((e) => e.id === target)) return iface;
+            found = true;
+            compChanged = true;
+            sysChanged = true;
+            return { ...iface, entries: iface.entries.filter((e) => e.id !== target) };
+          });
+          return compChanged ? { ...comp, contracts: { ...comp.contracts, interfaces: nextIfaces } } : comp;
+        });
+        return sysChanged ? { ...sys, components: nextComps } : sys;
+      });
+      if (!found) errors.push(`remove target not found: ${target}`);
+      else diff.push({ entity_id: target, change_id: changeId, kind: "removed" });
+      return nextSystems;
+    }
+
+    if (target.startsWith("schema:")) {
+      const [schemaId, fieldKey] = target.split("#");
+      let found = false;
+      const nextSystems = systems.map((sys) => {
+        let changed = false;
+        const nextStores = sys.stores.map((st) => {
+          if (!fieldKey) {
+            if (!(st.records ?? []).some((r) => r.id === schemaId)) return st;
+            found = true;
+            changed = true;
+            return { ...st, records: (st.records ?? []).filter((r) => r.id !== schemaId) };
+          }
+          const recIdx = (st.records ?? []).findIndex((r) => r.id === schemaId);
+          if (recIdx === -1) return st;
+          const rec = st.records![recIdx]!;
+          const nextFields = rec.fields.filter((f) => (f.id ?? f.name) !== fieldKey && f.name !== fieldKey);
+          if (nextFields.length === rec.fields.length) return st;
+          found = true;
+          changed = true;
+          const nextRecords = [...(st.records ?? [])];
+          nextRecords[recIdx] = { ...rec, fields: nextFields };
+          return { ...st, records: nextRecords };
+        });
+        const nextComps = sys.components.map((comp) => {
+          if (!fieldKey) {
+            if (!(comp.contracts.schemas ?? []).some((s) => s.id === schemaId)) return comp;
+            found = true;
+            changed = true;
+            return { ...comp, contracts: { ...comp.contracts, schemas: (comp.contracts.schemas ?? []).filter((s) => s.id !== schemaId) } };
+          }
+          const sIdx = (comp.contracts.schemas ?? []).findIndex((s) => s.id === schemaId);
+          if (sIdx === -1) return comp;
+          const sch = comp.contracts.schemas![sIdx]!;
+          const nextFields = sch.fields.filter((f) => (f.id ?? f.name) !== fieldKey && f.name !== fieldKey);
+          if (nextFields.length === sch.fields.length) return comp;
+          found = true;
+          changed = true;
+          const nextSchemas = [...(comp.contracts.schemas ?? [])];
+          nextSchemas[sIdx] = { ...sch, fields: nextFields };
+          return { ...comp, contracts: { ...comp.contracts, schemas: nextSchemas } };
+        });
+        return changed ? { ...sys, stores: nextStores, components: nextComps } : sys;
+      });
+      if (!found) errors.push(`remove target not found: ${target}`);
+      else diff.push({ entity_id: target, change_id: changeId, kind: "removed" });
+      return nextSystems;
+    }
+
+    if (target.startsWith("screen:")) {
+      const [screenId, regionId] = target.split("#");
+      let found = false;
+      const nextSystems = systems.map((sys) => {
+        let sysChanged = false;
+        const nextComps = sys.components.map((comp) => {
+          if (!regionId) {
+            if (!comp.screens.screens.some((s) => s.id === screenId)) return comp;
+            found = true;
+            sysChanged = true;
+            return { ...comp, screens: { ...comp.screens, screens: comp.screens.screens.filter((s) => s.id !== screenId) } };
+          }
+          const sIdx = comp.screens.screens.findIndex((s) => s.id === screenId);
+          if (sIdx === -1) return comp;
+          const scr = comp.screens.screens[sIdx]!;
+          const nextRegions = (scr.regions ?? []).filter((r) => r.id !== regionId);
+          if (nextRegions.length === (scr.regions ?? []).length) return comp;
+          found = true;
+          sysChanged = true;
+          const nextScreens = [...comp.screens.screens];
+          nextScreens[sIdx] = { ...scr, regions: nextRegions };
+          return { ...comp, screens: { ...comp.screens, screens: nextScreens } };
+        });
+        return sysChanged ? { ...sys, components: nextComps } : sys;
+      });
+      if (!found) errors.push(`remove target not found: ${target}`);
+      else diff.push({ entity_id: target, change_id: changeId, kind: "removed" });
+      return nextSystems;
+    }
+
+    if (target.startsWith("message:")) {
+      let found = false;
+      const nextSystems = systems.map((sys) => {
+        let sysChanged = false;
+        const nextTopics = sys.topics.map((top) => {
+          if (!(top.messages ?? []).some((m) => m.id === target)) return top;
+          found = true;
+          sysChanged = true;
+          return { ...top, messages: (top.messages ?? []).filter((m) => m.id !== target) };
+        });
+        return sysChanged ? { ...sys, topics: nextTopics } : sys;
+      });
+      if (!found) errors.push(`remove target not found: ${target}`);
+      else diff.push({ entity_id: target, change_id: changeId, kind: "removed" });
+      return nextSystems;
+    }
+
+    if (target.startsWith("subscription:") || target.startsWith("job:") || target.startsWith("interaction:")) {
+      let found = false;
+      const nextSystems = systems.map((sys) => {
+        let sysChanged = false;
+        const nextComps = sys.components.map((comp) => {
+          if (target.startsWith("subscription:")) {
+            if (!(comp.contracts.subscriptions ?? []).some((x) => x.id === target)) return comp;
+            found = true;
+            sysChanged = true;
+            return { ...comp, contracts: { ...comp.contracts, subscriptions: (comp.contracts.subscriptions ?? []).filter((x) => x.id !== target) } };
+          }
+          if (target.startsWith("job:")) {
+            if (!(comp.contracts.jobs ?? []).some((x) => x.id === target)) return comp;
+            found = true;
+            sysChanged = true;
+            return { ...comp, contracts: { ...comp.contracts, jobs: (comp.contracts.jobs ?? []).filter((x) => x.id !== target) } };
+          }
+          if (!(comp.contracts.interactions ?? []).some((x) => x.id === target)) return comp;
+          found = true;
+          sysChanged = true;
+          return { ...comp, contracts: { ...comp.contracts, interactions: (comp.contracts.interactions ?? []).filter((x) => x.id !== target) } };
+        });
+        return sysChanged ? { ...sys, components: nextComps } : sys;
+      });
+      if (!found) errors.push(`remove target not found: ${target}`);
+      else diff.push({ entity_id: target, change_id: changeId, kind: "removed" });
+      return nextSystems;
+    }
+
     diff.push({ entity_id: target, change_id: changeId, kind: "removed" });
     return [...systems];
   }
@@ -293,6 +613,7 @@ function applySingleOp(
     if (op.add === "field") {
       const schemaId = op.into;
       const field = op.value as unknown as SchemaField;
+      const fieldKey = field.id ?? field.name;
       let found = false;
       const nextSystems = systems.map((sys) => {
         let changed = false;
@@ -319,34 +640,166 @@ function applySingleOp(
         return changed ? { ...sys, stores: nextStores, components: nextComps } : sys;
       });
       if (!found) errors.push(`add field target schema not found: ${schemaId}`);
-      else diff.push({ entity_id: `${schemaId}#${field.id}`, change_id: changeId, kind: "added" });
+      else diff.push({ entity_id: `${schemaId}#${fieldKey}`, change_id: changeId, kind: "added" });
       return nextSystems;
     }
 
-    if (op.add === "handler" || op.add === "subscription") {
+    if (op.add === "endpoint") {
+      const intoId = op.into;
+      let found = false;
+      let addedId = String(op.value.id ?? "");
+      const nextSystems = systems.map((sys) => {
+        let sysChanged = false;
+        const nextComps = sys.components.map((comp) => {
+          const compSlug = comp.id.replace(/^(?:service|app|module):/, "");
+          const ifaces = comp.contracts.interfaces ?? [];
+          if (intoId.startsWith("interface:")) {
+            const iIdx = ifaces.findIndex((i) => i.id === intoId);
+            if (iIdx === -1) return comp;
+            found = true;
+            sysChanged = true;
+            const epRaw = op.value as unknown as EndpointDef;
+            const ep: EndpointDef = { ...epRaw, id: qualifyId("endpoint", epRaw.id, compSlug) };
+            addedId = ep.id;
+            const nextIfaces = [...ifaces];
+            nextIfaces[iIdx] = { ...nextIfaces[iIdx]!, entries: [...nextIfaces[iIdx]!.entries, ep] };
+            return { ...comp, contracts: { ...comp.contracts, interfaces: nextIfaces } };
+          }
+          if (comp.id === intoId) {
+            found = true;
+            sysChanged = true;
+            const epRaw = op.value as unknown as EndpointDef;
+            const ep: EndpointDef = { ...epRaw, id: qualifyId("endpoint", epRaw.id, compSlug) };
+            addedId = ep.id;
+            if (ifaces.length > 0) {
+              const nextIfaces = [...ifaces];
+              nextIfaces[0] = { ...nextIfaces[0]!, entries: [...nextIfaces[0]!.entries, ep] };
+              return { ...comp, contracts: { ...comp.contracts, interfaces: nextIfaces } };
+            }
+            return {
+              ...comp,
+              contracts: {
+                ...comp.contracts,
+                interfaces: [
+                  {
+                    id: qualifyId("interface", "default", compSlug),
+                    kind: "rest" as const,
+                    known_from: "implementation" as const,
+                    entries: [ep],
+                  },
+                ],
+              },
+            };
+          }
+          return comp;
+        });
+        return sysChanged ? { ...sys, components: nextComps } : sys;
+      });
+      if (!found) errors.push(`add endpoint target not found: ${intoId}`);
+      else diff.push({ entity_id: addedId || intoId, change_id: changeId, kind: "added" });
+      return nextSystems;
+    }
+
+    if (op.add === "message") {
+      const topicId = op.into;
+      const topicSlug = topicId.replace(/^topic:/, "");
+      const msgRaw = op.value as unknown as MessageDef;
+      const msg: MessageDef = { ...msgRaw, id: qualifyId("message", msgRaw.id, topicSlug) };
+      let found = false;
+      const nextSystems = systems.map((sys) => {
+        const tIdx = sys.topics.findIndex((t) => t.id === topicId);
+        if (tIdx === -1) return sys;
+        found = true;
+        const nextTopics = [...sys.topics];
+        const top = nextTopics[tIdx]!;
+        nextTopics[tIdx] = { ...top, messages: [...(top.messages ?? []), msg] };
+        return { ...sys, topics: nextTopics };
+      });
+      if (!found) errors.push(`add message target topic not found: ${topicId}`);
+      else diff.push({ entity_id: msg.id, change_id: changeId, kind: "added" });
+      return nextSystems;
+    }
+
+    if (op.add === "region") {
+      const screenId = op.into;
+      const region = op.value as unknown as ScreenRegion;
+      let found = false;
+      const nextSystems = systems.map((sys) => {
+        let sysChanged = false;
+        const nextComps = sys.components.map((comp) => {
+          const sIdx = comp.screens.screens.findIndex((s) => s.id === screenId);
+          if (sIdx === -1) return comp;
+          found = true;
+          sysChanged = true;
+          const nextScreens = [...comp.screens.screens];
+          const scr = nextScreens[sIdx]!;
+          nextScreens[sIdx] = { ...scr, regions: [...(scr.regions ?? []), region] };
+          return { ...comp, screens: { ...comp.screens, screens: nextScreens } };
+        });
+        return sysChanged ? { ...sys, components: nextComps } : sys;
+      });
+      if (!found) errors.push(`add region target screen not found: ${screenId}`);
+      else diff.push({ entity_id: `${screenId}#${region.id}`, change_id: changeId, kind: "added" });
+      return nextSystems;
+    }
+
+    if (
+      op.add === "handler" ||
+      op.add === "procedure" ||
+      op.add === "subscription" ||
+      op.add === "job" ||
+      op.add === "interaction" ||
+      op.add === "screen"
+    ) {
       const compId = op.into;
       let found = false;
+      let addedId = String(op.value.id ?? op.into);
       const nextSystems = systems.map((sys) => {
         const cIdx = sys.components.findIndex((c) => c.id === compId);
         if (cIdx === -1) return sys;
         found = true;
         const nextComps = [...sys.components];
         const comp: LoadedComponent = nextComps[cIdx]!;
+        const compSlug = comp.id.replace(/^(?:service|app|module):/, "");
         if (op.add === "handler") {
-          nextComps[cIdx] = {
-            ...comp,
-            handlers: { ...comp.handlers, handlers: [...comp.handlers.handlers, op.value as unknown as HandlerDef] },
+          const raw = op.value as unknown as HandlerDef & { trigger?: string };
+          const val: HandlerDef = {
+            ...raw,
+            id: qualifyId("handler", raw.id, compSlug),
+            on: raw.on ?? raw.trigger ?? "",
           };
+          addedId = val.id;
+          nextComps[cIdx] = { ...comp, handlers: { ...comp.handlers, handlers: [...comp.handlers.handlers, val] } };
+        } else if (op.add === "procedure") {
+          const raw = op.value as unknown as ProcedureDef;
+          const val: ProcedureDef = { ...raw, id: qualifyId("procedure", raw.id, compSlug) };
+          addedId = val.id;
+          nextComps[cIdx] = { ...comp, handlers: { ...comp.handlers, procedures: [...(comp.handlers.procedures ?? []), val] } };
+        } else if (op.add === "subscription") {
+          const raw = op.value as unknown as SubscriptionDef;
+          const val: SubscriptionDef = { ...raw, id: qualifyId("subscription", raw.id, compSlug) };
+          addedId = val.id;
+          nextComps[cIdx] = { ...comp, contracts: { ...comp.contracts, subscriptions: [...(comp.contracts.subscriptions ?? []), val] } };
+        } else if (op.add === "job") {
+          const raw = op.value as unknown as JobDef;
+          const val: JobDef = { ...raw, id: qualifyId("job", raw.id, compSlug) };
+          addedId = val.id;
+          nextComps[cIdx] = { ...comp, contracts: { ...comp.contracts, jobs: [...(comp.contracts.jobs ?? []), val] } };
+        } else if (op.add === "interaction") {
+          const raw = op.value as unknown as InteractionDef;
+          const val: InteractionDef = { ...raw, id: qualifyId("interaction", raw.id, compSlug) };
+          addedId = val.id;
+          nextComps[cIdx] = { ...comp, contracts: { ...comp.contracts, interactions: [...(comp.contracts.interactions ?? []), val] } };
         } else {
-          nextComps[cIdx] = {
-            ...comp,
-            contracts: { ...comp.contracts, subscriptions: [...(comp.contracts.subscriptions ?? []), op.value as never] },
-          };
+          const raw = op.value as unknown as ScreenDef;
+          const val: ScreenDef = { ...raw, id: qualifyId("screen", raw.id, compSlug) };
+          addedId = val.id;
+          nextComps[cIdx] = { ...comp, screens: { ...comp.screens, screens: [...comp.screens.screens, val] } };
         }
         return { ...sys, components: nextComps };
       });
       if (!found) errors.push(`add ${op.add} target component not found: ${compId}`);
-      else diff.push({ entity_id: String(op.value.id ?? op.into), change_id: changeId, kind: "added" });
+      else diff.push({ entity_id: addedId, change_id: changeId, kind: "added" });
       return nextSystems;
     }
 
@@ -401,30 +854,114 @@ export function applyPlan(space: SpaceModel, planId: string): PlanApplyResult {
 
   let currentSystems = [...space.systems];
   let currentFlows = [...space.flows];
+  let currentExternals = [...space.externals];
+  let currentDomains = [...space.domains];
+  let currentGlossary = [...space.glossary];
   let beforeModel: SpaceModel = space;
   const diff: DiffEntry[] = [];
 
   for (const p of ordered) {
     const isTarget = p.id === targetPlan.id;
     if (isTarget) {
-      beforeModel = { ...space, systems: currentSystems, flows: currentFlows };
+      beforeModel = {
+        ...space,
+        systems: currentSystems,
+        flows: currentFlows,
+        externals: currentExternals,
+        domains: currentDomains,
+        glossary: currentGlossary,
+      };
     }
 
-    // Merge additions/systems and additions/flows
+    // Build entity -> change_id attribution map from PlanChange.adds
+    const changeByAddedEntity = new Map<string, string>();
+    for (const chg of p.changes.changes) {
+      for (const addedId of chg.adds ?? []) {
+        changeByAddedEntity.set(addedId, chg.id);
+      }
+    }
+    const attrFor = (entityId: string) => changeByAddedEntity.get(entityId) ?? "additions";
+
+    // Merge additions/systems (merging into existing system if sys.id already exists)
     for (const addedSys of p.additions_systems) {
-      currentSystems = [...currentSystems, addedSys];
-      if (isTarget) {
-        diff.push({ entity_id: addedSys.id, change_id: "additions", kind: "added", detail: `New system ${addedSys.id}` });
-        for (const c of addedSys.components) {
-          diff.push({ entity_id: c.id, change_id: "additions", kind: "added", detail: `New component ${c.id}` });
+      const existingIdx = currentSystems.findIndex((s) => s.id === addedSys.id);
+      if (existingIdx !== -1) {
+        const existing = currentSystems[existingIdx]!;
+        const mergedSys: LoadedSystem = {
+          ...existing,
+          system: {
+            ...existing.system,
+            homes: { ...(existing.system.homes ?? {}), ...(addedSys.system.homes ?? {}) },
+          },
+          components: [...existing.components, ...addedSys.components],
+          stores: [...existing.stores, ...addedSys.stores],
+          topics: [...existing.topics, ...addedSys.topics],
+        };
+        currentSystems = [...currentSystems];
+        currentSystems[existingIdx] = mergedSys;
+        if (isTarget) {
+          for (const c of addedSys.components) {
+            diff.push({ entity_id: c.id, change_id: attrFor(c.id), kind: "added", detail: `New component ${c.id} in ${addedSys.id}` });
+          }
+          for (const st of addedSys.stores) {
+            diff.push({ entity_id: st.id, change_id: attrFor(st.id), kind: "added", detail: `New store ${st.id} in ${addedSys.id}` });
+          }
+          for (const top of addedSys.topics) {
+            diff.push({ entity_id: top.id, change_id: attrFor(top.id), kind: "added", detail: `New topic ${top.id} in ${addedSys.id}` });
+          }
+        }
+      } else {
+        currentSystems = [...currentSystems, addedSys];
+        if (isTarget) {
+          diff.push({ entity_id: addedSys.id, change_id: attrFor(addedSys.id), kind: "added", detail: `New system ${addedSys.id}` });
+          for (const c of addedSys.components) {
+            diff.push({ entity_id: c.id, change_id: attrFor(c.id), kind: "added", detail: `New component ${c.id}` });
+          }
+          for (const st of addedSys.stores) {
+            diff.push({ entity_id: st.id, change_id: attrFor(st.id), kind: "added", detail: `New store ${st.id}` });
+          }
+          for (const top of addedSys.topics) {
+            diff.push({ entity_id: top.id, change_id: attrFor(top.id), kind: "added", detail: `New topic ${top.id}` });
+          }
         }
       }
     }
     for (const addedFlow of p.additions_flows) {
       currentFlows = [...currentFlows, addedFlow];
       if (isTarget) {
-        diff.push({ entity_id: addedFlow.id, change_id: "additions", kind: "added", detail: `New flow ${addedFlow.id}` });
+        diff.push({ entity_id: addedFlow.id, change_id: attrFor(addedFlow.id), kind: "added", detail: `New flow ${addedFlow.id}` });
       }
+    }
+    for (const addedExt of p.additions_externals) {
+      const existingExtIdx = currentExternals.findIndex((e) => e.id === addedExt.id);
+      if (existingExtIdx !== -1) {
+        const existingExt = currentExternals[existingExtIdx]!;
+        currentExternals = [...currentExternals];
+        currentExternals[existingExtIdx] = {
+          ...existingExt,
+          contracts: {
+            ...existingExt.contracts,
+            interfaces: [...(existingExt.contracts.interfaces ?? []), ...(addedExt.contracts.interfaces ?? [])],
+            schemas: [...(existingExt.contracts.schemas ?? []), ...(addedExt.contracts.schemas ?? [])],
+          },
+        };
+      } else {
+        currentExternals = [...currentExternals, addedExt];
+      }
+      if (isTarget) {
+        diff.push({ entity_id: addedExt.id, change_id: attrFor(addedExt.id), kind: "added", detail: `New external ${addedExt.id}` });
+      }
+    }
+    for (const addedDom of p.additions_domains) {
+      if (!currentDomains.some((d) => d.id === addedDom.id)) {
+        currentDomains = [...currentDomains, addedDom];
+        if (isTarget) {
+          diff.push({ entity_id: addedDom.id, change_id: attrFor(addedDom.id), kind: "added", detail: `New domain ${addedDom.id}` });
+        }
+      }
+    }
+    if (p.additions_glossary.length > 0) {
+      currentGlossary = [...currentGlossary, ...p.additions_glossary];
     }
 
     // Apply surgical ops
@@ -445,6 +982,9 @@ export function applyPlan(space: SpaceModel, planId: string): PlanApplyResult {
     ...space,
     systems: currentSystems,
     flows: currentFlows,
+    externals: currentExternals,
+    domains: currentDomains,
+    glossary: currentGlossary,
   };
 
   return { before: beforeModel, after: afterModel, diff, errors };

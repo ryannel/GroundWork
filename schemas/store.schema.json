@@ -35,7 +35,10 @@
         "bucket",
         "warehouse",
         "vector",
-        "managed"
+        "managed",
+        "filesystem",
+        "memory",
+        "archive"
       ]
     },
     "tech": {

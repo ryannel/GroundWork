@@ -497,6 +497,15 @@ export interface DiffEntry {
   readonly detail?: string;
 }
 
+export interface CompiledTokenPayload {
+  readonly path: string;
+  readonly cssVar: string;
+  readonly type: string;
+  readonly light: string;
+  readonly dark?: string;
+  readonly description?: string;
+}
+
 export interface LoadedPlanPayload {
   readonly id: string;
   readonly slug: string;
@@ -505,45 +514,106 @@ export interface LoadedPlanPayload {
     readonly title: string;
     readonly status: string;
     readonly date?: string;
-    readonly problem: { readonly summary: string; readonly why?: string; readonly non_goals?: readonly string[] };
+    readonly problem: {
+      readonly summary: string;
+      readonly why?: string;
+      readonly outcomes?: readonly string[];
+      readonly non_goals?: readonly string[];
+      readonly must_not_change?: readonly string[];
+    };
     readonly pillars: {
       readonly design: { readonly applicable: boolean; readonly reason?: string; readonly file?: string };
     };
     readonly signoffs?: Readonly<Record<string, { readonly by: string; readonly at: string }>>;
-    readonly questions?: readonly { readonly id: string; readonly text: string; readonly status: string; readonly answer?: string }[];
-    readonly decisions?: readonly { readonly id: string; readonly title: string; readonly status: string; readonly reversibility?: string }[];
+    readonly questions?: readonly {
+      readonly id: string;
+      readonly text: string;
+      readonly status: string;
+      readonly answer?: string;
+      readonly blocks?: readonly string[];
+      readonly blocks_milestone?: readonly string[];
+    }[];
+    readonly decisions?: readonly {
+      readonly id: string;
+      readonly title: string;
+      readonly status: string;
+      readonly reversibility?: string;
+      readonly choice?: string;
+      readonly rationale?: string;
+      readonly rejected?: readonly { readonly option: string; readonly why_not: string }[];
+      readonly affects?: readonly string[];
+    }[];
+    readonly assumptions?: readonly {
+      readonly id: string;
+      readonly statement: string;
+      readonly if_wrong?: string;
+      readonly owner?: string;
+    }[];
   };
   readonly changes: {
     readonly relies_on?: readonly string[];
     readonly changes: readonly {
       readonly id: string;
       readonly title: string;
+      readonly adds?: readonly string[];
       readonly requires?: readonly { readonly id: string; readonly text: string }[];
       readonly ops?: readonly unknown[];
     }[];
   };
   readonly design?: {
     readonly design_system: string;
-    readonly screens: readonly {
+    readonly tokens_patch?: string;
+    readonly locked_direction?: string;
+    readonly explorations?: readonly {
+      readonly id: string;
+      readonly label: string;
+      readonly preview: string;
+      readonly tokens_candidate?: string;
+      readonly rationale?: string;
+    }[];
+    readonly flows?: readonly {
+      readonly id: string;
+      readonly name: string;
+      readonly entry: string;
+      readonly transitions: readonly { readonly from: string; readonly on: string; readonly to: string }[];
+    }[];
+    readonly screens?: readonly {
       readonly screen: string;
       readonly prototype: string;
+      readonly baseline?: string;
+      readonly baseline_source?: string;
       readonly fidelity: string;
       readonly viewports?: readonly string[];
       readonly states: readonly { readonly id: string; readonly label: string }[];
+      readonly a11y?: { readonly live_regions?: readonly string[]; readonly keyboard_order?: readonly string[] };
       readonly bindings?: readonly { readonly selector: string; readonly region?: string; readonly reads?: readonly string[]; readonly calls?: string }[];
     }[];
+    readonly artifacts?: readonly {
+      readonly id: string;
+      readonly kind: string;
+      readonly path: string;
+      readonly label?: string;
+      readonly captures_requirements?: readonly string[];
+    }[];
   };
+  readonly compiled_tokens?: readonly CompiledTokenPayload[];
   readonly execution: {
-    readonly milestones: readonly { readonly id: string; readonly name: string; readonly due?: string }[];
+    readonly milestones: readonly { readonly id: string; readonly name: string; readonly due?: string; readonly after?: readonly string[] }[];
     readonly work_items: readonly {
       readonly id: string;
       readonly title: string;
+      readonly summary?: string;
       readonly milestone: string;
       readonly team?: string;
       readonly target: { readonly repo?: string; readonly new_repo?: string; readonly external?: string };
+      readonly external_ref?: string;
+      readonly owns?: readonly string[];
+      readonly needs?: readonly string[];
+      readonly rollout_phase?: string;
       readonly implements?: readonly string[];
       readonly verified_by?: readonly string[];
       readonly depends_on?: readonly string[];
+      readonly blocked_by?: readonly string[];
     }[];
   };
   readonly progress?: { readonly events: readonly { readonly work_item: string; readonly status: string; readonly at: string; readonly by: string; readonly note?: string }[] };
@@ -551,9 +621,12 @@ export interface LoadedPlanPayload {
     readonly tests: readonly {
       readonly id: string;
       readonly level: string;
+      readonly kind?: string;
       readonly name: string;
       readonly env: string;
       readonly proves: readonly string[];
+      readonly command?: string;
+      readonly budgets?: readonly { readonly metric: string; readonly target: number | string; readonly unit?: string; readonly percentile?: string }[];
       readonly given?: string;
       readonly when?: string;
       readonly then?: string | readonly string[];
@@ -648,6 +721,26 @@ export interface SpacePayload {
     readonly organisations?: readonly { readonly id: string; readonly name: string; readonly categories?: readonly string[] }[];
   };
   readonly domains: readonly { readonly id: string; readonly name: string; readonly purpose: string }[];
+  readonly glossary?: readonly { readonly term: string; readonly definition: string; readonly refers_to?: string }[];
+  readonly design_system?: {
+    readonly direction?: {
+      readonly name?: string;
+      readonly summary?: string;
+      readonly principles?: readonly string[];
+      readonly density?: string;
+      readonly typography_rules?: readonly string[];
+      readonly anti_patterns?: readonly string[];
+      readonly external_refs?: { readonly figma_url?: string; readonly code_connect_map?: string; readonly registry_url?: string };
+    };
+    readonly components?: readonly {
+      readonly id: string;
+      readonly name: string;
+      readonly variants?: readonly string[];
+      readonly required_states?: readonly string[];
+      readonly code_ref?: string;
+    }[];
+    readonly tokens?: readonly CompiledTokenPayload[];
+  };
   readonly systems: readonly LoadedSystem[];
   readonly externals: readonly LoadedExternal[];
   readonly unassigned_stores: readonly StoreFile[];

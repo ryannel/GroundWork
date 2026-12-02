@@ -42,7 +42,9 @@
         "cli",
         "library",
         "runtime",
-        "tool"
+        "tool",
+        "desktop",
+        "game"
       ]
     },
     "tech": {

@@ -30,9 +30,12 @@ import {
   type CiteAnchorsFile,
   type ComponentFile,
   type ContractsFile,
+  type DesignSystemComponentsFile,
+  type DesignSystemDirection,
   type DomainDef,
   type DomainsFile,
   type ExternalFile,
+  type GlossaryEntry,
   type FlowFile,
   type HandlersFile,
   type OrientationFile,
@@ -543,10 +546,24 @@ function loadPlansDir(
 
     let additions_systems: LoadedSystem[] = [];
     let additions_flows: FlowFile[] = [];
+    let additions_externals: LoadedExternal[] = [];
+    let additions_domains: DomainDef[] = [];
+    let additions_glossary: GlossaryEntry[] = [];
     if (rawManifest.pillars.architecture.additions) {
       const addDir = path.resolve(planDir, rawManifest.pillars.architecture.additions);
       additions_systems = loadSystemsDir(path.join(addDir, "systems"), cache, problems);
       additions_flows = loadFlowsDir(path.join(addDir, "flows"), cache, problems);
+      additions_externals = loadExternalsDir(path.join(addDir, "externals"), cache, problems);
+      const addDomainsPath = path.join(addDir, "domains.yaml");
+      const rawAddDomains = cache.readYaml<DomainsFile>(addDomainsPath);
+      if (rawAddDomains) {
+        const dRes = validateDomainsFile(rawAddDomains);
+        if (!dRes.valid) {
+          problems.push({ severity: "error", code: "invalid_domains_yaml", file: addDomainsPath, message: dRes.errors.join("; ") });
+        }
+        additions_domains = (rawAddDomains.domains ?? []).map((d) => ({ ...d, id: qualifyId("domain", d.id) }));
+        additions_glossary = [...(rawAddDomains.glossary ?? [])];
+      }
     }
 
     const baseLockPath = path.join(path.dirname(changesPath), ".base-lock.json");
@@ -607,6 +624,9 @@ function loadPlansDir(
       changes,
       additions_systems,
       additions_flows,
+      additions_externals,
+      additions_domains,
+      additions_glossary,
       ...(base_lock ? { base_lock } : {}),
       ...(design ? { design } : {}),
       execution,
@@ -754,6 +774,23 @@ export function loadSpace(
     };
   }
 
+  // Design System (optional Space-level design-system/)
+  let design_system: import("./model.js").LoadedDesignSystem | undefined;
+  const dsDir = path.join(absDir, "design-system");
+  if (fs.existsSync(dsDir) && fs.statSync(dsDir).isDirectory()) {
+    const tokens = cache.readJson<Record<string, unknown>>(path.join(dsDir, "tokens.json"));
+    const direction = cache.readYaml<DesignSystemDirection>(path.join(dsDir, "direction.yaml"));
+    const compsFile = cache.readYaml<DesignSystemComponentsFile>(path.join(dsDir, "components.yaml"));
+    if (tokens || direction || compsFile) {
+      design_system = {
+        dir: dsDir,
+        ...(tokens ? { tokens } : {}),
+        ...(direction ? { direction } : {}),
+        ...(compsFile?.components ? { components: compsFile.components } : {}),
+      };
+    }
+  }
+
   // Plans
   const plans = loadPlansDir(path.join(absDir, "plans"), cache, problems);
 
@@ -762,6 +799,7 @@ export function loadSpace(
     config: rawConfig,
     domains,
     glossary,
+    ...(design_system ? { design_system } : {}),
     systems,
     externals,
     unassigned_stores,

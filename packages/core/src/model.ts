@@ -3,6 +3,8 @@ import type {
   CiteAnchorsFile,
   ComponentFile,
   ContractsFile,
+  DesignSystemComponent,
+  DesignSystemDirection,
   DomainDef,
   ExternalFile,
   FlowFile,
@@ -75,6 +77,9 @@ export interface LoadedPlan {
   readonly changes: PlanChangesFile;
   readonly additions_systems: readonly LoadedSystem[];
   readonly additions_flows: readonly FlowFile[];
+  readonly additions_externals: readonly LoadedExternal[];
+  readonly additions_domains: readonly DomainDef[];
+  readonly additions_glossary: readonly GlossaryEntry[];
   readonly base_lock?: PlanBaseLockFile;
   readonly design?: PlanDesignFile;
   readonly execution: PlanExecutionFile;
@@ -93,11 +98,19 @@ export interface RepoEvidence {
   readonly screens?: ScreenBlueprintEvidence;
 }
 
+export interface LoadedDesignSystem {
+  readonly dir: string;
+  readonly tokens?: Readonly<Record<string, unknown>>;
+  readonly direction?: DesignSystemDirection;
+  readonly components?: readonly DesignSystemComponent[];
+}
+
 export interface SpaceModel {
   readonly root_dir: string;
   readonly config: SpaceConfig;
   readonly domains: readonly DomainDef[];
   readonly glossary: readonly GlossaryEntry[];
+  readonly design_system?: LoadedDesignSystem;
   readonly systems: readonly LoadedSystem[];
   readonly externals: readonly LoadedExternal[];
   readonly unassigned_stores: readonly StoreFile[];

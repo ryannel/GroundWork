@@ -1,19 +1,65 @@
 schema_version: 1
 design_system: extend
+tokens_patch: ./tokens.patch.json
+locked_direction: direction-stacked-cards
+explorations:
+  - id: direction-stacked-cards
+    label: "Option A · Stacked Shipment Cards"
+    preview: ./prototypes/exploration-stacked-cards.html
+    rationale: Clear visual separation of delivery timelines with scannable per-group capture badges on both 390px mobile and 1280px desktop.
+  - id: direction-unified-timeline
+    label: "Option B · Unified Horizontal Gantt Timeline"
+    preview: ./prototypes/exploration-unified-timeline.html
+    rationale: Compact horizontal timeline tested well for trade architects on wide monitors but hid line-item attribution on 390px mobile viewports.
+flows:
+  - id: flow-checkout-to-tracking
+    name: Mixed-Cart Checkout to Live Per-Shipment Tracking
+    entry: screen:checkout-web/summary
+    transitions:
+      - { from: screen:checkout-web/summary, on: "Confirm Order & Schedule Both Shipments", to: screen:checkout-web/order-tracking }
+      - { from: screen:checkout-web/order-tracking, on: "Refresh Live Status", to: screen:checkout-web/order-tracking }
 screens:
   - screen: screen:checkout-web/summary
     prototype: ./prototypes/checkout-split-shipment.html
     fidelity: high
     viewports: [mobile-390, desktop-1280]
     states:
-      - { id: default, label: "Mixed cart — 2 shipment groups" }
-      - { id: loading, label: "Reserving warehouse stock & build slot..." }
+      - { id: default, label: "Mixed cart — 2 shipment groups + incremental capture" }
+      - { id: loading, label: "Reserving warehouse stock & locking build slot..." }
       - { id: error-409, label: "Warehouse item sold out — fallback to single build delivery" }
+      - { id: trade-net30, label: "Trade Architect — Klarna Net-30 single invoice" }
     a11y:
-      live_regions: ["#split-schedule-banner (polite)"]
+      live_regions: ["#split-schedule-banner (polite)", "#stock-conflict-alert (assertive)"]
+      keyboard_order: ["Shipment 1 card", "Shipment 2 card", "Incremental capture details", "Confirm Order button"]
     bindings:
       - selector: "[data-gw-region='delivery-groups']"
         region: screen:checkout-web/summary#delivery-groups
         reads: [schema:orders-api/create-order-response#shipment-groups]
+      - selector: "[data-gw-region='payment-capture-notice']"
+        region: screen:checkout-web/summary#payment-capture-notice
+        reads: [schema:orders-api/create-order-response#total-cents]
       - selector: "[data-gw-action='submit-order']"
         calls: endpoint:orders-api/create-order
+  - screen: screen:checkout-web/order-tracking
+    prototype: ./prototypes/order-tracking-split.html
+    fidelity: high
+    viewports: [mobile-390, desktop-1280]
+    states:
+      - { id: default, label: "Parcel dispatched (€2,020 captured) · Custom build in factory" }
+      - { id: loading, label: "Syncing DHL carrier telemetry & installer slot..." }
+      - { id: error-carrier, label: "DHL Parcel telemetry delayed — showing last confirmed scan" }
+    a11y:
+      live_regions: ["#tracking-sync-banner (polite)"]
+      keyboard_order: ["Order header", "Refresh Live Status button", "Parcel tracking card", "Custom build & installer card"]
+    bindings:
+      - selector: "[data-gw-region='shipment-timeline']"
+        region: screen:checkout-web/order-tracking#shipment-timeline
+        reads: [schema:orders-api/create-order-response#shipment-groups]
+      - selector: "[data-gw-region='parcel-card']"
+        region: screen:checkout-web/order-tracking#parcel-card
+        reads: [schema:fulfillment-db/fulfillment-order-record#f-shipment-group-id, schema:fulfillment-db/fulfillment-order-record#f-fulfillment-track]
+      - selector: "[data-gw-region='custom-build-card']"
+        region: screen:checkout-web/order-tracking#custom-build-card
+        calls: endpoint:installer-scheduler/get-group-slot
+      - selector: "[data-gw-action='refresh-tracking']"
+        calls: endpoint:orders-api/get-shipment-groups

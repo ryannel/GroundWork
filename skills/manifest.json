@@ -36,6 +36,12 @@
       "description": "Author and maintain curated end-to-end user and business journeys under flows/*.yaml anchored to real modeled screens, endpoints, handlers, and messages.",
       "path": "skills/groundwork-curate-flows/SKILL.md",
       "version": "1.0.0"
+    },
+    {
+      "name": "groundwork-plan",
+      "description": "Turn a project brief (greenfield or brownfield/hybrid) into a structured GroundWork 4-Pillar Plan (Scope & ADRs, Architecture, Design, Execution, Proof), validate it, align visually in Plan Studio, and export to GitHub Issues, Orchestrate, or direct execution.",
+      "path": "skills/groundwork-plan/SKILL.md",
+      "version": "1.0.0"
     }
   ]
 }

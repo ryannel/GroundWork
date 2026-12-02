@@ -1,7 +1,9 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
   applyPlan,
+  buildDesignBrief,
   buildHandlersBrief,
   buildIndex,
   buildOrientBrief,
@@ -9,10 +11,15 @@ import {
   checkWorkspaceRepos,
   computeBaseLock,
   computeCompleteness,
+  computePlanNext,
   discoverWorkspaces,
   evaluateComponentHandlers,
   evaluatePlanGates,
+  exportPlanGitHub,
+  exportPlanMarkdown,
+  exportPlanOrchestrate,
   findNearestWorkspaceDir,
+  initPlan,
   loadSpace,
   moveId,
   queryContext,
@@ -29,6 +36,7 @@ import {
   syncSpaceFromEvidence,
   withSpaceStore,
   type ContextFocus,
+  type PlanTemplateKind,
 } from "@groundwork/core";
 import { exportJsonSchemas, generateSchemaMarkdown, type PlanGate } from "@groundwork/schema";
 import { checkCiteAnchors, scanRepository } from "@groundwork/scanner";
@@ -73,10 +81,15 @@ Usage:
   groundwork handlers brief <component-id> --workspace <ws> [--project <id>] [--json]
   groundwork handlers scaffold <component-id> --workspace <ws> [--project <id>] [--write] [--json]
 
-  groundwork plan check <plan-id> --workspace <ws> [--project <id>] [--gate draft|ready] [--json]
+  groundwork plan init <slug> --workspace <ws> [--project <id>] [--template simple|distributed|game|cli] [--title <title>] [--json]
+  groundwork plan check <plan-id> --workspace <ws> [--project <id>] [--gate draft|ready] [--milestone <id>] [--json]
   groundwork plan diff <plan-id> --workspace <ws> [--project <id>] [--json]
+  groundwork plan next <plan-id> --workspace <ws> [--project <id>] [--json]
+  groundwork plan export <plan-id> --format markdown|github|orchestrate [--out <dir>] [--apply] --workspace <ws> [--project <id>] [--json]
   groundwork plan lock-base <plan-id> --workspace <ws> [--project <id>]
   groundwork plan land <plan-id> --workspace <ws> [--project <id>] [--json]
+
+  groundwork design brief <plan-id> --workspace <ws> [--project <id>] [--json]
 
   groundwork id move <old-id> <new-id> --workspace <ws> [--project <id>] [--dry-run] [--json]
 `);
@@ -721,6 +734,21 @@ async function main(): Promise<void> {
 
     if (cmd === "plan") {
       const sub = args[1];
+      if (sub === "init") {
+        const slug = args[2];
+        if (!slug) throw new Error("Missing <slug>");
+        const { spaceDir } = resolveSpaceFromArgs(args);
+        const template = (getFlag(args, "--template") ?? "simple") as PlanTemplateKind;
+        const title = getFlag(args, "--title");
+        const res = initPlan(spaceDir, slug, { template, ...(title ? { title } : {}) });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(`Initialized ${res.template} plan ${res.plan_id} at ${res.dir} (${res.files_written.length} files)`);
+        }
+        return;
+      }
+
       const planIdArg = args[2];
       if (!planIdArg) throw new Error("Missing <plan-id>");
       const planId = planIdArg.startsWith("plan:") ? planIdArg : `plan:${planIdArg}`;
@@ -730,15 +758,102 @@ async function main(): Promise<void> {
 
       if (sub === "check") {
         const gate = (getFlag(args, "--gate") ?? plan.manifest.status) as PlanGate;
-        const report = evaluatePlanGates(space, plan, gate);
+        const milestone = getFlag(args, "--milestone");
+        const report = evaluatePlanGates(space, plan, gate, milestone ? { milestone } : undefined);
         if (asJson) {
           console.log(JSON.stringify(report, null, 2));
         } else {
-          console.log(`Plan ${plan.id} gate=${gate}: ${report.passed ? "PASS" : "FAIL"}`);
+          console.log(`Plan ${plan.id} gate=${gate}${milestone ? ` milestone=${milestone}` : ""}: ${report.passed ? "PASS" : "FAIL"}`);
           for (const v of report.violations) console.log(`  [${v.severity}] (${v.gate}) ${v.message}`);
         }
         if (!report.passed) process.exit(1);
         return;
+      }
+
+      if (sub === "next") {
+        const report = computePlanNext(space, plan);
+        if (asJson) {
+          console.log(JSON.stringify(report, null, 2));
+          return;
+        }
+        console.log(`Plan ${plan.id} execution waves:`);
+        console.log(`  Ready now (${report.ready_now.length}):`);
+        for (const r of report.ready_now) console.log(`    [Wave ${r.wave}] ${r.work_item.id} — ${r.work_item.title}`);
+        if (report.waiting_on_human.length > 0) {
+          console.log(`  Waiting on human (${report.waiting_on_human.length}):`);
+          for (const h of report.waiting_on_human) console.log(`    [Wave ${h.wave}] ${h.work_item.id} (${h.needs.join(", ")}) — ${h.work_item.title}`);
+        }
+        if (report.blocked_by_deps.length > 0) {
+          console.log(`  Blocked by deps (${report.blocked_by_deps.length}):`);
+          for (const b of report.blocked_by_deps) console.log(`    [Wave ${b.wave}] ${b.work_item.id} <- ${b.waiting_on.join(", ")}`);
+        }
+        console.log(`  In progress: ${report.in_progress.length} · Done: ${report.done.length}`);
+        return;
+      }
+
+      if (sub === "export") {
+        const format = getFlag(args, "--format") ?? "markdown";
+        const outDir = getFlag(args, "--out");
+        const apply = hasFlag(args, "--apply");
+
+        if (format === "markdown") {
+          const md = exportPlanMarkdown(space, plan);
+          if (outDir) {
+            const absOut = path.resolve(outDir);
+            fs.mkdirSync(path.dirname(absOut), { recursive: true });
+            fs.writeFileSync(absOut, md, "utf8");
+            console.log(`Wrote markdown export to ${absOut}`);
+          } else {
+            process.stdout.write(md);
+          }
+          return;
+        }
+
+        if (format === "orchestrate") {
+          const absOut = outDir ? path.resolve(outDir) : undefined;
+          const bundle = exportPlanOrchestrate(space, plan, absOut);
+          if (asJson) {
+            console.log(JSON.stringify(bundle, null, 2));
+          } else {
+            console.log(`Exported Orchestrate bundle for ${plan.id} (${bundle.files.length} files${absOut ? ` -> ${absOut}` : ", dry-run"})`);
+            for (const f of bundle.files) console.log(`  - ${f.path}`);
+          }
+          return;
+        }
+
+        if (format === "github") {
+          const bundle = exportPlanGitHub(space, plan);
+          if (!apply) {
+            if (asJson) {
+              console.log(JSON.stringify(bundle, null, 2));
+            } else {
+              console.log(`Dry-run GitHub export for ${plan.id} (${bundle.issues.length} issues; pass --apply to create via gh CLI):`);
+              for (const iss of bundle.issues) {
+                console.log(`  [Wave ${iss.wave}] ${iss.target_kind}:${iss.target_key} — ${iss.title}${iss.repo_remote ? ` (${iss.repo_remote})` : ""}`);
+              }
+            }
+            return;
+          }
+          const created: Array<{ work_item_id: string; url: string }> = [];
+          for (const iss of bundle.issues) {
+            if (!iss.repo_remote) {
+              console.warn(`Skipping ${iss.work_item_id}: no remote configured for ${iss.target_kind}:${iss.target_key}`);
+              continue;
+            }
+            const repoSlug = iss.repo_remote.replace(/^https?:\/\/github\.com\//, "").replace(/\.git$/, "");
+            const url = execFileSync(
+              "gh",
+              ["issue", "create", "--repo", repoSlug, "--title", iss.title, "--body", iss.body],
+              { encoding: "utf8" },
+            ).trim();
+            created.push({ work_item_id: iss.work_item_id, url });
+          }
+          if (asJson) console.log(JSON.stringify({ plan_id: plan.id, created }, null, 2));
+          else for (const c of created) console.log(`Created ${c.work_item_id} -> ${c.url}`);
+          return;
+        }
+
+        throw new Error(`Unsupported export format: ${format} (expected markdown, github, or orchestrate)`);
       }
 
       if (sub === "diff") {
@@ -777,6 +892,29 @@ async function main(): Promise<void> {
         }
         return;
       }
+    }
+
+    if (cmd === "design" && args[1] === "brief") {
+      const planIdArg = args[2];
+      if (!planIdArg) throw new Error("Missing <plan-id>");
+      const planId = planIdArg.startsWith("plan:") ? planIdArg : `plan:${planIdArg}`;
+      const { space } = resolveSpaceFromArgs(args);
+      const plan = space.plans.find((p) => p.id === planId);
+      if (!plan) throw new Error(`Plan not found: ${planId}`);
+      const brief = buildDesignBrief(space, plan);
+      if (asJson) {
+        console.log(JSON.stringify(brief, null, 2));
+      } else {
+        console.log(`=== Design Brief: ${brief.plan_id} (${brief.design_system}) ===`);
+        console.log(`Tokens: ${brief.tokens.length} · Screens: ${brief.screens.length} · Artifacts: ${brief.artifacts.length}`);
+        if (brief.direction?.anti_patterns?.length) {
+          console.log(`Anti-patterns: ${brief.direction.anti_patterns.join("; ")}`);
+        }
+        for (const s of brief.screens) {
+          console.log(`  - ${s.screen} [${s.fidelity}] states: ${s.states.map((st) => st.id).join(", ")}`);
+        }
+      }
+      return;
     }
 
     if (cmd === "schema") {

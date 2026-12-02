@@ -1,32 +1,180 @@
 schema_version: 1
 milestones:
-  - id: milestone:mixed-cart-split-fulfillment/m1-orders-partition
-    name: M1 · Partition Orders & Expose Shipment Groups
-    due: "2027-01-20"
-  - id: milestone:mixed-cart-split-fulfillment/m2-fulfillment-ui
-    name: M2 · Independent Fulfillment Routing & Checkout UI
-    due: "2027-02-10"
+  - id: milestone:mixed-cart-split-fulfillment/m1-contracts-and-schema
+    name: M1 · Contracts, DB Expand & Partner ERP Spec
+    due: "2027-01-15"
+  - id: milestone:mixed-cart-split-fulfillment/m2-core-services
+    name: M2 · Order Partitioning, Independent Routing & Incremental Capture
+    due: "2027-02-05"
+    after: [milestone:mixed-cart-split-fulfillment/m1-contracts-and-schema]
+  - id: milestone:mixed-cart-split-fulfillment/m3-edge-and-ui
+    name: M3 · Edge Split Preview, Checkout Summary & Per-Shipment Tracking UI
+    due: "2027-02-22"
+    after: [milestone:mixed-cart-split-fulfillment/m2-core-services]
+  - id: milestone:mixed-cart-split-fulfillment/m4-cutover-and-notifications
+    name: M4 · Split Notifications, Legacy Backfill & Schema Contract Cutover
+    due: "2027-03-08"
+    after: [milestone:mixed-cart-split-fulfillment/m3-edge-and-ui]
+
 work_items:
-  - id: work-item:mixed-cart-split-fulfillment/orders-schema-groups
-    title: Add shipment_group_id to order_lines and partition logic in Orders API
-    milestone: milestone:mixed-cart-split-fulfillment/m1-orders-partition
+  # ── Wave 0: Contracts, Expand Migrations & Partner Dependency ──
+  - id: work-item:mixed-cart-split-fulfillment/orders-schema-expand
+    title: Add nullable shipment_group_id & split_mode columns to orders-db
+    summary: Zero-downtime expand migration on orders and order_lines plus dual-write feature flag scaffolding.
+    milestone: milestone:mixed-cart-split-fulfillment/m1-contracts-and-schema
     team: team:commerce
     target: { repo: orders-api }
+    external_ref: "https://github.com/acme-studios/orders-api/issues/412"
+    owns: [store:orders-db/orders, store:orders-db/order_lines]
+    rollout_phase: expand
     implements: [change:mixed-cart-split-fulfillment/partition-order-groups]
     verified_by: [test:mixed-cart-split-fulfillment/orders-partition-unit]
-  - id: work-item:mixed-cart-split-fulfillment/fulfillment-group-routing
-    title: Update Fulfillment Router to route parcel and build shipment groups independently
-    milestone: milestone:mixed-cart-split-fulfillment/m2-fulfillment-ui
-    team: team:fulfillment
-    target: { repo: fulfillment-router }
-    depends_on: [work-item:mixed-cart-split-fulfillment/orders-schema-groups]
+
+  - id: work-item:mixed-cart-split-fulfillment/payments-ledger-expand
+    title: Extend payments-db ledger with shipment_group_id & capture_sequence
+    summary: Add idempotent unique index on (order_id, shipment_group_id, capture_sequence) in payments_transactions.
+    milestone: milestone:mixed-cart-split-fulfillment/m1-contracts-and-schema
+    team: team:payments
+    target: { repo: payments-api }
+    external_ref: "https://github.com/acme-studios/payments-api/issues/219"
+    owns: [store:payments-db/payment_transactions]
+    rollout_phase: expand
+    implements: [change:mixed-cart-split-fulfillment/incremental-payment-capture]
+    verified_by: [test:mixed-cart-split-fulfillment/payments-partial-capture-contract]
+
+  - id: work-item:mixed-cart-split-fulfillment/erp-group-id-passthrough
+    title: Echo shipment_group_id on Nordic ERP warehouse pick & build webhooks
+    summary: External partner change so warehouse dispatch and factory build confirmations preserve shipment_group_id correlation.
+    milestone: milestone:mixed-cart-split-fulfillment/m1-contracts-and-schema
+    team: team:erp-partner
+    target: { external: organisation:nordic-erp }
+    external_ref: "https://erp.nordic-partner.example/tickets/ERP-4821"
+    needs: [access]
+    owns: [system:regional-erp/dispatch-webhooks]
     implements: [change:mixed-cart-split-fulfillment/route-per-group]
     verified_by: [test:mixed-cart-split-fulfillment/fulfillment-split-integration]
-  - id: work-item:mixed-cart-split-fulfillment/checkout-split-ui
-    title: Render split shipment schedule cards on Checkout Summary screen
-    milestone: milestone:mixed-cart-split-fulfillment/m2-fulfillment-ui
+
+  # ── Wave 1: Core Backend Services ──
+  - id: work-item:mixed-cart-split-fulfillment/orders-partition-engine
+    title: Partition mixed carts in create-order and expose GET /v1/orders/{orderId}/shipments
+    summary: Transactional line partitioning into parcel vs. custom-build groups with 409 stock-conflict fallback payload.
+    milestone: milestone:mixed-cart-split-fulfillment/m2-core-services
+    team: team:commerce
+    target: { repo: orders-api }
+    external_ref: "https://github.com/acme-studios/orders-api/issues/418"
+    owns: [service:orders-api/create-order, endpoint:orders-api/get-shipment-groups]
+    rollout_phase: migrate
+    depends_on: [work-item:mixed-cart-split-fulfillment/orders-schema-expand]
+    implements: [change:mixed-cart-split-fulfillment/partition-order-groups]
+    verified_by:
+      - test:mixed-cart-split-fulfillment/orders-partition-unit
+      - test:mixed-cart-split-fulfillment/orders-latency-benchmark
+
+  - id: work-item:mixed-cart-split-fulfillment/fulfillment-group-routing
+    title: Fan out OrderCreated per Shipment Group in Fulfillment Router
+    summary: Dispatch ready-to-ship parcel groups to warehouse immediately while queueing custom studio builds independently.
+    milestone: milestone:mixed-cart-split-fulfillment/m2-core-services
+    team: team:fulfillment
+    target: { repo: fulfillment-router }
+    external_ref: "https://github.com/acme-studios/fulfillment-router/issues/164"
+    owns: [service:fulfillment-router/route-order, store:fulfillment-db]
+    rollout_phase: migrate
+    depends_on:
+      - work-item:mixed-cart-split-fulfillment/orders-schema-expand
+      - work-item:mixed-cart-split-fulfillment/erp-group-id-passthrough
+    implements: [change:mixed-cart-split-fulfillment/route-per-group]
+    verified_by: [test:mixed-cart-split-fulfillment/fulfillment-split-integration]
+
+  - id: work-item:mixed-cart-split-fulfillment/installer-group-slot-api
+    title: Attach white-glove installer slots strictly to custom-build Shipment Groups
+    summary: Expose GET /v1/installations/slots/{shipmentGroupId} and ignore parcel-only shipment groups.
+    milestone: milestone:mixed-cart-split-fulfillment/m2-core-services
+    team: team:fulfillment
+    target: { repo: installer-scheduler }
+    external_ref: "https://github.com/acme-studios/installer-scheduler/issues/88"
+    owns: [service:installer-scheduler/get-group-slot]
+    rollout_phase: expand
+    depends_on: [work-item:mixed-cart-split-fulfillment/orders-schema-expand]
+    implements: [change:mixed-cart-split-fulfillment/installer-group-binding]
+    verified_by: [test:mixed-cart-split-fulfillment/installer-group-binding-unit]
+
+  # ── Wave 2: Downstream Consumers, Edge BFF & Checkout/Tracking UI ──
+  - id: work-item:mixed-cart-split-fulfillment/payments-incremental-capture
+    title: Subscribe to ShipmentDispatched and execute idempotent partial Stripe captures
+    summary: Consume fulfillment-events/shipment-dispatched, compute group subtotal, and capture with deterministic idempotency key.
+    milestone: milestone:mixed-cart-split-fulfillment/m2-core-services
+    team: team:payments
+    target: { repo: payments-api }
+    external_ref: "https://github.com/acme-studios/payments-api/issues/224"
+    owns: [service:payments-api/capture-shipment-group]
+    rollout_phase: migrate
+    depends_on:
+      - work-item:mixed-cart-split-fulfillment/payments-ledger-expand
+      - work-item:mixed-cart-split-fulfillment/fulfillment-group-routing
+    implements: [change:mixed-cart-split-fulfillment/incremental-payment-capture]
+    verified_by: [test:mixed-cart-split-fulfillment/payments-partial-capture-contract]
+
+  - id: work-item:mixed-cart-split-fulfillment/bff-split-preview
+    title: Expose POST /edge/v1/cart/split-preview on Storefront BFF
+    summary: Aggregate Cart API, regional warehouse inventory, and studio lead times for pre-checkout split previews.
+    milestone: milestone:mixed-cart-split-fulfillment/m3-edge-and-ui
+    team: team:platform
+    target: { repo: graphql-supergraph }
+    external_ref: "https://github.com/acme-studios/graphql-supergraph/issues/305"
+    owns: [service:storefront-bff/get-checkout-split-preview]
+    rollout_phase: expand
+    depends_on: [work-item:mixed-cart-split-fulfillment/orders-schema-expand]
+    implements: [change:mixed-cart-split-fulfillment/checkout-and-tracking-ui]
+    verified_by: [test:mixed-cart-split-fulfillment/checkout-split-e2e]
+
+  - id: work-item:mixed-cart-split-fulfillment/checkout-and-tracking-ui
+    title: Ship Split Checkout Summary, Incremental Capture Disclosure & Order Tracking Screen
+    summary: Implement Stacked Shipment Cards across /checkout/summary and new /checkout/orders/:orderId/tracking with 409 conflict & Net-30 states.
+    milestone: milestone:mixed-cart-split-fulfillment/m3-edge-and-ui
     team: team:commerce
     target: { repo: checkout-web }
-    depends_on: [work-item:mixed-cart-split-fulfillment/orders-schema-groups]
+    external_ref: "https://github.com/acme-studios/checkout-web/issues/511"
+    needs: [human_feedback]
+    owns: [app:checkout-web/summary, app:checkout-web/order-tracking]
+    rollout_phase: migrate
+    depends_on:
+      - work-item:mixed-cart-split-fulfillment/orders-partition-engine
+      - work-item:mixed-cart-split-fulfillment/installer-group-slot-api
+    implements: [change:mixed-cart-split-fulfillment/checkout-and-tracking-ui]
+    verified_by:
+      - test:mixed-cart-split-fulfillment/checkout-split-e2e
+      - test:mixed-cart-split-fulfillment/checkout-visual-parity
+      - test:mixed-cart-split-fulfillment/trade-usability-ask
+
+  # ── Wave 3: Notifications & Zero-Downtime Contract Cutover ──
+  - id: work-item:mixed-cart-split-fulfillment/notifications-split-email
+    title: Render per-shipment delivery schedules & tracking links in SendGrid confirmations
+    summary: Update OrderCreated email template to display Shipment 1 & Shipment 2 timelines and incremental capture subtotals.
+    milestone: milestone:mixed-cart-split-fulfillment/m4-cutover-and-notifications
+    team: team:platform
+    target: { repo: notification-dispatcher }
+    external_ref: "https://github.com/acme-studios/notification-dispatcher/issues/97"
+    owns: [service:notification-dispatcher/send-order-confirmation]
+    rollout_phase: migrate
+    depends_on:
+      - work-item:mixed-cart-split-fulfillment/orders-partition-engine
+      - work-item:mixed-cart-split-fulfillment/fulfillment-group-routing
+    implements: [change:mixed-cart-split-fulfillment/per-shipment-notifications]
+    verified_by: [test:mixed-cart-split-fulfillment/notifications-split-template-unit]
+
+  - id: work-item:mixed-cart-split-fulfillment/orders-schema-contract-cutover
+    title: Backfill legacy order_lines and enforce NOT NULL on shipment_group_id
+    summary: Backfill single-group legacy rows (shipment_group_id = order_id), remove dual-write fallback, and lock NOT NULL after 14-day soak.
+    milestone: milestone:mixed-cart-split-fulfillment/m4-cutover-and-notifications
+    team: team:commerce
+    target: { repo: orders-api }
+    external_ref: "https://github.com/acme-studios/orders-api/issues/429"
+    owns: [store:orders-db/order_lines]
+    rollout_phase: contract
+    depends_on:
+      - work-item:mixed-cart-split-fulfillment/orders-partition-engine
+      - work-item:mixed-cart-split-fulfillment/fulfillment-group-routing
+      - work-item:mixed-cart-split-fulfillment/payments-incremental-capture
+      - work-item:mixed-cart-split-fulfillment/checkout-and-tracking-ui
     implements: [change:mixed-cart-split-fulfillment/partition-order-groups]
-    verified_by: [test:mixed-cart-split-fulfillment/checkout-split-e2e]
+    verified_by: [test:mixed-cart-split-fulfillment/orders-partition-unit]

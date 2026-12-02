@@ -6,8 +6,8 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const SKILLS_DIR = path.join(REPO_ROOT, "skills");
 const CLI_ENTRY = path.join(REPO_ROOT, "packages/cli/src/index.ts");
 
-describe("GroundWork non-plan skills parity", () => {
-  it("manifest lists all 6 non-plan skills with valid frontmatter and existing files", () => {
+describe("GroundWork skills parity", () => {
+  it("manifest lists all 7 GroundWork skills with valid frontmatter and existing files", () => {
     const manifestPath = path.join(SKILLS_DIR, "manifest.json");
     expect(fs.existsSync(manifestPath)).toBe(true);
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
@@ -16,10 +16,9 @@ describe("GroundWork non-plan skills parity", () => {
     };
 
     expect(manifest.schema_version).toBe(1);
-    expect(manifest.skills.length).toBe(6);
+    expect(manifest.skills.length).toBe(7);
 
     for (const s of manifest.skills) {
-      expect(s.name).not.toContain("plan");
       const abs = path.join(REPO_ROOT, s.path);
       expect(fs.existsSync(abs)).toBe(true);
       const md = fs.readFileSync(abs, "utf8");
@@ -41,6 +40,8 @@ describe("GroundWork non-plan skills parity", () => {
       "map",
       "cites",
       "skills",
+      "plan",
+      "design",
       "id",
     ]);
 

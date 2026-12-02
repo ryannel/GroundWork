@@ -129,9 +129,9 @@ describe("packages/core", () => {
     const semDrift = checkPlanDrift({ ...plan, base_lock: driftedLock }, applied.before);
     expect(semDrift.status).toBe("semantic_drift");
 
-    // Reconciliation before code is scanned -> not_found / landed_differently
+    // Reconciliation before code is scanned -> not_found (all planned fields & steps are absent)
     const recon = reconcilePlanAgainstSpace(space, plan);
-    expect(recon.changes[0]?.status).toBe("landed_differently");
+    expect(recon.changes[0]?.status).toBe("not_found");
 
     // Pattern-rule triage matching
     expect(matchesTriagePattern("route:GET:/healthz", "route:GET:/health*")).toBe(true);
@@ -171,7 +171,7 @@ describe("packages/core", () => {
     // 1. Nested submodule service (wordloop-core)
     const wlSpace = loadSpace(resolveSpaceDir(personalWs, "project:wordloop-platform"));
     const wlIndex = buildIndex(wlSpace);
-    const coreSys = wlSpace.systems.find((s) => s.id === "system:core-platform")!;
+    const coreSys = wlSpace.systems.find((s) => s.components.some((c) => c.id === "service:wordloop-core"))!;
     const coreComp = coreSys.components.find((c) => c.id === "service:wordloop-core")!;
 
     const coreEvidence = resolveComponentEvidence(wlSpace, coreSys, coreComp);
@@ -191,7 +191,7 @@ describe("packages/core", () => {
     // 2. Monorepo Rust crate (thrum-render)
     const thrumSpace = loadSpace(resolveSpaceDir(personalWs, "project:thrum"));
     const thrumIndex = buildIndex(thrumSpace);
-    const renderSys = thrumSpace.systems.find((s) => s.id === "system:thrum-rendering")!;
+    const renderSys = thrumSpace.systems.find((s) => s.components.some((c) => c.id === "module:thrum-render"))!;
     const renderComp = renderSys.components.find((c) => c.id === "module:thrum-render")!;
 
     const renderEvidence = resolveComponentEvidence(thrumSpace, renderSys, renderComp);

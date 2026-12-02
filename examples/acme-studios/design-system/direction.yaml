@@ -1,0 +1,22 @@
+schema_version: 1
+name: Acme Studios Architectural UI
+summary: Warm Nordic architectural minimalism with crisp hairline borders, high-contrast tabular numbers, and unmistakable separation between immediate warehouse parcels and bespoke studio builds.
+density: comfortable
+principles:
+  - Lead with delivery certainty — every line item shows its dispatch window and carrier tier without expanding hidden accordions.
+  - Keep money and authorization state transparent — show exact incremental capture amounts alongside each shipment group.
+  - Design for both Home Customers on mobile (390px) and Trade Architects reviewing multi-room BOMs on desktop (1280px+).
+typography_rules:
+  - Use Inter / system sans for copy and headings with tight tracking (-0.015em) on card titles.
+  - Render all prices, order IDs, SKU codes, and tracking numbers in tabular-nums.
+motion:
+  duration_fast: 140ms
+  duration_base: 220ms
+  easing: cubic-bezier(0.2, 0.8, 0.2, 1)
+  reduced_motion: Disable progress pulse and slide transitions under prefers-reduced-motion.
+anti_patterns:
+  - Never merge in-stock parcels and 4-week custom builds into a single ambiguous ETA range.
+  - Never hide incremental Stripe capture terms behind an info tooltip.
+external_refs:
+  figma_url: https://figma.com/file/acme-studios-design-system
+  registry_url: https://ui.acme-studios.example/components

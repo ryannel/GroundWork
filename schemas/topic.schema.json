@@ -31,7 +31,8 @@
     "form": {
       "enum": [
         "stream",
-        "queue"
+        "queue",
+        "in-process"
       ]
     },
     "tech": {

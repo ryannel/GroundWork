@@ -30,7 +30,10 @@
               "modal",
               "sheet",
               "print",
-              "email"
+              "email",
+              "hud",
+              "overlay",
+              "viewport"
             ]
           },
           "device": {
@@ -38,6 +41,13 @@
           },
           "route": {
             "type": "string"
+          },
+          "audience": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
           },
           "surface": {
             "type": "string"

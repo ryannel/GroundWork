@@ -2,37 +2,146 @@ schema_version: 1
 tests:
   - id: test:mixed-cart-split-fulfillment/orders-partition-unit
     level: service
-    name: POST /v1/orders splits ready-to-ship and custom build lines into two Shipment Groups
+    kind: check
+    name: POST /v1/orders partitions mixed carts atomically and GET /shipments returns both groups
     env: ci
+    command: "pnpm --filter orders-api test -- shipment-groups.spec.ts"
     proves:
       - change:mixed-cart-split-fulfillment/partition-order-groups
       - requirement:mixed-cart-split-fulfillment/group-assignment
       - requirement:mixed-cart-split-fulfillment/expose-groups-api
-    given: A mixed cart containing 2 in-stock desks and 1 saved 3D acoustic booth design
-    when: POST /v1/orders is called
+    given: A mixed cart containing 2 in-stock Nordic Task Desks and 1 saved 3D Acoustic Focus Booth design
+    when: POST /v1/orders is called followed by GET /v1/orders/{orderId}/shipments
     then:
-      - Response returns 201 with 2 distinct shipmentGroups
-      - Every order_lines row persists a non-null shipment_group_id
+      - Response returns 201 with 2 distinct shipmentGroups and deterministic capture subtotals
+      - Every order_lines row persists a non-null shipment_group_id inside the same DB transaction
+      - Out-of-stock warehouse SKU returns 409 with fallback single-group merge payload
+
+  - id: test:mixed-cart-split-fulfillment/orders-latency-benchmark
+    level: benchmark
+    kind: check
+    name: Mixed-cart order creation stays within checkout latency SLO under 200 RPS load
+    env: staging
+    command: "k6 run perf/orders-mixed-cart.js --vus 50 --duration 5m"
+    proves:
+      - change:mixed-cart-split-fulfillment/partition-order-groups
+    budgets:
+      - { metric: p95_latency, target: 180, unit: ms, percentile: p95 }
+      - { metric: error_rate, target: 0.1, unit: "%" }
+    given: Staging Orders API seeded with 50k active SKUs and Regional ERP sandbox
+    when: 200 RPS mixed-cart checkout traffic runs for 5 minutes
+    then:
+      - p95 latency for POST /v1/orders remains <= 180 ms
+      - Zero database deadlocks on order_lines partition inserts
+
+  - id: test:mixed-cart-split-fulfillment/payments-partial-capture-contract
+    level: contract
+    kind: check
+    name: Duplicate ShipmentDispatched events never double-capture Stripe PaymentIntents
+    env: ci
+    command: "pnpm --filter payments-api test -- incremental-capture.contract.spec.ts"
+    proves:
+      - change:mixed-cart-split-fulfillment/incremental-payment-capture
+      - requirement:mixed-cart-split-fulfillment/partial-capture-idempotent
+      - requirement:mixed-cart-split-fulfillment/capture-ledger-audit
+    given: An authorized €8,470 Stripe PaymentIntent with 2 shipment groups (€2,020 parcel + €6,450 build)
+    when: ShipmentDispatched for the parcel group is delivered twice (duplicate Kafka replay)
+    then:
+      - Stripe capture endpoint is invoked exactly once for €2,020 with deterministic Idempotency-Key
+      - payments_transactions records shipment_group_id and capture_sequence = 1
+
   - id: test:mixed-cart-split-fulfillment/fulfillment-split-integration
     level: integration
-    name: Fulfillment Router dispatches parcel group immediately without blocking on factory queue
+    kind: check
+    name: Fulfillment Router dispatches parcel group within 60s without blocking on factory queue
     env: staging
+    command: "pnpm --filter fulfillment-router test:integration -- split-dispatch.spec.ts"
     proves:
       - change:mixed-cart-split-fulfillment/route-per-group
       - requirement:mixed-cart-split-fulfillment/independent-dispatch
-    given: An OrderCreated event with 1 parcel group and 1 custom-build group
-    when: Fulfillment Router consumes the event
+      - requirement:mixed-cart-split-fulfillment/group-dispatch-event
+    budgets:
+      - { metric: parcel_dispatch_lag, target: 60, unit: s, percentile: p99 }
+    given: An OrderCreated event with 1 warehouse parcel group and 1 custom-build group
+    when: Fulfillment Router consumes OrderCreated while Regional ERP build queue has 4-week lead time
     then:
-      - Parcel group enters warehouse pick immediately
-      - Custom-build group queues manufacturing order and books installer slot
+      - Parcel group enters warehouse pick immediately and emits ShipmentGroupDispatched with fulfillment_track=parcel
+      - Custom-build group submits manufacturing order and reserves white-glove installer slot independently
+
+  - id: test:mixed-cart-split-fulfillment/installer-group-binding-unit
+    level: unit
+    kind: check
+    name: Installer Scheduler binds slots exclusively to custom-build Shipment Groups
+    env: ci
+    command: "pnpm --filter installer-scheduler test -- group-slot.spec.ts"
+    proves:
+      - change:mixed-cart-split-fulfillment/installer-group-binding
+      - requirement:mixed-cart-split-fulfillment/installer-group-lookup
+    given: A mixed order with parcel group grp-A and custom-build group grp-B
+    when: GET /v1/installations/slots/{shipmentGroupId} is queried for both groups
+    then:
+      - grp-B returns 200 with confirmed crew window and address
+      - grp-A returns 404 (no white-glove installation attached to standard parcels)
+
   - id: test:mixed-cart-split-fulfillment/checkout-split-e2e
     level: e2e
-    name: Checkout Summary displays both delivery timelines and handles 409 stock conflict gracefully
+    kind: check
+    name: End-to-end mixed-cart checkout, 409 stock recovery, and per-shipment tracking flow
     env: staging
+    command: "pnpm --filter checkout-web test:e2e -- split-fulfillment.spec.ts"
     proves:
-      - change:mixed-cart-split-fulfillment/partition-order-groups
-    given: A customer with a mixed cart on /checkout/summary
-    when: Summary renders and user submits order
+      - change:mixed-cart-split-fulfillment/checkout-and-tracking-ui
+      - requirement:mixed-cart-split-fulfillment/checkout-split-ux
+      - requirement:mixed-cart-split-fulfillment/tracking-screen-ux
+    given: A logged-in customer with 2 ready-to-ship desks and 1 custom 3D booth in cart
+    when: Customer previews split schedule, submits order, and navigates to /checkout/orders/:orderId/tracking
     then:
-      - Both shipment cards render with accurate lead times
-      - Order confirmation links to per-shipment tracking
+      - Checkout Summary displays both Shipment Group cards and incremental capture disclosure
+      - Order Tracking displays Shipment 1 (DHL Parcel) and Shipment 2 (Factory + Installer slot) independently
+
+  - id: test:mixed-cart-split-fulfillment/checkout-visual-parity
+    level: visual
+    kind: inspect
+    name: Visual & responsive parity of Checkout Summary and Order Tracking in Light & Dark modes
+    env: staging
+    reference: "./design/prototypes/checkout-split-shipment.html"
+    proves:
+      - change:mixed-cart-split-fulfillment/checkout-and-tracking-ui
+      - requirement:mixed-cart-split-fulfillment/checkout-split-ux
+      - requirement:mixed-cart-split-fulfillment/tracking-screen-ux
+    budgets:
+      - { metric: cls, target: 0.02 }
+    given: Rendered Checkout Summary and Order Tracking screens at 390px mobile and 1280px desktop
+    when: Designer inspects all prototype states (default, loading, error-409, trade-net30, error-carrier)
+    then:
+      - Tabular prices, capture subtotals, and status badges match DTCG tokens with >= 4.5:1 contrast in Light and Dark themes
+      - Zero horizontal overflow or truncated shipment headers on 390px mobile
+
+  - id: test:mixed-cart-split-fulfillment/trade-usability-ask
+    level: manual
+    kind: ask
+    name: Validate incremental capture clarity & Net-30 handoff with 5 Home Customers and 3 Trade Architects
+    env: staging
+    owner: "Elena K."
+    proves:
+      - change:mixed-cart-split-fulfillment/checkout-and-tracking-ui
+    given: Interactive staging prototype with both card-split and Klarna Trade Net-30 personas
+    when: Participants complete a mixed-cart checkout and explain when their card will be charged
+    then:
+      - ">= 7 of 8 participants accurately identify the two separate capture amounts without prompting"
+      - "Trade Architects confirm Klarna Net-30 single-invoice terms remain unmistakable"
+
+  - id: test:mixed-cart-split-fulfillment/notifications-split-template-unit
+    level: unit
+    kind: check
+    name: Order confirmation email renders both Shipment Groups with direct per-group tracking URLs
+    env: ci
+    command: "pnpm --filter notification-dispatcher test -- split-confirmation.spec.ts"
+    proves:
+      - change:mixed-cart-split-fulfillment/per-shipment-notifications
+      - requirement:mixed-cart-split-fulfillment/split-confirmation-email
+    given: An OrderCreated payload containing 1 parcel group and 1 custom-build group
+    when: Notification Dispatcher renders the localized SendGrid confirmation template
+    then:
+      - Email body lists each Shipment Group's SKU lines, estimated dispatch date, and incremental capture subtotal
+      - Deep link points directly to /checkout/orders/{orderId}/tracking

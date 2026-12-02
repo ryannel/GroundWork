@@ -28,7 +28,9 @@
               "graphql",
               "grpc",
               "sdk",
-              "websocket"
+              "websocket",
+              "cli",
+              "mcp"
             ]
           },
           "known_from": {
@@ -77,6 +79,16 @@
                 "path": {
                   "type": "string"
                 },
+                "command": {
+                  "type": "string"
+                },
+                "mcp_kind": {
+                  "enum": [
+                    "tool",
+                    "resource",
+                    "prompt"
+                  ]
+                },
                 "field": {
                   "type": "string"
                 },
@@ -94,6 +106,23 @@
                 },
                 "auth": {
                   "type": "string"
+                },
+                "audience": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "stability": {
+                  "enum": [
+                    "experimental",
+                    "stable",
+                    "deprecated"
+                  ]
+                },
+                "breaking": {
+                  "type": "boolean"
                 },
                 "idempotent": {
                   "type": "boolean"

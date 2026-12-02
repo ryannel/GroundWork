@@ -5,6 +5,7 @@ import {
   applyPlan,
   buildIndex,
   checkPlanDrift,
+  compileDtcgTokens,
   computeCompleteness,
   computeTriggerReachability,
   deriveSurfaceCountsByModule,
@@ -12,6 +13,7 @@ import {
   evaluateComponentHandlers,
   evaluatePlanGates,
   findTriggerSymbol,
+  loadJsonObjectSafe,
   loadSpace,
   openSpaceStore,
   queryContext,
@@ -79,12 +81,21 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
     const gateReady = evaluatePlanGates(space, p, "ready");
     const gateDraft = evaluatePlanGates(space, p, "draft");
     const reconciliation = reconcilePlanAgainstSpace(space, p);
+    const patchTokens =
+      p.manifest.pillars.design.applicable && p.design?.tokens_patch
+        ? loadJsonObjectSafe(path.resolve(path.dirname(path.resolve(p.dir, p.manifest.pillars.design.file)), p.design.tokens_patch))
+        : undefined;
+    const compiledTokens =
+      space.design_system?.tokens || patchTokens
+        ? compileDtcgTokens(space.design_system?.tokens as Record<string, unknown> | undefined, patchTokens)
+        : undefined;
     return {
       id: p.id,
       slug: p.slug,
       manifest: p.manifest,
       changes: p.changes,
       design: p.design,
+      ...(compiledTokens ? { compiled_tokens: compiledTokens.tokens } : {}),
       execution: p.execution,
       progress: p.progress,
       proof: p.proof,
@@ -206,6 +217,16 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
     project_id: effectiveProject ?? null,
     config: space.config,
     domains: space.domains,
+    glossary: space.glossary,
+    ...(space.design_system
+      ? {
+          design_system: {
+            direction: space.design_system.direction,
+            components: space.design_system.components,
+            tokens: space.design_system.tokens ? compileDtcgTokens(space.design_system.tokens as Record<string, unknown>).tokens : [],
+          },
+        }
+      : {}),
     systems: space.systems,
     externals: space.externals,
     unassigned_stores: space.unassigned_stores,
@@ -960,7 +981,7 @@ export function startServer(options: ServeOptions): http.Server {
         return;
       }
 
-      // Sandboxed prototype HTML endpoint with strict no-network CSP + X-Ray script
+      // Sandboxed prototype HTML endpoint with strict no-network CSP + DTCG tokens + X-Ray script
       if (pathname === "/api/prototype") {
         const wsId = reqUrl.searchParams.get("workspace") ?? "";
         const projectId = reqUrl.searchParams.get("project") ?? undefined;
@@ -968,6 +989,8 @@ export function startServer(options: ServeOptions): http.Server {
         const relFile = reqUrl.searchParams.get("file") ?? "";
         const xray = reqUrl.searchParams.get("xray") === "1";
         const state = reqUrl.searchParams.get("state") ?? "default";
+        const theme = reqUrl.searchParams.get("theme") === "dark" ? "dark" : "light";
+        const tokensFile = reqUrl.searchParams.get("tokens") ?? undefined;
 
         const workspaces = discoverWorkspaces(groundworkRoot);
         const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
@@ -985,9 +1008,33 @@ export function startServer(options: ServeOptions): http.Server {
           return;
         }
 
+        // Compile Space design-system/tokens.json + plan tokens_patch (or candidate tokens) into CSS vars
+        const baseTokens = loadJsonObjectSafe(path.join(spaceDir, "design-system", "tokens.json"));
+        let patchTokens: Record<string, unknown> | undefined;
+        if (tokensFile) {
+          const candPath = path.resolve(designRoot, tokensFile);
+          if (candPath.startsWith(designRoot)) patchTokens = loadJsonObjectSafe(candPath);
+        } else {
+          const designYamlPath = path.join(designRoot, "design.yaml");
+          if (fs.existsSync(designYamlPath)) {
+            try {
+              const rawD = yaml.load(fs.readFileSync(designYamlPath, "utf8")) as { tokens_patch?: string } | undefined;
+              if (rawD?.tokens_patch) {
+                const pPath = path.resolve(designRoot, rawD.tokens_patch);
+                if (pPath.startsWith(designRoot)) patchTokens = loadJsonObjectSafe(pPath);
+              }
+            } catch {
+              // ignore malformed design.yaml during prototype preview
+            }
+          }
+        }
+        const compiledCss = baseTokens || patchTokens ? compileDtcgTokens(baseTokens, patchTokens).css : "";
+
         let html = fs.readFileSync(targetPath, "utf8");
         const stateJson = JSON.stringify(state);
-        const stateInjection = `<style>
+        const themeJson = JSON.stringify(theme);
+        const tokenStyle = compiledCss ? `<style data-gw-tokens>\n${compiledCss}\n</style>` : "";
+        const stateInjection = `${tokenStyle}<style>
           [data-gw-state] { display: none !important; }
           [data-gw-state-active="true"] { display: block !important; }
           button[data-gw-state-active="true"], span[data-gw-state-active="true"], a[data-gw-state-active="true"] { display: inline-flex !important; }
@@ -1007,7 +1054,9 @@ export function startServer(options: ServeOptions): http.Server {
         <script>
           (function() {
             var state = ${stateJson};
+            var theme = ${themeJson};
             document.documentElement.dataset.gwState = state;
+            document.documentElement.dataset.gwTheme = theme;
             function applyState() {
               var nodes = document.querySelectorAll('[data-gw-state]');
               var matched = 0;
@@ -1027,7 +1076,7 @@ export function startServer(options: ServeOptions): http.Server {
                 pill.textContent = 'state: ' + state;
                 document.body.appendChild(pill);
               }
-              window.dispatchEvent(new CustomEvent('gw:state', { detail: { state: state } }));
+              window.dispatchEvent(new CustomEvent('gw:state', { detail: { state: state, theme: theme } }));
             }
             if (document.readyState === 'loading') {
               document.addEventListener('DOMContentLoaded', applyState);
@@ -1044,6 +1093,7 @@ export function startServer(options: ServeOptions): http.Server {
               outline: 2px dashed #6366f1 !important;
               outline-offset: 3px;
               position: relative;
+              cursor: pointer;
             }
             [data-gw-region]::after, [data-gw-endpoint]::after {
               content: attr(data-gw-endpoint) " " attr(data-gw-schema);
@@ -1059,7 +1109,18 @@ export function startServer(options: ServeOptions): http.Server {
               pointer-events: none;
               z-index: 9999;
             }
-          </style>`;
+          </style>
+          <script>
+            document.addEventListener('click', function(ev) {
+              var el = ev.target && ev.target.closest ? ev.target.closest('[data-gw-endpoint],[data-gw-schema],[data-gw-region]') : null;
+              if (!el) return;
+              var target = el.getAttribute('data-gw-endpoint') || el.getAttribute('data-gw-schema') || el.getAttribute('data-gw-region');
+              if (target && window.parent) {
+                ev.preventDefault();
+                window.parent.postMessage({ type: 'gw:xray-click', target: target }, '*');
+              }
+            }, true);
+          </script>`;
           html = html.includes("</head>") ? html.replace("</head>", `${xrayInjection}</head>`) : html + xrayInjection;
         }
 
@@ -1069,6 +1130,91 @@ export function startServer(options: ServeOptions): http.Server {
           "Cache-Control": "no-store",
         });
         res.end(html);
+        return;
+      }
+
+      // Serve static design assets (baselines, visual artifacts) safely from plans/<plan>/design/
+      if (pathname === "/api/plan-asset" && req.method === "GET") {
+        const wsId = reqUrl.searchParams.get("workspace") ?? "";
+        const projectId = reqUrl.searchParams.get("project") ?? undefined;
+        const planSlug = reqUrl.searchParams.get("plan") ?? "";
+        const relFile = reqUrl.searchParams.get("file") ?? "";
+        const workspaces = discoverWorkspaces(groundworkRoot);
+        const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
+        if (!ws) {
+          res.writeHead(404);
+          res.end("Workspace not found");
+          return;
+        }
+        const spaceDir = resolveSpaceDir(ws, projectId);
+        const designRoot = path.resolve(spaceDir, "plans", planSlug, "design");
+        const targetPath = path.resolve(designRoot, relFile);
+        if (!targetPath.startsWith(designRoot) || !fs.existsSync(targetPath)) {
+          res.writeHead(404);
+          res.end("Asset not found");
+          return;
+        }
+        const ext = path.extname(targetPath).toLowerCase();
+        const mime =
+          ext === ".png"
+            ? "image/png"
+            : ext === ".webp"
+              ? "image/webp"
+              : ext === ".jpg" || ext === ".jpeg"
+                ? "image/jpeg"
+                : ext === ".svg"
+                  ? "image/svg+xml"
+                  : ext === ".mp4"
+                    ? "video/mp4"
+                    : "application/octet-stream";
+        res.writeHead(200, { "Content-Type": mime, "Cache-Control": "no-store" });
+        res.end(fs.readFileSync(targetPath));
+        return;
+      }
+
+      // Upload pasted/dropped baseline screenshot -> plans/<plan>/design/assets/<screen>-baseline.png
+      if (pathname === "/api/plan-asset" && req.method === "POST") {
+        const body = JSON.parse(await readRequestBody(req)) as {
+          workspace: string;
+          project?: string;
+          plan_slug: string;
+          screen_id: string;
+          data_url: string;
+        };
+        const workspaces = discoverWorkspaces(groundworkRoot);
+        const ws = workspaces.find((w) => w.id === body.workspace || w.id === `workspace:${body.workspace}`);
+        if (!ws) {
+          sendJson(res, 404, { error: "Workspace not found" });
+          return;
+        }
+        const spaceDir = resolveSpaceDir(ws, body.project);
+        const designRoot = path.resolve(spaceDir, "plans", body.plan_slug, "design");
+        const match = body.data_url.match(/^data:image\/(png|webp|jpeg);base64,(.+)$/);
+        if (!match) {
+          sendJson(res, 400, { error: "Expected base64 PNG/WebP/JPEG data URL" });
+          return;
+        }
+        const ext = match[1] === "jpeg" ? "jpg" : match[1]!;
+        const safeSlug = body.screen_id.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-|-$/g, "");
+        const relAsset = `./assets/${safeSlug}-baseline.${ext}`;
+        const outPath = path.resolve(designRoot, relAsset);
+        fs.mkdirSync(path.dirname(outPath), { recursive: true });
+        fs.writeFileSync(outPath, Buffer.from(match[2]!, "base64"));
+
+        // Wire baseline into design.yaml if the screen exists
+        const designYamlPath = path.join(designRoot, "design.yaml");
+        if (fs.existsSync(designYamlPath)) {
+          const parsed = yaml.load(fs.readFileSync(designYamlPath, "utf8")) as {
+            screens?: Array<{ screen: string; baseline?: string; baseline_source?: string }>;
+          };
+          const scr = parsed?.screens?.find((s) => s.screen === body.screen_id);
+          if (scr) {
+            scr.baseline = relAsset;
+            scr.baseline_source = "screenshot";
+            fs.writeFileSync(designYamlPath, yaml.dump(parsed, { lineWidth: 120, noRefs: true }), "utf8");
+          }
+        }
+        sendJson(res, 201, { baseline: relAsset });
         return;
       }
 
