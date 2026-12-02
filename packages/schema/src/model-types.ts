@@ -75,10 +75,36 @@ export interface WorkspacePointerFile {
   readonly repo?: string;
 }
 
+// ── Data Governance & Glossary ──────────────────────────────────────────────
+
+export interface DataRetention {
+  /** ISO-8601 duration (e.g. "P2Y", "P90D") or explicit policy ("indefinite", "session") */
+  readonly period?: string;
+  /** Legal/business basis (e.g. "GDPR consent", "statutory tax retention") */
+  readonly basis?: string;
+  /** How data is expired/anonymised (e.g. "anonymise", "hard-delete", "archive") */
+  readonly mechanism?: string;
+  /** Canonical job:... or handler:... responsible for enforcing retention */
+  readonly job?: string;
+  readonly summary?: string;
+  readonly cite?: Cite;
+}
+
+export interface GlossaryEntry {
+  readonly term: string;
+  readonly definition: string;
+  readonly aka?: readonly string[];
+  /** Optional canonical entity ID this term refers to (e.g. "domain:commercial-backbone") */
+  readonly refers_to?: string;
+  readonly system_id?: string;
+}
+
 export interface SpaceConfig {
   readonly schema_version: SchemaVersion;
   readonly id: string;
   readonly name: string;
+  readonly aka?: readonly string[];
+  readonly summary?: string;
   readonly description?: string;
   readonly private?: boolean;
   readonly repos?: Readonly<Record<string, RepoConfig>>;
@@ -95,12 +121,16 @@ export interface WorkspaceFile extends SpaceConfig {
 export interface DomainDef {
   readonly id: string;
   readonly name: string;
-  readonly purpose: string;
+  readonly aka?: readonly string[];
+  readonly parent?: string;
+  readonly summary?: string;
+  readonly purpose?: string;
 }
 
 export interface DomainsFile {
   readonly schema_version: SchemaVersion;
   readonly domains: readonly DomainDef[];
+  readonly glossary?: readonly GlossaryEntry[];
 }
 
 // ── System & Components ─────────────────────────────────────────────────────
@@ -119,7 +149,9 @@ export interface SystemConnection {
 export interface SystemFile {
   readonly id: string;
   readonly name: string;
-  readonly purpose: string;
+  readonly aka?: readonly string[];
+  readonly summary?: string;
+  readonly purpose?: string;
   readonly domain?: string;
   readonly team?: string;
   readonly mapped: boolean;
@@ -165,12 +197,16 @@ export interface PublicModuleExport {
 export interface ComponentFile {
   readonly id: string;
   readonly name: string;
+  readonly aka?: readonly string[];
   readonly kind: ComponentKind;
   readonly form?: "web" | "mobile" | "admin" | "cli" | "library" | "runtime" | "tool";
   readonly tech?: string;
   readonly home?: string;
   readonly depth?: ModelingDepth;
   readonly infrastructure?: boolean;
+  /** Optional parent component this supporting repo belongs to (e.g. gitops/tests/local-dev) */
+  readonly supports?: string;
+  readonly role?: "gitops" | "tests" | "local-dev" | "infra";
   /** Optional conceptual service group (e.g. grouping a listener repo + API repo as one logical unit) */
   readonly group?: string;
   readonly uses?: readonly string[];
@@ -180,6 +216,7 @@ export interface ComponentFile {
   readonly public_modules?: readonly PublicModuleExport[];
   /** Architectural invariants / forbidden dependencies for this module */
   readonly invariants?: readonly string[];
+  readonly summary?: string;
   readonly does?: string;
   readonly cites?: readonly Cite[];
   readonly triage?: readonly TriageRule[];
@@ -199,24 +236,31 @@ export type FieldType =
   | { readonly enum: readonly string[] };
 
 export interface SchemaField {
-  readonly id: string;
+  readonly id?: string;
   readonly name: string;
   readonly type: FieldType;
+  readonly db_type?: string;
   readonly required?: boolean;
+  readonly summary?: string;
   readonly note?: string;
   readonly cites?: readonly Cite[];
 }
 
 export interface SchemaDef {
   readonly id: string;
+  readonly name?: string;
   readonly kind: "dto" | "record" | "payload" | "graph-type";
   readonly table?: string;
+  readonly summary?: string;
+  readonly data_classes?: readonly string[];
+  readonly retention?: DataRetention;
   readonly fields: readonly SchemaField[];
   readonly cites?: readonly Cite[];
 }
 
 export interface EndpointDef {
   readonly id: string;
+  readonly name?: string;
   readonly method?: string;
   readonly path?: string;
   readonly field?: string;
@@ -246,6 +290,7 @@ export interface InterfaceDef {
 
 export interface SubscriptionDef {
   readonly id: string;
+  readonly name?: string;
   readonly message: string;
   readonly group?: string;
   readonly when?: string;
@@ -257,10 +302,12 @@ export interface SubscriptionDef {
 
 export interface JobDef {
   readonly id: string;
+  readonly name?: string;
   readonly every?: string;
   readonly cron?: string;
   readonly trigger?: string;
   readonly when?: string;
+  readonly summary?: string;
   readonly surface?: string;
   readonly cites?: readonly Cite[];
 }
@@ -284,21 +331,28 @@ export interface ContractsFile {
 export interface StoreFile {
   readonly id: string;
   readonly name: string;
+  readonly aka?: readonly string[];
   readonly form: "database" | "cache" | "bucket" | "warehouse" | "vector" | "managed";
   readonly tech?: string;
-  readonly owner: string; // canonical service:/app: ID OR "unknown"
+  readonly owner: string; // canonical service:/app:/component: ID OR "unknown"
   readonly owner_cites?: readonly Cite[];
+  readonly summary?: string;
   readonly notes?: string;
+  readonly data_classes?: readonly string[];
+  readonly retention?: DataRetention;
   readonly cites?: readonly Cite[];
   readonly records?: readonly SchemaDef[];
 }
 
 export interface MessageDef {
   readonly id: string;
+  readonly name?: string;
   readonly payload?: string;
   readonly key?: string;
   readonly semantics: "event" | "command" | "state";
   readonly summary?: string;
+  readonly data_classes?: readonly string[];
+  readonly retention?: DataRetention;
   readonly schema?: SchemaDef;
   readonly surface?: string;
   readonly cites?: readonly Cite[];
@@ -307,10 +361,14 @@ export interface MessageDef {
 export interface TopicFile {
   readonly id: string;
   readonly name: string;
+  readonly aka?: readonly string[];
   readonly form: "stream" | "queue";
   readonly tech?: string;
-  readonly owner: string; // canonical service:/app: ID OR "unknown"
+  readonly owner: string; // canonical service:/app:/component: ID OR "unknown"
   readonly owner_cites?: readonly Cite[];
+  readonly summary?: string;
+  readonly data_classes?: readonly string[];
+  readonly retention?: DataRetention;
   readonly cites?: readonly Cite[];
   readonly messages?: readonly MessageDef[];
 }
@@ -338,12 +396,17 @@ export interface ScreensFile {
 export interface ExternalFile {
   readonly id: string;
   readonly name: string;
+  readonly aka?: readonly string[];
   readonly organisation?: string;
   readonly summary: string;
   readonly doc_root?: string;
+  /** Optional canonical component/service ID when this external shadows an internally modeled component */
+  readonly same_as?: string;
 }
 
 // ── Handlers & Reusable Procedures ──────────────────────────────────────────
+
+export type HandlerStatus = "scaffold" | "traced" | "verified";
 
 export interface RetryConfig {
   readonly until?: string;
@@ -381,6 +444,8 @@ export interface HandlerStep {
   readonly write?: string;
   readonly to?: string;
   readonly call?: string;
+  /** Optional deployed instance identifier for multi-org external APIs (e.g. "salesforce-org:apac") */
+  readonly instance?: string;
   readonly unresolved_call?: UnresolvedCall;
   readonly publish?: string;
   readonly run?: string; // canonical procedure:...
@@ -421,7 +486,12 @@ export interface ProcedureDef {
 
 export interface HandlerDef {
   readonly id: string;
-  readonly on: string; // canonical endpoint: | subscription: | job: | interaction: | screen:
+  /** Canonical trigger ref: endpoint: | subscription: | job: | interaction: | screen:. Preferred over YAML 1.1 'on'. */
+  readonly trigger?: string;
+  /** Legacy alias for 'trigger' (normalized by loader to both 'trigger' and 'on'). */
+  readonly on: string;
+  /** Explicit modeling maturity: 'scaffold' (generated placeholder) | 'traced' (read from code) | 'verified' (human/runtime verified) */
+  readonly status?: HandlerStatus;
   readonly summary: string;
   readonly cite_base?: string;
   readonly cites?: readonly Cite[];

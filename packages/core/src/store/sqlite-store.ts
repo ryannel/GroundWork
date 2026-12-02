@@ -3,21 +3,20 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
-  GapEntry,
   GapLedger,
-  ScreenBlueprint,
   SurfaceKey,
 } from "@groundwork/schema";
-import { deriveSurfaceKeyFromRecord } from "@groundwork/schema";
+import { computeSurfaceKey } from "@groundwork/schema";
 import { buildSpaceBindings, type SpaceBindingIndex } from "../binding.js";
+import { collectSpaceCitations, type IndexedCitation } from "../cites.js";
 import { computeCompleteness } from "../completeness.js";
-import { buildGapLedger, buildSpaceGapLedger } from "../gap-ledger.js";
+import { buildSpaceGapLedger } from "../gap-ledger.js";
 import { buildIndex, type SpaceIndex } from "../index-builder.js";
 import { loadSpace } from "../loader.js";
 import type { SpaceModel } from "../model.js";
 import { buildStepGraph, type StepGraph } from "../step-graph.js";
 
-export const SQLITE_SCHEMA_VERSION = "1";
+export const SQLITE_SCHEMA_VERSION = "3";
 
 export type SliceName =
   | "graph"
@@ -44,6 +43,13 @@ export interface StoredEntityRow {
   readonly component_id: string | null;
   readonly summary: string | null;
   readonly surface_key: string | null;
+  readonly depth: string | null;
+  readonly component_kind: string | null;
+  readonly team_id: string | null;
+  readonly domain_id: string | null;
+  readonly status: string | null;
+  readonly data_classes_json: string | null;
+  readonly retention_json: string | null;
   readonly file_path: string;
   readonly line: number | null;
   readonly payload_json: string;
@@ -100,12 +106,30 @@ export interface StoredScreenBlueprintRow {
   readonly repo: string;
   readonly route: string | null;
   readonly surface_key: string | null;
+  readonly screen_entity_id: string | null;
   readonly file: string;
   readonly package_root: string | null;
   readonly framework: string | null;
   readonly rendering: string | null;
   readonly title: string | null;
   readonly payload_json: string;
+}
+
+export interface StoredCitationRow {
+  readonly id: number;
+  readonly entity_id: string;
+  readonly system_id: string | null;
+  readonly component_id: string | null;
+  readonly model_file: string;
+  readonly kind: string;
+  readonly repo_key: string | null;
+  readonly code_file: string | null;
+  readonly start_line: number | null;
+  readonly end_line: number | null;
+  readonly symbol: string | null;
+  readonly url_or_ref: string | null;
+  readonly status: string;
+  readonly reason: string | null;
 }
 
 export interface SearchHit {
@@ -156,6 +180,13 @@ CREATE TABLE IF NOT EXISTS entities (
   component_id TEXT,
   summary TEXT,
   surface_key TEXT,
+  depth TEXT,
+  component_kind TEXT,
+  team_id TEXT,
+  domain_id TEXT,
+  status TEXT,
+  data_classes_json TEXT,
+  retention_json TEXT,
   file_path TEXT NOT NULL,
   line INTEGER,
   payload_json TEXT NOT NULL
@@ -165,6 +196,10 @@ CREATE INDEX IF NOT EXISTS idx_entities_kind ON entities(kind);
 CREATE INDEX IF NOT EXISTS idx_entities_system ON entities(system_id);
 CREATE INDEX IF NOT EXISTS idx_entities_component ON entities(component_id);
 CREATE INDEX IF NOT EXISTS idx_entities_surface_key ON entities(surface_key);
+CREATE INDEX IF NOT EXISTS idx_entities_depth ON entities(depth);
+CREATE INDEX IF NOT EXISTS idx_entities_team ON entities(team_id);
+CREATE INDEX IF NOT EXISTS idx_entities_domain ON entities(domain_id);
+CREATE INDEX IF NOT EXISTS idx_entities_status ON entities(status);
 
 CREATE TABLE IF NOT EXISTS edges (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -229,6 +264,7 @@ CREATE TABLE IF NOT EXISTS screen_blueprints (
   repo TEXT NOT NULL,
   route TEXT,
   surface_key TEXT,
+  screen_entity_id TEXT,
   file TEXT NOT NULL,
   package_root TEXT,
   framework TEXT,
@@ -239,6 +275,36 @@ CREATE TABLE IF NOT EXISTS screen_blueprints (
 
 CREATE INDEX IF NOT EXISTS idx_screens_comp ON screen_blueprints(component_id);
 CREATE INDEX IF NOT EXISTS idx_screens_route ON screen_blueprints(route);
+CREATE INDEX IF NOT EXISTS idx_screens_skey ON screen_blueprints(surface_key);
+
+CREATE TABLE IF NOT EXISTS match_keys (
+  entity_id TEXT NOT NULL,
+  surface_key TEXT NOT NULL,
+  match_key TEXT NOT NULL,
+  PRIMARY KEY (entity_id, match_key)
+);
+
+CREATE INDEX IF NOT EXISTS idx_match_keys_mk ON match_keys(match_key);
+
+CREATE TABLE IF NOT EXISTS citations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  entity_id TEXT NOT NULL,
+  system_id TEXT,
+  component_id TEXT,
+  model_file TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  repo_key TEXT,
+  code_file TEXT,
+  start_line INTEGER,
+  end_line INTEGER,
+  symbol TEXT,
+  url_or_ref TEXT,
+  status TEXT NOT NULL,
+  reason TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_citations_entity ON citations(entity_id);
+CREATE INDEX IF NOT EXISTS idx_citations_status ON citations(status);
 
 CREATE TABLE IF NOT EXISTS gaps (
   id TEXT PRIMARY KEY,
@@ -264,6 +330,7 @@ CREATE INDEX IF NOT EXISTS idx_gaps_sys ON gaps(system_id);
 CREATE TABLE IF NOT EXISTS glossary (
   term TEXT PRIMARY KEY,
   system_id TEXT,
+  refers_to TEXT,
   definition TEXT NOT NULL,
   aliases_json TEXT
 );
@@ -292,17 +359,15 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts_entities USING fts5(
   summary,
   surface_key,
   body,
-  tokenize = "unicode61 tokenchars ':-_/.'"
+  tokenize = "unicode61"
 );
 `;
 
-const IGNORED_DIRS = new Set([
+const TOP_LEVEL_IGNORED_DIRS = new Set([
   ".git",
   ".groundwork",
   "node_modules",
   "plans",
-  "dist",
-  "build",
 ]);
 
 interface FileStatEntry {
@@ -323,7 +388,8 @@ function collectSpaceInputFiles(spaceDir: string): FileStatEntry[] {
     }
     for (const ent of entries) {
       if (ent.name.startsWith(".") && ent.name !== ".") continue;
-      if (IGNORED_DIRS.has(ent.name)) continue;
+      if (!relPrefix && TOP_LEVEL_IGNORED_DIRS.has(ent.name)) continue;
+      if (ent.name === "node_modules" || ent.name === ".git") continue;
       const abs = path.join(dir, ent.name);
       const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
       if (ent.isDirectory()) {
@@ -370,7 +436,13 @@ function classifyChangedSlices(changedFiles: readonly string[]): SliceName[] {
       slices.add("gaps");
       slices.add("screens");
       slices.add("entities");
-    } else if (f.endsWith("glossary.yaml") || f === "space.yaml") {
+    } else if (
+      f.endsWith("glossary.yaml") ||
+      f === "domains.yaml" ||
+      f === "space.yaml" ||
+      f === "workspace.yaml" ||
+      f === "project.yaml"
+    ) {
       slices.add("glossary");
       slices.add("graph");
       slices.add("entities");
@@ -382,6 +454,14 @@ function classifyChangedSlices(changedFiles: readonly string[]): SliceName[] {
     }
   }
   return [...slices];
+}
+
+function unlinkIfExists(p: string): void {
+  try {
+    if (fs.existsSync(p)) fs.unlinkSync(p);
+  } catch {
+    // best-effort cleanup
+  }
 }
 
 export class SpaceStore {
@@ -405,13 +485,62 @@ export class SpaceStore {
   }
 
   private openDatabase(dbPath: string): DatabaseSync {
+    const isMemory = dbPath === ":memory:";
+    try {
+      const db = new DatabaseSync(dbPath);
+      if (!isMemory) {
+        db.exec("PRAGMA journal_mode = WAL;");
+      }
+      db.exec("PRAGMA synchronous = NORMAL;");
+      db.exec("PRAGMA foreign_keys = ON;");
+      db.exec("PRAGMA busy_timeout = 3000;");
+      db.exec("PRAGMA temp_store = MEMORY;");
+      // Detect schema mismatch on an existing DB and rebuild cleanly instead of drifting
+      const metaExists = db
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_meta'")
+        .get() as { name: string } | undefined;
+      if (metaExists) {
+        const verRow = db
+          .prepare("SELECT value FROM schema_meta WHERE key = 'db_schema_version'")
+          .get() as { value: string } | undefined;
+        if (verRow?.value && verRow.value !== SQLITE_SCHEMA_VERSION && !isMemory) {
+          db.close();
+          return this.recreateEmptyDatabase(dbPath);
+        }
+      }
+      db.exec(DDL_SQL);
+      return db;
+    } catch {
+      if (isMemory) throw new Error("Failed to open in-memory SQLite database");
+      return this.recreateEmptyDatabase(dbPath);
+    }
+  }
+
+  /** Atomically replaces a corrupt or schema-mismatched DB via temp file + rename. */
+  private recreateEmptyDatabase(dbPath: string): DatabaseSync {
+    const tmpPath = `${dbPath}.tmp.${process.pid}.${Date.now()}`;
+    unlinkIfExists(tmpPath);
+    unlinkIfExists(`${tmpPath}-wal`);
+    unlinkIfExists(`${tmpPath}-shm`);
+    const fresh = new DatabaseSync(tmpPath);
+    fresh.exec("PRAGMA journal_mode = WAL;");
+    fresh.exec("PRAGMA synchronous = NORMAL;");
+    fresh.exec("PRAGMA foreign_keys = ON;");
+    fresh.exec(DDL_SQL);
+    fresh.exec("PRAGMA wal_checkpoint(TRUNCATE);");
+    fresh.close();
+    unlinkIfExists(`${tmpPath}-wal`);
+    unlinkIfExists(`${tmpPath}-shm`);
+    unlinkIfExists(`${dbPath}-wal`);
+    unlinkIfExists(`${dbPath}-shm`);
+    fs.renameSync(tmpPath, dbPath);
+
     const db = new DatabaseSync(dbPath);
     db.exec("PRAGMA journal_mode = WAL;");
     db.exec("PRAGMA synchronous = NORMAL;");
     db.exec("PRAGMA foreign_keys = ON;");
     db.exec("PRAGMA busy_timeout = 3000;");
     db.exec("PRAGMA temp_store = MEMORY;");
-    db.exec(DDL_SQL);
     return db;
   }
 
@@ -489,17 +618,20 @@ export class SpaceStore {
       };
     }
 
-    // Load SpaceModel and compute derived structures once
+    // Single canonical pipeline: loadSpace -> StepGraph -> SpaceBindingIndex -> Completeness -> Index -> Citations -> GapLedger
     const model = loadSpace(this.spaceDir);
-    const index = buildIndex(model);
     const stepGraph = buildStepGraph(model);
     const bindings = buildSpaceBindings(model, stepGraph);
-    const completeness = computeCompleteness(model);
+    const completeness = computeCompleteness(model, { stepGraph, bindings });
+    const index = buildIndex(model, { stepGraph, bindings });
+    const citations = collectSpaceCitations(model, stepGraph);
     const gapLedger = buildSpaceGapLedger({
       model,
       index,
       completeness,
       stepGraph,
+      bindings,
+      citations,
     });
 
     this.cachedModel = model;
@@ -509,7 +641,7 @@ export class SpaceStore {
     this.cachedGapLedger = gapLedger;
 
     const nextRevision = this.getRevision() + 1;
-    this.writeSnapshot(model, index, stepGraph, bindings, gapLedger, nextHashes, nextRevision);
+    this.writeSnapshot(model, index, stepGraph, bindings, citations, gapLedger, nextHashes, nextRevision);
 
     return {
       revision: nextRevision,
@@ -526,6 +658,7 @@ export class SpaceStore {
     index: SpaceIndex,
     stepGraph: StepGraph,
     bindings: SpaceBindingIndex,
+    citations: readonly IndexedCitation[],
     gapLedger: GapLedger,
     fileHashes: Map<string, { sha256: string; mtimeMs: number; sizeBytes: number }>,
     revision: number,
@@ -539,6 +672,8 @@ export class SpaceStore {
         DELETE FROM steps;
         DELETE FROM surfaces;
         DELETE FROM screen_blueprints;
+        DELETE FROM match_keys;
+        DELETE FROM citations;
         DELETE FROM gaps;
         DELETE FROM glossary;
         DELETE FROM component_metrics;
@@ -554,14 +689,26 @@ export class SpaceStore {
 
       const insertEntity = this.db.prepare(`
         INSERT OR REPLACE INTO entities
-          (id, kind, name, system_id, component_id, summary, surface_key, file_path, line, payload_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, kind, name, system_id, component_id, summary, surface_key, depth, component_kind, team_id, domain_id, status, data_classes_json, retention_json, file_path, line, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       const insertFts = this.db.prepare(`
         INSERT INTO fts_entities (entity_id, kind, system_id, component_id, name, summary, surface_key, body)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `);
+
+      const insertMatchKey = this.db.prepare(`
+        INSERT OR IGNORE INTO match_keys (entity_id, surface_key, match_key)
+        VALUES (?, ?, ?)
+      `);
+
+      const insertedFtsIds = new Set<string>();
+
+      const formatRetentionText = (ret: import("@groundwork/schema").DataRetention | undefined): string =>
+        ret
+          ? [ret.period, ret.basis, ret.mechanism, ret.job, ret.summary].filter(Boolean).join(" ")
+          : "";
 
       const recordEntity = (row: {
         id: string;
@@ -571,6 +718,14 @@ export class SpaceStore {
         component_id: string | null;
         summary: string | null;
         surface_key: string | null;
+        depth?: string | null;
+        component_kind?: string | null;
+        team_id?: string | null;
+        domain_id?: string | null;
+        status?: string | null;
+        data_classes?: readonly string[] | null;
+        retention?: import("@groundwork/schema").DataRetention | null;
+        match_keys?: readonly string[];
         file_path: string;
         line: number | null;
         payload: unknown;
@@ -584,10 +739,27 @@ export class SpaceStore {
           row.component_id,
           row.summary,
           row.surface_key,
+          row.depth ?? null,
+          row.component_kind ?? null,
+          row.team_id ?? null,
+          row.domain_id ?? null,
+          row.status ?? null,
+          row.data_classes && row.data_classes.length > 0 ? JSON.stringify(row.data_classes) : null,
+          row.retention ? JSON.stringify(row.retention) : null,
           row.file_path,
           row.line,
           JSON.stringify(row.payload),
         );
+        if (row.surface_key && row.match_keys) {
+          for (const mk of row.match_keys) {
+            insertMatchKey.run(row.id, row.surface_key, mk);
+          }
+        }
+        // Prevent duplicate FTS rows if an entity ID is overwritten via INSERT OR REPLACE
+        if (insertedFtsIds.has(row.id)) {
+          this.db.prepare("DELETE FROM fts_entities WHERE entity_id = ?").run(row.id);
+        }
+        insertedFtsIds.add(row.id);
         insertFts.run(
           row.id,
           row.kind,
@@ -600,6 +772,53 @@ export class SpaceStore {
         );
       };
 
+      // Domains & Glossary
+      for (const dom of model.domains) {
+        recordEntity({
+          id: dom.id,
+          kind: "domain",
+          name: dom.name,
+          system_id: null,
+          component_id: null,
+          summary: dom.summary ?? dom.purpose ?? null,
+          surface_key: null,
+          domain_id: dom.parent ?? null,
+          file_path: "domains.yaml",
+          line: null,
+          payload: dom,
+          body: [...(dom.aka ?? []), dom.parent].filter(Boolean).join(" "),
+        });
+      }
+
+      const insertGlossary = this.db.prepare(`
+        INSERT OR REPLACE INTO glossary (term, system_id, refers_to, definition, aliases_json)
+        VALUES (?, ?, ?, ?, ?)
+      `);
+      for (const g of model.glossary) {
+        insertGlossary.run(
+          g.term,
+          g.system_id ?? null,
+          g.refers_to ?? null,
+          g.definition,
+          g.aka && g.aka.length > 0 ? JSON.stringify(g.aka) : null,
+        );
+        const gId = `glossary:${g.term.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
+        if (insertedFtsIds.has(gId)) {
+          this.db.prepare("DELETE FROM fts_entities WHERE entity_id = ?").run(gId);
+        }
+        insertedFtsIds.add(gId);
+        insertFts.run(
+          gId,
+          "glossary",
+          g.system_id ?? "",
+          g.refers_to ?? "",
+          g.term,
+          g.definition,
+          "",
+          [...(g.aka ?? []), g.refers_to].filter(Boolean).join(" "),
+        );
+      }
+
       // Systems, components, stores, records, topics, messages, endpoints, handlers, procedures, screens, subscriptions, jobs
       for (const sys of model.systems) {
         recordEntity({
@@ -608,21 +827,25 @@ export class SpaceStore {
           name: sys.system.name,
           system_id: sys.id,
           component_id: null,
-          summary: sys.system.purpose ?? null,
+          summary: sys.system.summary ?? sys.system.purpose ?? null,
           surface_key: null,
+          team_id: sys.system.team ?? null,
+          domain_id: sys.system.domain ?? null,
           file_path: `systems/${sys.slug}/system.yaml`,
           line: null,
           payload: {
             id: sys.id,
             slug: sys.slug,
             name: sys.system.name,
+            aka: sys.system.aka,
             mapped: sys.system.mapped,
             domain: sys.system.domain,
             team: sys.system.team,
+            summary: sys.system.summary ?? sys.system.purpose,
             purpose: sys.system.purpose,
             component_count: sys.components.length,
           },
-          body: [sys.system.team, sys.system.domain, ...(sys.system.runs_on ?? [])].filter(Boolean).join(" "),
+          body: [...(sys.system.aka ?? []), sys.system.team, sys.system.domain, ...(sys.system.runs_on ?? [])].filter(Boolean).join(" "),
         });
 
         for (const st of sys.stores) {
@@ -632,28 +855,50 @@ export class SpaceStore {
             name: st.name,
             system_id: sys.id,
             component_id: st.owner ?? null,
-            summary: st.notes ?? null,
+            summary: st.summary ?? st.notes ?? null,
             surface_key: null,
+            data_classes: st.data_classes ?? null,
+            retention: st.retention ?? null,
             file_path: `systems/${sys.slug}/stores.yaml`,
             line: null,
             payload: st,
-            body: [st.tech, st.form, st.owner].filter(Boolean).join(" "),
+            body: [
+              ...(st.aka ?? []),
+              st.tech,
+              st.form,
+              st.owner,
+              ...(st.data_classes ?? []),
+              formatRetentionText(st.retention),
+            ]
+              .filter(Boolean)
+              .join(" "),
           });
           for (const rec of st.records ?? []) {
             const tbl = rec.table ?? rec.id.split("/").pop() ?? rec.id;
-            const sKey = `table:${tbl.toLowerCase()}`;
+            const sk = computeSurfaceKey({ kind: "table", table: tbl });
             recordEntity({
               id: rec.id,
               kind: "record",
-              name: tbl,
+              name: rec.name ?? tbl,
               system_id: sys.id,
               component_id: st.owner ?? null,
-              summary: rec.table ? `Table ${rec.table} (${rec.fields.length} fields)` : null,
-              surface_key: sKey,
+              summary: rec.summary ?? (rec.table ? `Table ${rec.table} (${rec.fields.length} fields)` : null),
+              surface_key: sk.surface_key,
+              data_classes: rec.data_classes ?? st.data_classes ?? null,
+              retention: rec.retention ?? st.retention ?? null,
+              match_keys: sk.match_keys,
               file_path: `systems/${sys.slug}/stores.yaml`,
               line: null,
               payload: rec,
-              body: [rec.table, ...(rec.fields ?? []).map((f) => `${f.name} ${typeof f.type === "string" ? f.type : ""} ${f.note ?? ""}`)].filter(Boolean).join(" "),
+              body: [
+                rec.table,
+                rec.name,
+                ...(rec.data_classes ?? []),
+                formatRetentionText(rec.retention),
+                ...(rec.fields ?? []).map((f) => `${f.name} ${typeof f.type === "string" ? f.type : ""} ${f.db_type ?? ""} ${f.summary ?? f.note ?? ""}`),
+              ]
+                .filter(Boolean)
+                .join(" "),
             });
           }
         }
@@ -665,27 +910,51 @@ export class SpaceStore {
             name: top.name,
             system_id: sys.id,
             component_id: top.owner ?? null,
-            summary: null,
+            summary: top.summary ?? null,
             surface_key: null,
+            data_classes: top.data_classes ?? null,
+            retention: top.retention ?? null,
             file_path: `systems/${sys.slug}/topics.yaml`,
             line: null,
             payload: top,
-            body: [top.tech, top.form, top.owner].filter(Boolean).join(" "),
+            body: [
+              ...(top.aka ?? []),
+              top.tech,
+              top.form,
+              top.owner,
+              ...(top.data_classes ?? []),
+              formatRetentionText(top.retention),
+            ]
+              .filter(Boolean)
+              .join(" "),
           });
           for (const msg of top.messages ?? []) {
             const msgSlug = msg.id.split("/").pop() ?? msg.id;
+            const sk = computeSurfaceKey({ kind: "topic", channel: msg.surface ?? msgSlug });
             recordEntity({
               id: msg.id,
               kind: "message",
-              name: msgSlug,
+              name: msg.name ?? msgSlug,
               system_id: sys.id,
               component_id: top.owner ?? null,
               summary: msg.summary ?? null,
-              surface_key: `topic:${msgSlug.toLowerCase()}`,
+              surface_key: sk.surface_key,
+              data_classes: msg.data_classes ?? top.data_classes ?? null,
+              retention: msg.retention ?? top.retention ?? null,
+              match_keys: sk.match_keys,
               file_path: `systems/${sys.slug}/topics.yaml`,
               line: null,
               payload: msg,
-              body: [msg.surface, msg.semantics, ...(msg.schema?.fields ?? []).map((f) => `${f.name} ${typeof f.type === "string" ? f.type : ""}`)].filter(Boolean).join(" "),
+              body: [
+                msg.name,
+                msg.surface,
+                msg.semantics,
+                ...(msg.data_classes ?? []),
+                formatRetentionText(msg.retention),
+                ...(msg.schema?.fields ?? []).map((f) => `${f.name} ${typeof f.type === "string" ? f.type : ""}`),
+              ]
+                .filter(Boolean)
+                .join(" "),
             });
           }
         }
@@ -699,8 +968,10 @@ export class SpaceStore {
             name: comp.component.name,
             system_id: sys.id,
             component_id: comp.id,
-            summary: comp.component.does ?? null,
+            summary: comp.component.summary ?? comp.component.does ?? null,
             surface_key: null,
+            depth: comp.component.depth ?? "full",
+            component_kind: comp.component.kind,
             file_path: `${compPath}/component.yaml`,
             line: null,
             payload: {
@@ -711,6 +982,7 @@ export class SpaceStore {
               orientation,
             },
             body: [
+              ...(comp.component.aka ?? []),
               comp.component.kind,
               comp.component.form,
               comp.component.tech,
@@ -726,58 +998,84 @@ export class SpaceStore {
           for (const iface of comp.contracts.interfaces ?? []) {
             for (const ep of iface.entries) {
               const fullPath = ep.path ? `${iface.base_path ?? ""}${ep.path}` : undefined;
-              const sKey =
-                ep.surface ??
-                (ep.method && fullPath ? `route:${ep.method.toUpperCase()}:${fullPath}` : ep.field ? `route:GQL:${ep.field}` : ep.rpc ? `route:RPC:${ep.rpc}` : null);
+              let sKey: string | null = null;
+              let matchKeys: readonly string[] | undefined;
+              if (ep.method && fullPath) {
+                const sk = computeSurfaceKey({ kind: "route", method: ep.method, path: fullPath });
+                sKey = sk.surface_key;
+                matchKeys = sk.match_keys;
+              } else if (ep.field) {
+                const sk = computeSurfaceKey({ kind: "route", method: "GRAPHQL", field: ep.field });
+                sKey = sk.surface_key;
+                matchKeys = sk.match_keys;
+              } else if (ep.rpc) {
+                const sk = computeSurfaceKey({ kind: "route", method: "GRPC", rpc: ep.rpc });
+                sKey = sk.surface_key;
+                matchKeys = sk.match_keys;
+              } else if (ep.surface) {
+                sKey = ep.surface;
+              }
               recordEntity({
                 id: ep.id,
                 kind: "endpoint",
-                name: ep.method && fullPath ? `${ep.method} ${fullPath}` : ep.field ?? ep.rpc ?? ep.id,
+                name: ep.method && fullPath ? `${ep.method} ${fullPath}` : ep.field ?? ep.rpc ?? ep.name ?? ep.id,
                 system_id: sys.id,
                 component_id: comp.id,
                 summary: ep.summary ?? null,
                 surface_key: sKey,
+                match_keys: matchKeys,
                 file_path: `${compPath}/contracts.yaml`,
                 line: null,
                 payload: { ...ep, interface_kind: iface.kind, base_path: iface.base_path },
-                body: [ep.method, fullPath, ep.field, ep.rpc, ep.auth].filter(Boolean).join(" "),
+                body: [ep.name, ep.method, fullPath, ep.field, ep.rpc, ep.auth].filter(Boolean).join(" "),
               });
             }
           }
 
           for (const sub of comp.contracts.subscriptions ?? []) {
+            const sk = sub.surface
+              ? computeSurfaceKey({ kind: "subscription", channel: sub.surface })
+              : undefined;
             recordEntity({
               id: sub.id,
               kind: "subscription",
-              name: sub.id.split("/").pop() ?? sub.id,
+              name: sub.name ?? sub.id.split("/").pop() ?? sub.id,
               system_id: sys.id,
               component_id: comp.id,
               summary: sub.when ?? null,
-              surface_key: sub.surface ?? null,
+              surface_key: sk?.surface_key ?? null,
+              match_keys: sk?.match_keys,
               file_path: `${compPath}/contracts.yaml`,
               line: null,
               payload: sub,
-              body: [sub.message, sub.surface, sub.group].filter(Boolean).join(" "),
+              body: [sub.name, sub.message, sub.surface, sub.group].filter(Boolean).join(" "),
             });
           }
 
           for (const job of comp.contracts.jobs ?? []) {
+            const sk = job.surface
+              ? computeSurfaceKey({ kind: "job", job_name: job.surface })
+              : undefined;
             recordEntity({
               id: job.id,
               kind: "job",
-              name: job.id.split("/").pop() ?? job.id,
+              name: job.name ?? job.id.split("/").pop() ?? job.id,
               system_id: sys.id,
               component_id: comp.id,
-              summary: job.when ?? null,
-              surface_key: job.surface ?? null,
+              summary: job.summary ?? job.when ?? null,
+              surface_key: sk?.surface_key ?? null,
+              match_keys: sk?.match_keys,
               file_path: `${compPath}/contracts.yaml`,
               line: null,
               payload: job,
-              body: [job.cron, job.every, job.trigger, job.surface].filter(Boolean).join(" "),
+              body: [job.name, job.cron, job.every, job.trigger, job.surface].filter(Boolean).join(" "),
             });
           }
 
           for (const scr of comp.screens.screens ?? []) {
+            const sk = scr.route
+              ? computeSurfaceKey({ kind: "screen", path: scr.route })
+              : undefined;
             recordEntity({
               id: scr.id,
               kind: "screen",
@@ -785,7 +1083,8 @@ export class SpaceStore {
               system_id: sys.id,
               component_id: comp.id,
               summary: scr.route ? `${scr.kind} at ${scr.route}` : scr.kind,
-              surface_key: scr.route ? `screen:${scr.route}` : scr.surface ?? null,
+              surface_key: sk?.surface_key ?? scr.surface ?? null,
+              match_keys: sk?.match_keys,
               file_path: `${compPath}/screens.yaml`,
               line: null,
               payload: scr,
@@ -802,10 +1101,11 @@ export class SpaceStore {
               component_id: comp.id,
               summary: h.summary ?? null,
               surface_key: null,
+              status: h.status ?? "traced",
               file_path: h.source_file ?? `${compPath}/handlers.yaml`,
               line: null,
               payload: h,
-              body: [h.on, h.cite_base].filter(Boolean).join(" "),
+              body: [h.trigger ?? h.on, h.status, h.cite_base].filter(Boolean).join(" "),
             });
           }
 
@@ -840,11 +1140,15 @@ export class SpaceStore {
           file_path: `externals/${ext.slug}/external.yaml`,
           line: null,
           payload: ext.external,
-          body: [ext.external.organisation, ext.external.doc_root].filter(Boolean).join(" "),
+          body: [...(ext.external.aka ?? []), ext.external.organisation, ext.external.doc_root, ext.external.same_as].filter(Boolean).join(" "),
         });
         for (const iface of ext.contracts.interfaces ?? []) {
           for (const ep of iface.entries) {
             const fullPath = ep.path ? `${iface.base_path ?? ""}${ep.path}` : undefined;
+            const sk =
+              ep.method && fullPath
+                ? computeSurfaceKey({ kind: "route", method: ep.method, path: fullPath })
+                : undefined;
             recordEntity({
               id: ep.id,
               kind: "endpoint",
@@ -852,7 +1156,8 @@ export class SpaceStore {
               system_id: ext.id,
               component_id: ext.id,
               summary: ep.summary ?? null,
-              surface_key: ep.method && fullPath ? `route:${ep.method.toUpperCase()}:${fullPath}` : null,
+              surface_key: sk?.surface_key ?? null,
+              match_keys: sk?.match_keys,
               file_path: `externals/${ext.slug}/contracts.yaml`,
               line: null,
               payload: { ...ep, interface_kind: iface.kind, external: true },
@@ -938,8 +1243,8 @@ export class SpaceStore {
 
       const insertScreen = this.db.prepare(`
         INSERT OR REPLACE INTO screen_blueprints
-          (id, component_id, system_id, repo, route, surface_key, file, package_root, framework, rendering, title, payload_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, component_id, system_id, repo, route, surface_key, screen_entity_id, file, package_root, framework, rendering, title, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       const insertMetrics = this.db.prepare(`
@@ -951,6 +1256,19 @@ export class SpaceStore {
       for (const sys of model.systems) {
         for (const comp of sys.components) {
           const table = bindings.byComponent.get(comp.id);
+          // Build screen_key -> ScreenDef ID map for N4 blueprint-to-model linking
+          const screenEntityByKey = new Map<string, string>();
+          for (const scr of comp.screens.screens ?? []) {
+            if (scr.route) {
+              const sk = computeSurfaceKey({ kind: "screen", path: scr.route });
+              screenEntityByKey.set(sk.surface_key, scr.id);
+              for (const mk of sk.match_keys) screenEntityByKey.set(mk, scr.id);
+            }
+            if (scr.surface) {
+              screenEntityByKey.set(scr.surface, scr.id);
+            }
+          }
+
           let total = 0;
           let bound = 0;
           let triaged = 0;
@@ -986,7 +1304,14 @@ export class SpaceStore {
 
             for (const sb of table.screens) {
               const sbId = `${comp.id}::screen_bp::${sb.surface_id}`;
-              const sKey = sb.route ? `screen:${sb.route}` : null;
+              const sk = sb.route
+                ? computeSurfaceKey({ kind: "screen", path: sb.route })
+                : undefined;
+              const sKey = sk?.surface_key ?? null;
+              const linkedScreenId =
+                (sKey ? screenEntityByKey.get(sKey) : undefined) ??
+                screenEntityByKey.get(sb.surface_id) ??
+                null;
               insertScreen.run(
                 sbId,
                 comp.id,
@@ -994,6 +1319,7 @@ export class SpaceStore {
                 table.evidence.evidence?.repo_key ?? "",
                 sb.route ?? null,
                 sKey,
+                linkedScreenId,
                 sb.file,
                 sb.package_root ?? null,
                 sb.framework ?? null,
@@ -1010,6 +1336,10 @@ export class SpaceStore {
               ]
                 .filter(Boolean)
                 .join(" ");
+              if (insertedFtsIds.has(sbId)) {
+                this.db.prepare("DELETE FROM fts_entities WHERE entity_id = ?").run(sbId);
+              }
+              insertedFtsIds.add(sbId);
               insertFts.run(
                 sbId,
                 "screen_blueprint",
@@ -1026,6 +1356,8 @@ export class SpaceStore {
           const compGaps = gapLedger.by_component[comp.id];
           const blockingGapCount = compGaps?.blocking ?? 0;
           const warningGapCount = compGaps?.by_severity.warning ?? 0;
+          const modeledHandlerCount = comp.handlers.handlers.filter((h) => h.status !== "scaffold").length;
+          const scaffoldHandlerCount = comp.handlers.handlers.length - modeledHandlerCount;
           insertMetrics.run(
             comp.id,
             sys.id,
@@ -1034,7 +1366,7 @@ export class SpaceStore {
             triaged,
             deferred,
             unaccounted,
-            comp.handlers.handlers.length,
+            modeledHandlerCount,
             table?.screens.length ?? 0,
             blockingGapCount,
             warningGapCount,
@@ -1044,7 +1376,8 @@ export class SpaceStore {
               triaged_surfaces: triaged,
               deferred_surfaces: deferred,
               unaccounted_surfaces: unaccounted,
-              handler_count: comp.handlers.handlers.length,
+              handler_count: modeledHandlerCount,
+              scaffold_handler_count: scaffoldHandlerCount,
               screen_blueprint_count: table?.screens.length ?? 0,
               blocking_gap_count: blockingGapCount,
               warning_gap_count: warningGapCount,
@@ -1091,6 +1424,32 @@ export class SpaceStore {
           g.location?.model_file ?? g.location?.code_file ?? null,
           g.location?.lines?.[0] ?? null,
           g.remediation ? JSON.stringify(g.remediation) : null,
+        );
+      }
+
+      // Citations from collectSpaceCitations
+      const insertCitation = this.db.prepare(`
+        INSERT INTO citations
+          (entity_id, system_id, component_id, model_file, kind, repo_key, code_file, start_line, end_line, symbol, url_or_ref, status, reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      for (const c of citations) {
+        const res = c.resolved;
+        insertCitation.run(
+          c.entity_id,
+          c.system_id ?? null,
+          c.component_id ?? null,
+          c.model_file,
+          res.kind,
+          res.repo_key ?? null,
+          res.code_file ?? null,
+          res.lines?.[0] ?? null,
+          res.lines?.[1] ?? null,
+          res.symbol ?? null,
+          res.url_or_ref ?? null,
+          res.status,
+          res.reason ?? null,
         );
       }
 
@@ -1177,7 +1536,7 @@ export class SpaceStore {
           NULLIF(component_id, '') AS component_id,
           NULLIF(surface_key, '') AS surface_key,
           snippet(fts_entities, 5, '[', ']', '...', 18) AS snippet,
-          bm25(fts_entities, 10.0, 5.0, 8.0, 1.0) AS rank
+          bm25(fts_entities, 0.0, 0.0, 0.0, 0.0, 10.0, 5.0, 8.0, 1.0) AS rank
         FROM fts_entities
         WHERE ${clauses.join(" AND ")}
         ORDER BY rank ASC
@@ -1334,8 +1693,43 @@ export class SpaceStore {
     return this.db.prepare("SELECT * FROM component_metrics ORDER BY system_id, component_id").all() as any;
   }
 
+  getCitationsForEntity(entityId: string): StoredCitationRow[] {
+    return this.db
+      .prepare("SELECT * FROM citations WHERE entity_id = ? ORDER BY id ASC")
+      .all(entityId) as unknown as StoredCitationRow[];
+  }
+
+  queryCitations(filter?: {
+    readonly status?: string;
+    readonly component_id?: string;
+    readonly system_id?: string;
+    readonly limit?: number;
+  }): StoredCitationRow[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (filter?.status) {
+      clauses.push("status = ?");
+      params.push(filter.status);
+    }
+    if (filter?.component_id) {
+      clauses.push("component_id = ?");
+      params.push(filter.component_id);
+    }
+    if (filter?.system_id) {
+      clauses.push("system_id = ?");
+      params.push(filter.system_id);
+    }
+    const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
+    const limitSql = filter?.limit ? `LIMIT ${Math.max(1, Math.min(filter.limit, 2000))}` : "";
+    return this.db
+      .prepare(`SELECT * FROM citations ${where} ORDER BY id ASC ${limitSql}`)
+      .all(...params) as unknown as StoredCitationRow[];
+  }
+
   /**
-   * Recursive CTE impact traversal (upstream, downstream, or both) bounded by depth.
+   * Bounded O(V + E) BFS impact traversal (upstream, downstream, or both).
+   * Matches both direct endpoints (`from_id`/`to_id`) and `via_entity_id`
+   * so querying a record, endpoint, or message discovers its callers/readers/writers.
    */
   traverseImpact(
     startId: string,
@@ -1356,88 +1750,160 @@ export class SpaceStore {
   }> {
     const dir = options?.direction ?? "both";
     const maxDepth = Math.max(1, Math.min(options?.depth ?? 4, 10));
-    const kindFilter =
-      options?.edgeKinds && options.edgeKinds.length > 0
-        ? `AND e.kind IN (${options.edgeKinds.map(() => "?").join(", ")})`
-        : "";
-    const kindParams = options?.edgeKinds ? [...options.edgeKinds] : [];
+    const allowedKinds =
+      options?.edgeKinds && options.edgeKinds.length > 0 ? new Set(options.edgeKinds) : undefined;
 
-    const stepClause =
-      dir === "downstream"
-        ? `e.from_id = t.entity_id`
-        : dir === "upstream"
-          ? `e.to_id = t.entity_id`
-          : `(e.from_id = t.entity_id OR e.to_id = t.entity_id)`;
+    const allEdges = this.getAllEdges();
+    const outAdj = new Map<string, StoredEdgeRow[]>();
+    const inAdj = new Map<string, StoredEdgeRow[]>();
+    const viaAdj = new Map<string, StoredEdgeRow[]>();
 
-    const nextNodeExpr =
-      dir === "downstream"
-        ? `e.to_id`
-        : dir === "upstream"
-          ? `e.from_id`
-          : `CASE WHEN e.from_id = t.entity_id THEN e.to_id ELSE e.from_id END`;
+    for (const e of allEdges) {
+      if (allowedKinds && !allowedKinds.has(e.kind)) continue;
+      let o = outAdj.get(e.from_id);
+      if (!o) {
+        o = [];
+        outAdj.set(e.from_id, o);
+      }
+      o.push(e);
 
-    const sql = `
-      WITH RECURSIVE walk(entity_id, depth, via_edge_kind, from_id, path) AS (
-        SELECT ?, 0, 'root', ?, ',' || ? || ','
-        UNION ALL
-        SELECT
-          ${nextNodeExpr} AS next_id,
-          t.depth + 1,
-          e.kind,
-          t.entity_id,
-          t.path || ${nextNodeExpr} || ','
-        FROM walk t
-        JOIN edges e ON ${stepClause} ${kindFilter}
-        WHERE t.depth < ?
-          AND instr(t.path, ',' || ${nextNodeExpr} || ',') = 0
-      )
-      SELECT
-        w.entity_id,
-        MIN(w.depth) AS depth,
-        w.via_edge_kind,
-        w.from_id,
-        ent.kind AS entity_kind,
-        ent.name AS entity_name,
-        ent.system_id,
-        ent.component_id
-      FROM walk w
-      LEFT JOIN entities ent ON ent.id = w.entity_id
-      WHERE w.depth > 0
-      GROUP BY w.entity_id
-      ORDER BY depth ASC, w.entity_id ASC
-    `;
+      let i = inAdj.get(e.to_id);
+      if (!i) {
+        i = [];
+        inAdj.set(e.to_id, i);
+      }
+      i.push(e);
 
-    return this.db.prepare(sql).all(startId, startId, startId, ...kindParams, maxDepth) as any;
+      if (e.via_entity_id) {
+        let v = viaAdj.get(e.via_entity_id);
+        if (!v) {
+          v = [];
+          viaAdj.set(e.via_entity_id, v);
+        }
+        v.push(e);
+      }
+    }
+
+    const visited = new Map<string, { depth: number; via_edge_kind: string; from_id: string }>();
+    visited.set(startId, { depth: 0, via_edge_kind: "root", from_id: startId });
+    const queue: Array<{ id: string; depth: number }> = [{ id: startId, depth: 0 }];
+
+    const enqueue = (nextId: string, depth: number, edgeKind: string, fromId: string) => {
+      if (visited.has(nextId)) return;
+      visited.set(nextId, { depth, via_edge_kind: edgeKind, from_id: fromId });
+      if (depth < maxDepth) {
+        queue.push({ id: nextId, depth });
+      }
+    };
+
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++]!;
+      if (cur.depth >= maxDepth) continue;
+      const nextDepth = cur.depth + 1;
+
+      if (dir === "downstream" || dir === "both") {
+        for (const e of outAdj.get(cur.id) ?? []) {
+          enqueue(e.to_id, nextDepth, e.kind, cur.id);
+        }
+        for (const e of viaAdj.get(cur.id) ?? []) {
+          enqueue(e.to_id, nextDepth, e.kind, cur.id);
+        }
+      }
+      if (dir === "upstream" || dir === "both") {
+        for (const e of inAdj.get(cur.id) ?? []) {
+          enqueue(e.from_id, nextDepth, e.kind, cur.id);
+        }
+        for (const e of viaAdj.get(cur.id) ?? []) {
+          enqueue(e.from_id, nextDepth, e.kind, cur.id);
+        }
+      }
+    }
+
+    const getEnt = this.db.prepare("SELECT kind, name, system_id, component_id FROM entities WHERE id = ?");
+    const results: Array<{
+      readonly entity_id: string;
+      readonly depth: number;
+      readonly via_edge_kind: string;
+      readonly from_id: string;
+      readonly entity_kind: string | null;
+      readonly entity_name: string | null;
+      readonly system_id: string | null;
+      readonly component_id: string | null;
+    }> = [];
+
+    for (const [entityId, meta] of visited.entries()) {
+      if (meta.depth === 0) continue;
+      const ent = getEnt.get(entityId) as
+        | { kind: string; name: string; system_id: string | null; component_id: string | null }
+        | undefined;
+      results.push({
+        entity_id: entityId,
+        depth: meta.depth,
+        via_edge_kind: meta.via_edge_kind,
+        from_id: meta.from_id,
+        entity_kind: ent?.kind ?? null,
+        entity_name: ent?.name ?? null,
+        system_id: ent?.system_id ?? null,
+        component_id: ent?.component_id ?? null,
+      });
+    }
+
+    results.sort((a, b) => a.depth - b.depth || a.entity_id.localeCompare(b.entity_id));
+    return results;
   }
 
   /**
-   * Shortest-path BFS between two entity IDs via recursive CTE.
+   * Shortest-path O(V + E) BFS between two entity IDs.
    */
   findPath(
     fromId: string,
     toId: string,
-    options?: { readonly maxDepth?: number },
+    options?: { readonly maxDepth?: number; readonly bidirectional?: boolean },
   ): readonly string[] | null {
+    if (fromId === toId) return [fromId];
     const maxDepth = Math.max(1, Math.min(options?.maxDepth ?? 8, 12));
-    const row = this.db
-      .prepare(
-        `WITH RECURSIVE bfs(node_id, depth, path) AS (
-          SELECT ?, 0, ?
-          UNION ALL
-          SELECT
-            e.to_id,
-            b.depth + 1,
-            b.path || '|' || e.to_id
-          FROM bfs b
-          JOIN edges e ON e.from_id = b.node_id
-          WHERE b.depth < ?
-            AND instr('|' || b.path || '|', '|' || e.to_id || '|') = 0
-        )
-        SELECT path FROM bfs WHERE node_id = ? ORDER BY depth ASC LIMIT 1`,
-      )
-      .get(fromId, fromId, maxDepth, toId) as { path: string } | undefined;
+    const bidir = options?.bidirectional === true;
 
-    return row ? row.path.split("|") : null;
+    const allEdges = this.getAllEdges();
+    const adj = new Map<string, string[]>();
+    const addAdj = (u: string, v: string) => {
+      let list = adj.get(u);
+      if (!list) {
+        list = [];
+        adj.set(u, list);
+      }
+      list.push(v);
+    };
+    for (const e of allEdges) {
+      addAdj(e.from_id, e.to_id);
+      if (bidir) addAdj(e.to_id, e.from_id);
+    }
+
+    const parent = new Map<string, string | null>([[fromId, null]]);
+    const queue: Array<{ id: string; depth: number }> = [{ id: fromId, depth: 0 }];
+    let head = 0;
+
+    while (head < queue.length) {
+      const cur = queue[head++]!;
+      if (cur.depth >= maxDepth) continue;
+      for (const nxt of adj.get(cur.id) ?? []) {
+        if (parent.has(nxt)) continue;
+        parent.set(nxt, cur.id);
+        if (nxt === toId) {
+          const pathOut: string[] = [];
+          let curr: string | null | undefined = toId;
+          while (curr) {
+            pathOut.push(curr);
+            curr = parent.get(curr);
+          }
+          pathOut.reverse();
+          return pathOut;
+        }
+        queue.push({ id: nxt, depth: cur.depth + 1 });
+      }
+    }
+    return null;
   }
 
   getCachedModel(): SpaceModel | undefined {

@@ -3,6 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import yaml from "js-yaml";
 import type { PackageRoot, SurfaceRecord } from "@groundwork/schema";
+import { extractK8sAndHelmSurfaces } from "./declarative-k8s.js";
+import { extractSalesforceMetadataSurfaces } from "./declarative-salesforce.js";
 import { resolvePackageRoot } from "./package-roots.js";
 
 const HTTP_METHODS = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
@@ -1161,6 +1163,11 @@ export function extractDeclarativeSurfaces(
       continue;
     }
 
+    if (base.endsWith(".object-meta.xml") || base.endsWith(".globalvalueset-meta.xml")) {
+      surfaces.push(...extractSalesforceMetadataSurfaces(absFile, relFile, pkgRoot));
+      continue;
+    }
+
     if (base === "sfdx-project.json" && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
       const doc = parseStructuredDoc(absFile);
       const apiVersion = typeof doc?.sourceApiVersion === "string" && doc.sourceApiVersion.trim()
@@ -1316,6 +1323,11 @@ export function extractDeclarativeSurfaces(
       if (!doc) continue;
       surfaces.push(...extractOpenApiSurfaces(doc, relFile, pkgRoot, absFile));
       surfaces.push(...extractAsyncApiSurfaces(doc, relFile, pkgRoot));
+      continue;
+    }
+
+    if ((ext === ".yaml" || ext === ".yml") && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+      surfaces.push(...extractK8sAndHelmSurfaces(absFile, relFile, pkgRoot));
     }
   }
 

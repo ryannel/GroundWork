@@ -74,12 +74,14 @@ export type GapAxis =
 export type GapCode =
   // integrity
   | "missing_required_file"
+  | "unrecognized_model_file"
   | "invalid_schema"
   | "duplicate_id"
   | "duplicate_handler_trigger"
   | "duplicate_step_id"
   | "unresolved_ref"
   | "unreachable_step_effect"
+  | "external_shadows_internal"
   // coverage
   | "unclaimed_repo"
   | "unclaimed_package_root"
@@ -89,10 +91,13 @@ export type GapCode =
   | "unmodeled_connection"
   | "deferred_surface"
   | "spec_code_discrepancy"
+  | "redundant_surface"
   // depth
   | "unmapped_system"
   | "contract_only_component"
   | "missing_handler"
+  | "scaffold_handler"
+  | "unclassified_store"
   | "unresolved_call"
   | "observed_edge_unpromoted"
   | "unowned_resource"

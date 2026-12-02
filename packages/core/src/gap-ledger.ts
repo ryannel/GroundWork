@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type {
   GapAxis,
   GapBucketSummary,
@@ -6,7 +7,10 @@ import type {
   GapLedger,
   GapSeverity,
   ModelingDepth,
+  SurfaceKind,
 } from "@groundwork/schema";
+import { buildSpaceBindings, type SpaceBindingIndex } from "./binding.js";
+import { collectSpaceCitations, type IndexedCitation } from "./cites.js";
 import type { SpaceCompletenessReport } from "./completeness.js";
 import type { SpaceIndex } from "./index-builder.js";
 import type { SpaceModel } from "./model.js";
@@ -26,6 +30,10 @@ const AXIS_ORDER: Readonly<Record<GapAxis, number>> = {
   orientation: 4,
   scanner: 5,
 };
+
+function shortHash(input: string): string {
+  return createHash("sha256").update(input, "utf8").digest("hex").slice(0, 10);
+}
 
 /** Single gate policy: determines whether a gap code blocks `workspace check`. */
 export function classifyGapBlocking(
@@ -57,6 +65,11 @@ export function classifyGapBlocking(
         : { severity: "warning", blocking: false };
 
     case "unreachable_step_effect":
+    case "unrecognized_model_file":
+    case "external_shadows_internal":
+    case "redundant_surface":
+    case "scaffold_handler":
+    case "unclassified_store":
     case "unreferenced_procedure":
     case "unclaimed_repo":
     case "unclaimed_package_root":
@@ -193,64 +206,103 @@ export function buildGapLedger(spaceId: string, rawEntries: readonly GapEntry[])
   };
 }
 
-function mapProblemCodeToGap(code: string): { readonly code: GapCode; readonly axis: GapAxis } {
-  if (code.startsWith("orientation_")) {
-    return { code: "orientation_low_coverage", axis: "orientation" };
+function surfaceKindToCoverageGapCode(kind: SurfaceKind): GapCode {
+  switch (kind) {
+    case "table":
+      return "unmodeled_store_table";
+    case "topic":
+      return "unmodeled_topic_message";
+    case "outbound_call":
+    case "module_dep":
+      return "unmodeled_connection";
+    case "route":
+    case "ws_channel":
+    case "subscription":
+    case "job":
+    case "screen":
+    case "module_export":
+      return "unmodeled_trigger";
+  }
+}
+
+function mapOrientationCode(code: string): GapCode {
+  switch (code) {
+    case "missing_orientation":
+      return "missing_orientation";
+    case "orientation_missing_path":
+      return "orientation_missing_path";
+    case "orientation_non_relative_path":
+      return "orientation_non_relative_path";
+    case "orientation_catchall_path":
+      return "orientation_catchall_path";
+    case "mechanical_component_does":
+      return "mechanical_component_does";
+    default:
+      return "orientation_low_coverage";
+  }
+}
+
+function mapIndexProblemCode(code: string): { readonly code: GapCode; readonly axis: GapAxis } | null {
+  // Coverage gaps are emitted directly from SpaceBindingIndex with canonical surface_key
+  if (
+    code === "unmodeled_trigger" ||
+    code === "unmodeled_store_table" ||
+    code === "unmodeled_topic_message" ||
+    code === "unmodeled_connection"
+  ) {
+    return null;
   }
   switch (code) {
     case "missing_required_file":
       return { code: "missing_required_file", axis: "integrity" };
+    case "unrecognized_model_file":
+      return { code: "unrecognized_model_file", axis: "integrity" };
     case "invalid_schema":
       return { code: "invalid_schema", axis: "integrity" };
     case "duplicate_id":
       return { code: "duplicate_id", axis: "integrity" };
     case "duplicate_handler_trigger":
       return { code: "duplicate_handler_trigger", axis: "integrity" };
-    case "unreferenced_procedure":
-      return { code: "unreferenced_procedure", axis: "depth" };
-    default:
-      return { code: "unresolved_ref", axis: "integrity" };
-  }
-}
-
-function mapModelGapKind(kind: string): { readonly code: GapCode; readonly axis: GapAxis } {
-  switch (kind) {
-    case "unmapped_system":
-      return { code: "unmapped_system", axis: "depth" };
-    case "unresolved_call":
-      return { code: "unresolved_call", axis: "depth" };
-    case "unowned_resource":
-      return { code: "unowned_resource", axis: "depth" };
-    case "observed_edge_unpromoted":
-      return { code: "observed_edge_unpromoted", axis: "depth" };
-    case "unmodeled_connection":
-      return { code: "unmodeled_connection", axis: "coverage" };
-    case "unmodeled_trigger":
-      return { code: "unmodeled_trigger", axis: "coverage" };
-    case "unmodeled_store_table":
-      return { code: "unmodeled_store_table", axis: "coverage" };
-    case "unmodeled_topic_message":
-      return { code: "unmodeled_topic_message", axis: "coverage" };
+    case "external_shadows_internal":
+      return { code: "external_shadows_internal", axis: "integrity" };
     case "missing_handler":
       return { code: "missing_handler", axis: "depth" };
-    case "scanner_gap":
-      return { code: "scanner_gap", axis: "scanner" };
-    default:
+    case "scaffold_handler":
+      return { code: "scaffold_handler", axis: "depth" };
+    case "unclassified_store":
+      return { code: "unclassified_store", axis: "depth" };
+    case "unreferenced_procedure":
+      return { code: "unreferenced_procedure", axis: "depth" };
+    case "unresolved_subscription_message":
+    case "unresolved_procedure_ref":
+    case "unresolved_handler_trigger":
+    case "unresolved_ref":
       return { code: "unresolved_ref", axis: "integrity" };
+    default:
+      return { code: "scanner_gap", axis: "scanner" };
   }
 }
 
 /**
- * Unifies SpaceIndex problems, ModelGaps, Completeness findings, and StepGraph diagnostics
- * into a single deduplicated, deterministically sorted GapLedger.
+ * Builds the unified, lossless GapLedger directly from:
+ * - model.problems (loader/schema errors)
+ * - SpaceBindingIndex (single source of truth for unaccounted & deferred surfaces, with canonical surface_key)
+ * - SpaceCompletenessReport (unclaimed repos, unclaimed package roots, orientation problems)
+ * - SpaceIndex (referential integrity, missing handlers, unmapped systems, unowned resources, unresolved calls, scanner gaps)
+ * - StepGraph (duplicate step IDs, multi-effect steps)
+ * - Resolved YAML citations (moved, stale, missing-file, invalid cites)
  */
 export function buildSpaceGapLedger(args: {
   readonly model: SpaceModel;
   readonly index: SpaceIndex;
   readonly completeness: SpaceCompletenessReport;
   readonly stepGraph: StepGraph;
+  readonly bindings?: SpaceBindingIndex;
+  readonly citations?: readonly IndexedCitation[];
 }): GapLedger {
   const { model, index, completeness, stepGraph } = args;
+  const bindings = args.bindings ?? buildSpaceBindings(model, stepGraph);
+  const citations = args.citations ?? collectSpaceCitations(model, stepGraph);
   const entries: GapEntry[] = [];
 
   const compToSys = new Map<string, string>();
@@ -264,23 +316,173 @@ export function buildSpaceGapLedger(args: {
     }
   }
 
-  for (let i = 0; i < index.problems.length; i++) {
-    const p = index.problems[i]!;
-    const mapped = mapProblemCodeToGap(p.code);
-    const ref = p.entity_id ? index.byId.get(p.entity_id) : undefined;
-    const compId = ref?.component_id;
-    const sysId = ref?.system_id ?? (compId ? compToSys.get(compId) : undefined);
-    const gate = classifyGapBlocking(mapped.code, {
-      depth: compId ? compDepth.get(compId) : undefined,
-      systemMapped: sysId ? sysMapped.get(sysId) : undefined,
-    });
-    const severity: GapSeverity = p.severity === "error" ? "error" : gate.severity;
+  // 1. Loader / schema validation problems (model.problems)
+  for (const p of model.problems) {
+    const mapped = mapIndexProblemCode(p.code) ?? { code: "invalid_schema" as const, axis: "integrity" as const };
+    const severity: GapSeverity = p.severity === "error" ? "error" : "warning";
+    const stableKey = `${p.file ?? p.entity_id ?? "space"}:${shortHash(p.message)}`;
     entries.push({
-      id: `gap:${mapped.code}:${p.entity_id ?? p.file ?? i}`,
+      id: `gap:${mapped.code}:${stableKey}`,
       code: mapped.code,
       axis: mapped.axis,
       severity,
-      blocking: severity === "error" || gate.blocking,
+      blocking: severity === "error",
+      message: p.message,
+      subject: {
+        ...(p.entity_id ? { entity_id: p.entity_id } : {}),
+      },
+      ...(p.file ? { location: { model_file: p.file } } : {}),
+      remediation: {
+        kind: "author_yaml",
+        summary: `Fix ${p.code} in ${p.file ?? "workspace model"}`,
+        ...(p.file ? { target_file: p.file } : {}),
+        autofixable: false,
+      },
+    });
+  }
+
+  // 2. Coverage & deferred surface gaps directly from SpaceBindingIndex (guarantees binding == completeness == ledger)
+  for (const [compId, table] of bindings.byComponent.entries()) {
+    const sysId = table.system_id;
+    const depth = compDepth.get(compId);
+    const mappedSys = sysMapped.get(sysId);
+
+    for (const b of table.entries) {
+      if (b.status === "unaccounted") {
+        const code = surfaceKindToCoverageGapCode(b.kind);
+        const gate = classifyGapBlocking(code, { depth, systemMapped: mappedSys });
+        const prim = b.primary_occurrence;
+        entries.push({
+          id: `gap:${code}:${compId}:${b.surface_key}`,
+          code,
+          axis: "coverage",
+          severity: gate.severity,
+          blocking: gate.blocking,
+          message: `Unaccounted ${b.kind} surface '${b.surface_key}' on ${compId} (${prim.file})`,
+          subject: {
+            system_id: sysId,
+            component_id: compId,
+            surface_key: b.surface_key,
+          },
+          location: {
+            code_file: prim.file,
+            ...(prim.lines ? { code_lines: prim.lines } : {}),
+          },
+          remediation: {
+            kind: "triage_with_approval",
+            summary: `Model '${b.surface_key}' in ${compId} or triage with user approval`,
+            autofixable: false,
+          },
+        });
+      } else if (b.status === "deferred") {
+        const prim = b.primary_occurrence;
+        entries.push({
+          id: `gap:deferred_surface:${compId}:${b.surface_key}`,
+          code: "deferred_surface",
+          axis: "coverage",
+          severity: "info",
+          blocking: false,
+          message: `Deferred ${b.kind} surface '${b.surface_key}' on ${compId}${b.triage_rule?.reason ? `: ${b.triage_rule.reason}` : ""}`,
+          subject: {
+            system_id: sysId,
+            component_id: compId,
+            surface_key: b.surface_key,
+          },
+          location: {
+            code_file: prim.file,
+            ...(prim.lines ? { code_lines: prim.lines } : {}),
+          },
+          remediation: {
+            kind: "author_yaml",
+            summary: `Promote deferred surface '${b.surface_key}' when ready`,
+            autofixable: false,
+          },
+        });
+      }
+    }
+  }
+
+  // 3. Completeness Level 1 & 2 (unclaimed repos & unclaimed package roots) + Orientation problems
+  for (const repoKey of completeness.unclaimed_repos) {
+    entries.push({
+      id: `gap:unclaimed_repo:${repoKey}`,
+      code: "unclaimed_repo",
+      axis: "coverage",
+      severity: "warning",
+      blocking: false,
+      message: `Scanned repository '${repoKey}' is not claimed by any system home`,
+      subject: { repo_key: repoKey },
+      remediation: {
+        kind: "author_yaml",
+        summary: `Claim repo '${repoKey}' under a system's homes: map`,
+        autofixable: false,
+      },
+    });
+  }
+
+  for (const pkgKey of completeness.unclaimed_package_roots) {
+    const repoKey = pkgKey.split(":")[0];
+    entries.push({
+      id: `gap:unclaimed_package_root:${pkgKey}`,
+      code: "unclaimed_package_root",
+      axis: "coverage",
+      severity: "warning",
+      blocking: false,
+      message: `Scanned package root '${pkgKey}' is not claimed by any component home`,
+      subject: { ...(repoKey ? { repo_key: repoKey } : {}), entity_id: pkgKey },
+      remediation: {
+        kind: "author_yaml",
+        summary: `Claim package root '${pkgKey}' as a component or module`,
+        autofixable: false,
+      },
+    });
+  }
+
+  for (const cc of completeness.components) {
+    for (const op of cc.orientation?.problems ?? []) {
+      const code = mapOrientationCode(op.code);
+      const gate = classifyGapBlocking(code, {
+        depth: cc.depth,
+        systemMapped: sysMapped.get(cc.system_id),
+      });
+      const severity: GapSeverity = op.severity === "error" ? "error" : gate.severity;
+      entries.push({
+        id: `gap:${code}:${cc.component_id}:${shortHash(op.message)}`,
+        code,
+        axis: "orientation",
+        severity,
+        blocking: severity === "error" || gate.blocking,
+        message: op.message,
+        subject: {
+          system_id: cc.system_id,
+          component_id: cc.component_id,
+        },
+        ...(op.file ? { location: { model_file: op.file } } : {}),
+        remediation: {
+          kind: "author_yaml",
+          summary: `Fix orientation issue '${op.code}' in ${cc.component_id}`,
+          ...(op.file ? { target_file: op.file } : {}),
+          autofixable: false,
+        },
+      });
+    }
+  }
+
+  // 4. Referential integrity & behavioral problems from SpaceIndex (preserving severity, no collisions)
+  for (const p of index.problems) {
+    const mapped = mapIndexProblemCode(p.code);
+    if (!mapped) continue;
+    const ref = p.entity_id ? index.byId.get(p.entity_id) : undefined;
+    const compId = ref?.component_id;
+    const sysId = ref?.system_id ?? (compId ? compToSys.get(compId) : undefined);
+    const severity: GapSeverity = p.severity === "error" ? "error" : "warning";
+    const stableId = `gap:${mapped.code}:${p.entity_id ?? p.file ?? "space"}:${shortHash(`${p.code}:${p.message}`)}`;
+    entries.push({
+      id: stableId,
+      code: mapped.code,
+      axis: mapped.axis,
+      severity,
+      blocking: severity === "error",
       message: p.message,
       subject: {
         ...(sysId ? { system_id: sysId } : {}),
@@ -297,20 +499,59 @@ export function buildSpaceGapLedger(args: {
     });
   }
 
-  for (let i = 0; i < index.gaps.length; i++) {
-    const g = index.gaps[i]!;
-    const mapped = mapModelGapKind(g.kind);
+  // 5. Depth & scanner gaps from SpaceIndex (excluding coverage gaps already emitted from SpaceBindingIndex)
+  for (const g of index.gaps) {
+    if (
+      g.kind === "unmodeled_trigger" ||
+      g.kind === "unmodeled_store_table" ||
+      g.kind === "unmodeled_topic_message" ||
+      g.kind === "unmodeled_connection" ||
+      g.kind === "missing_handler"
+    ) {
+      continue;
+    }
+    let code: GapCode;
+    let axis: GapAxis;
+    switch (g.kind) {
+      case "unmapped_system":
+        code = "unmapped_system";
+        axis = "depth";
+        break;
+      case "unresolved_call":
+        code = "unresolved_call";
+        axis = "depth";
+        break;
+      case "unowned_resource":
+        code = "unowned_resource";
+        axis = "depth";
+        break;
+      case "observed_edge_unpromoted":
+        code = "observed_edge_unpromoted";
+        axis = "depth";
+        break;
+      case "missing_schema":
+        code = "unresolved_ref";
+        axis = "integrity";
+        break;
+      case "scanner_gap":
+      default:
+        code = "scanner_gap";
+        axis = "scanner";
+        break;
+    }
     const ref = index.byId.get(g.entity_id);
     const compId = ref?.component_id ?? (compToSys.has(g.entity_id) ? g.entity_id : undefined);
-    const sysId = ref?.system_id ?? (compId ? compToSys.get(compId) : g.entity_id.startsWith("system:") ? g.entity_id : undefined);
-    const gate = classifyGapBlocking(mapped.code, {
+    const sysId =
+      ref?.system_id ??
+      (compId ? compToSys.get(compId) : g.entity_id.startsWith("system:") ? g.entity_id : undefined);
+    const gate = classifyGapBlocking(code, {
       depth: compId ? compDepth.get(compId) : undefined,
       systemMapped: sysId ? sysMapped.get(sysId) : undefined,
     });
     entries.push({
-      id: `gap:${mapped.code}:${g.entity_id}:${i}`,
-      code: mapped.code,
-      axis: mapped.axis,
+      id: `gap:${code}:${g.entity_id}:${shortHash(g.detail)}`,
+      code,
+      axis,
       severity: gate.severity,
       blocking: gate.blocking,
       message: g.detail,
@@ -320,13 +561,14 @@ export function buildSpaceGapLedger(args: {
         entity_id: g.entity_id,
       },
       remediation: {
-        kind: mapped.axis === "coverage" ? "triage_with_approval" : "author_yaml",
+        kind: "author_yaml",
         summary: `Resolve ${g.kind} for ${g.entity_id}`,
         autofixable: false,
       },
     });
   }
 
+  // 6. StepGraph structural diagnostics
   for (const dup of stepGraph.duplicateStepIds) {
     entries.push({
       id: `gap:duplicate_step_id:${dup.owner_id}#${dup.local_id}`,
@@ -369,19 +611,58 @@ export function buildSpaceGapLedger(args: {
     });
   }
 
-  for (const repoKey of completeness.unclaimed_repos) {
+  // 7. Citation freshness gaps (moved, stale, missing file, invalid format)
+  for (const c of citations) {
+    const r = c.resolved;
+    if (r.status === "fresh" || r.status === "unverified") continue;
+
+    let code: GapCode;
+    let autofixable = false;
+    let command: string | undefined;
+    if (r.status === "moved") {
+      code = "cite_moved";
+      autofixable = true;
+      command = "groundwork cites reanchor --write";
+    } else if (r.kind === "doc" || r.kind === "catalog") {
+      code = "doc_cite_stale";
+    } else if (r.reason?.includes("Invalid")) {
+      code = "cite_invalid";
+    } else if (r.reason?.includes("does not exist")) {
+      code = "cite_missing_file";
+    } else {
+      code = "cite_changed";
+    }
+
+    const citeKey = r.code_file
+      ? `${r.repo_key ?? ""}:${r.code_file}${r.lines ? `#L${r.lines[0]}-${r.lines[1]}` : ""}`
+      : r.url_or_ref ?? String(r.raw);
+
     entries.push({
-      id: `gap:unclaimed_repo:${repoKey}`,
-      code: "unclaimed_repo",
-      axis: "coverage",
+      id: `gap:${code}:${c.entity_id}:${shortHash(citeKey)}`,
+      code,
+      axis: "freshness",
       severity: "warning",
       blocking: false,
-      message: `Scanned repository '${repoKey}' is not claimed by any system home`,
-      subject: { repo_key: repoKey },
+      message: r.reason ?? `Citation '${citeKey}' on ${c.entity_id} is ${r.status}`,
+      subject: {
+        ...(c.system_id ? { system_id: c.system_id } : {}),
+        ...(c.component_id ? { component_id: c.component_id } : {}),
+        ...(r.repo_key ? { repo_key: r.repo_key } : {}),
+        entity_id: c.entity_id,
+      },
+      location: {
+        model_file: c.model_file,
+        ...(r.code_file ? { code_file: r.code_file } : {}),
+        ...(r.lines ? { code_lines: r.lines } : {}),
+      },
       remediation: {
-        kind: "author_yaml",
-        summary: `Claim repo '${repoKey}' under a system's homes: map`,
-        autofixable: false,
+        kind: autofixable ? "cli_command" : "author_yaml",
+        summary: autofixable
+          ? `Run 'groundwork cites reanchor --write' to update moved line range`
+          : `Update stale or invalid citation in ${c.model_file}`,
+        target_file: c.model_file,
+        ...(command ? { command } : {}),
+        autofixable,
       },
     });
   }

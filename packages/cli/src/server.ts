@@ -476,8 +476,6 @@ export function startServer(options: ServeOptions): http.Server {
     if (!store) {
       store = openSpaceStore(abs, { sync: true });
       storePool.set(abs, store);
-    } else {
-      store.sync();
     }
     return store;
   };
@@ -498,28 +496,35 @@ export function startServer(options: ServeOptions): http.Server {
   const watchers: fs.FSWatcher[] = [];
   const watchedDirs = new Set<string>();
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let syncingStores = false;
   const broadcastReload = () => {
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
-      for (const [spaceDir, store] of storePool.entries()) {
-        try {
-          const delta = store.sync();
-          if (delta.changed) {
-            const msg = JSON.stringify({
-              type: "space.delta",
-              space_dir: spaceDir,
-              revision: delta.revision,
-              changed_slices: delta.changed_slices,
-              changed_files: delta.changed_files,
-              at: Date.now(),
-            });
-            for (const client of sseClients) {
-              client.write(`data: ${msg}\n\n`);
+      if (syncingStores) return;
+      syncingStores = true;
+      try {
+        for (const [spaceDir, store] of storePool.entries()) {
+          try {
+            const delta = store.sync();
+            if (delta.changed) {
+              const msg = JSON.stringify({
+                type: "space.delta",
+                space_dir: spaceDir,
+                revision: delta.revision,
+                changed_slices: delta.changed_slices,
+                changed_files: delta.changed_files,
+                at: Date.now(),
+              });
+              for (const client of sseClients) {
+                client.write(`data: ${msg}\n\n`);
+              }
             }
+          } catch {
+            // ignore transient sync error while files are mid-write
           }
-        } catch {
-          // ignore transient sync error while files are mid-write
         }
+      } finally {
+        syncingStores = false;
       }
       for (const client of sseClients) {
         client.write(`data: ${JSON.stringify({ type: "reload", at: Date.now() })}\n\n`);

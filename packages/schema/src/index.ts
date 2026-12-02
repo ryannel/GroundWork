@@ -40,6 +40,7 @@ export * from "./surface-key.js";
 export * from "./gap-ledger.js";
 export * from "./schemas.js";
 export * from "./model-schemas.js";
+export * from "./schema-export.js";
 export * from "./plan-schemas.js";
 
 const addFormats =

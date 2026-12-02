@@ -1,0 +1,666 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://groundwork.local/schema/v1/topic.schema.json",
+  "title": "Topic",
+  "description": "An asynchronous event stream or message queue with message contracts (topics/<id>.yaml).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "form",
+    "owner"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "aka": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Human aliases, acronyms, and legacy names for search and discovery."
+    },
+    "form": {
+      "enum": [
+        "stream",
+        "queue"
+      ]
+    },
+    "tech": {
+      "type": "string"
+    },
+    "owner": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Canonical component ID (service:/app:/component:) or 'unknown'."
+    },
+    "owner_cites": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 1
+              },
+              "symbol": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "evidence"
+            ],
+            "properties": {
+              "evidence": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "doc",
+              "title",
+              "retrieved_at"
+            ],
+            "properties": {
+              "doc": {
+                "type": "string",
+                "minLength": 1
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "section": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "retrieved_at": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "catalog",
+              "source",
+              "ref",
+              "snapshot_at"
+            ],
+            "properties": {
+              "catalog": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1
+              },
+              "ref": {
+                "type": "string",
+                "minLength": 1
+              },
+              "snapshot_at": {
+                "type": "string",
+                "minLength": 1
+              },
+              "digest": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "summary": {
+      "type": "string"
+    },
+    "data_classes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Data classification tags (e.g. pii, financial, auth-secret, public)."
+    },
+    "retention": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Data retention policy and enforcement metadata.",
+      "properties": {
+        "period": {
+          "type": "string",
+          "minLength": 1,
+          "description": "ISO-8601 duration (e.g. P2Y, P90D) or policy (indefinite, session)."
+        },
+        "basis": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Legal or business basis (e.g. GDPR consent, statutory tax retention)."
+        },
+        "mechanism": {
+          "type": "string",
+          "minLength": 1,
+          "description": "How data is expired (e.g. anonymise, hard-delete, archive)."
+        },
+        "job": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Canonical job:... or handler:... enforcing this retention policy."
+        },
+        "summary": {
+          "type": "string"
+        },
+        "cite": {
+          "oneOf": [
+            {
+              "type": "string",
+              "minLength": 1
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "code"
+              ],
+              "properties": {
+                "code": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "symbol": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "evidence"
+              ],
+              "properties": {
+                "evidence": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "doc",
+                "title",
+                "retrieved_at"
+              ],
+              "properties": {
+                "doc": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "section": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "string"
+                },
+                "retrieved_at": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              }
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "catalog",
+                "source",
+                "ref",
+                "snapshot_at"
+              ],
+              "properties": {
+                "catalog": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "source": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "ref": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "snapshot_at": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "digest": {
+                  "type": "string"
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "cites": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "string",
+            "minLength": 1
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "code"
+            ],
+            "properties": {
+              "code": {
+                "type": "string",
+                "minLength": 1
+              },
+              "symbol": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "evidence"
+            ],
+            "properties": {
+              "evidence": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "doc",
+              "title",
+              "retrieved_at"
+            ],
+            "properties": {
+              "doc": {
+                "type": "string",
+                "minLength": 1
+              },
+              "title": {
+                "type": "string",
+                "minLength": 1
+              },
+              "section": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              },
+              "retrieved_at": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "catalog",
+              "source",
+              "ref",
+              "snapshot_at"
+            ],
+            "properties": {
+              "catalog": {
+                "type": "string",
+                "minLength": 1
+              },
+              "source": {
+                "type": "string",
+                "minLength": 1
+              },
+              "ref": {
+                "type": "string",
+                "minLength": 1
+              },
+              "snapshot_at": {
+                "type": "string",
+                "minLength": 1
+              },
+              "digest": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "messages": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "semantics"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "description": "Native event/topic message name."
+          },
+          "payload": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "semantics": {
+            "enum": [
+              "event",
+              "command",
+              "state"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "data_classes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Data classification tags (e.g. pii, financial, auth-secret, public)."
+          },
+          "retention": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Data retention policy and enforcement metadata.",
+            "properties": {
+              "period": {
+                "type": "string",
+                "minLength": 1,
+                "description": "ISO-8601 duration (e.g. P2Y, P90D) or policy (indefinite, session)."
+              },
+              "basis": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Legal or business basis (e.g. GDPR consent, statutory tax retention)."
+              },
+              "mechanism": {
+                "type": "string",
+                "minLength": 1,
+                "description": "How data is expired (e.g. anonymise, hard-delete, archive)."
+              },
+              "job": {
+                "type": "string",
+                "minLength": 1,
+                "description": "Canonical job:... or handler:... enforcing this retention policy."
+              },
+              "summary": {
+                "type": "string"
+              },
+              "cite": {
+                "oneOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "code"
+                    ],
+                    "properties": {
+                      "code": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "symbol": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "evidence"
+                    ],
+                    "properties": {
+                      "evidence": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "doc",
+                      "title",
+                      "retrieved_at"
+                    ],
+                    "properties": {
+                      "doc": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "title": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "section": {
+                        "type": "string"
+                      },
+                      "version": {
+                        "type": "string"
+                      },
+                      "retrieved_at": {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "catalog",
+                      "source",
+                      "ref",
+                      "snapshot_at"
+                    ],
+                    "properties": {
+                      "catalog": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "source": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "ref": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "snapshot_at": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "digest": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "schema": {
+            "type": "object"
+          },
+          "surface": {
+            "type": "string"
+          },
+          "cites": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "minLength": 1
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "code"
+                  ],
+                  "properties": {
+                    "code": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "symbol": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "evidence"
+                  ],
+                  "properties": {
+                    "evidence": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "doc",
+                    "title",
+                    "retrieved_at"
+                  ],
+                  "properties": {
+                    "doc": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "section": {
+                      "type": "string"
+                    },
+                    "version": {
+                      "type": "string"
+                    },
+                    "retrieved_at": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "catalog",
+                    "source",
+                    "ref",
+                    "snapshot_at"
+                  ],
+                  "properties": {
+                    "catalog": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "source": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "ref": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "snapshot_at": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "digest": {
+                      "type": "string"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

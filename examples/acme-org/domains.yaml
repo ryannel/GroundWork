@@ -1,8 +1,23 @@
+# yaml-language-server: $schema=../../schemas/domains.schema.json
 schema_version: 1
 domains:
   - id: checkout
     name: Checkout & Orders
-    purpose: Converts carts into confirmed orders and coordinates stock holds and payment.
+    aka: ["Order Management", "OMS"]
+    summary: Converts carts into confirmed orders and coordinates stock holds and payment.
   - id: catalog
     name: Catalog & Inventory
-    purpose: Tracks available stock and pricing across markets.
+    aka: ["Stock", "Inventory Management"]
+    summary: Tracks available stock and pricing across markets.
+
+glossary:
+  - term: Stock Hold
+    definition: Temporary reservation of an inventory unit during checkout before payment capture.
+    aka: ["Inventory Reservation"]
+    refers_to: system:inventory
+    system_id: system:inventory
+  - term: Order Confirmation
+    definition: Final persisted order record created after Stripe payment authorization succeeds.
+    refers_to: store:orders-db
+    system_id: system:orders
+

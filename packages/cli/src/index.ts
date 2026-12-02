@@ -30,7 +30,7 @@ import {
   withSpaceStore,
   type ContextFocus,
 } from "@groundwork/core";
-import type { PlanGate } from "@groundwork/schema";
+import { exportJsonSchemas, generateSchemaMarkdown, type PlanGate } from "@groundwork/schema";
 import { checkCiteAnchors, scanRepository } from "@groundwork/scanner";
 import { startServer } from "./server.js";
 
@@ -61,6 +61,8 @@ Usage:
 
   groundwork cites reanchor [--workspace <ws>] [--dry-run] [--json]
   groundwork skills sync <dir> [--dry-run] [--json]
+  groundwork schema export [--out <dir>] [--json]
+  groundwork schema docs [--out <file>]
 
   groundwork orient list --workspace <ws> [--project <id>] [--missing] [--json]
   groundwork orient brief <component-id> --workspace <ws> [--project <id>] [--json]
@@ -754,6 +756,34 @@ function main(): void {
         }
         return;
       }
+    }
+
+    if (cmd === "schema") {
+      const sub = args[1];
+      if (sub === "export") {
+        const outDir = path.resolve(getFlag(args, "--out") ?? "schemas");
+        const written = exportJsonSchemas(outDir);
+        if (asJson) {
+          console.log(JSON.stringify({ out_dir: outDir, files: written }, null, 2));
+        } else {
+          console.log(`Exported ${written.length} JSON Schema files to ${outDir}`);
+        }
+        return;
+      }
+      if (sub === "docs") {
+        const md = generateSchemaMarkdown();
+        const outFile = getFlag(args, "--out");
+        if (outFile) {
+          const absOut = path.resolve(outFile);
+          fs.mkdirSync(path.dirname(absOut), { recursive: true });
+          fs.writeFileSync(absOut, md, "utf8");
+          console.log(`Wrote schema reference to ${absOut}`);
+        } else {
+          process.stdout.write(md);
+        }
+        return;
+      }
+      throw new Error("Usage: groundwork schema <export|docs> [--out <path>]");
     }
 
     if (cmd === "id" && args[1] === "move") {

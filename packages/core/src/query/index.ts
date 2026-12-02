@@ -13,12 +13,16 @@ import {
 
 /**
  * Walks up from `startDir` (default `process.cwd()`) looking for a GroundWork workspace
- * (`space.yaml` directly or a `workspaces/<name>/space.yaml` when there is a single workspace).
+ * (`space.yaml`, `workspace.yaml`, or `project.yaml`).
  */
 export function findNearestWorkspaceDir(startDir = process.cwd()): string | undefined {
   let current = path.resolve(startDir);
   for (let i = 0; i < 12; i++) {
-    if (fs.existsSync(path.join(current, "space.yaml"))) {
+    if (
+      fs.existsSync(path.join(current, "space.yaml")) ||
+      fs.existsSync(path.join(current, "workspace.yaml")) ||
+      fs.existsSync(path.join(current, "project.yaml"))
+    ) {
       return current;
     }
     const parent = path.dirname(current);
@@ -208,7 +212,9 @@ export function queryContext(
 
   const budget = Math.max(400, options?.budget ?? 4000);
   const focus = options?.focus ?? "all";
-  const edges = store.getEdgesForEntity(entityId);
+  const rawEdges = store.getEdgesForEntity(entityId);
+  let outgoingEdges = rawEdges.outgoing;
+  let incomingEdges = rawEdges.incoming;
 
   let steps: StoredStepRow[] | undefined;
   if (focus === "all" || focus === "behavior") {
@@ -250,14 +256,14 @@ export function queryContext(
     }
   }
 
-  // Enforce token budget by trimming lowest-priority lists first
+  // Enforce token budget by trimming lowest-priority lists first, including edges
   let truncated = false;
   const trimToBudget = () => {
     const packet = {
       entity,
       focus,
       budget_tokens: budget,
-      edges,
+      edges: { outgoing: outgoingEdges, incoming: incomingEdges },
       steps,
       screens,
       gaps,
@@ -276,6 +282,22 @@ export function queryContext(
       screens = screens.slice(0, Math.max(3, Math.floor(screens.length / 2)));
     } else if (steps && steps.length > 10) {
       steps = steps.slice(0, Math.max(10, Math.floor(steps.length / 2)));
+    } else if (outgoingEdges.length > 10) {
+      outgoingEdges = outgoingEdges.slice(0, Math.max(10, Math.floor(outgoingEdges.length / 2)));
+    } else if (incomingEdges.length > 10) {
+      incomingEdges = incomingEdges.slice(0, Math.max(10, Math.floor(incomingEdges.length / 2)));
+    } else if (relatedEntities && relatedEntities.length > 0) {
+      relatedEntities = relatedEntities.slice(0, Math.floor(relatedEntities.length / 2));
+    } else if (screens && screens.length > 0) {
+      screens = screens.slice(0, Math.floor(screens.length / 2));
+    } else if (steps && steps.length > 0) {
+      steps = steps.slice(0, Math.floor(steps.length / 2));
+    } else if (outgoingEdges.length > 0) {
+      outgoingEdges = outgoingEdges.slice(0, Math.floor(outgoingEdges.length / 2));
+    } else if (incomingEdges.length > 0) {
+      incomingEdges = incomingEdges.slice(0, Math.floor(incomingEdges.length / 2));
+    } else if (gaps && gaps.length > 0) {
+      gaps = gaps.slice(0, Math.floor(gaps.length / 2));
     } else {
       break;
     }
@@ -288,7 +310,7 @@ export function queryContext(
     budget_tokens: budget,
     estimated_tokens: estimated,
     truncated,
-    edges,
+    edges: { outgoing: outgoingEdges, incoming: incomingEdges },
     ...(steps ? { steps } : {}),
     ...(screens ? { screens } : {}),
     ...(gaps ? { gaps } : {}),

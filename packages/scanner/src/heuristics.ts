@@ -3,6 +3,7 @@ import path from "node:path";
 import type { PackageRoot, SurfaceRecord } from "@groundwork/schema";
 import { indexSalesforceNamedCredentials, type SalesforceNamedCredentialInfo } from "./declarative.js";
 import { resolvePackageRoot } from "./package-roots.js";
+import { extractAzureTimerSchedule, extractHangfireSchedule, extractSpringSchedule } from "./schedule-extract.js";
 
 function isTestFile(relFile: string): boolean {
   const lower = relFile.replace(/\\/g, "/").toLowerCase();
@@ -1627,6 +1628,24 @@ function extractRustSurfaces(absFile: string, relFile: string, pkgRoot: string, 
         });
       }
     }
+
+    // Rust ORM / SQL table declarations (Diesel #[diesel(table_name = ...)], SeaORM #[sea_orm(table_name = "...")])
+    const mRustTable =
+      line.match(/#\[(?:diesel|sea_orm)\([^)]*table_name\s*=\s*"?([a-zA-Z_][a-zA-Z0-9_]*)"?/) ??
+      line.match(/^\s*diesel::table!\s*\{\s*([a-zA-Z_][a-zA-Z0-9_]*)/);
+    if (mRustTable?.[1]) {
+      surfaces.push({
+        surface_id: `table:${mRustTable[1]}`,
+        kind: "table",
+        facet: "stores",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "rust-orm",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { table: mRustTable[1] },
+      });
+    }
   }
   return surfaces;
 }
@@ -1878,6 +1897,8 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
     }
 
     if (springScheduled.test(line)) {
+      const expr = collectMultiLineExpr(lines, i, 3, false);
+      const sched = extractSpringSchedule(expr);
       const nextSig = lines.slice(i + 1, Math.min(i + 4, lines.length)).join(" ");
       const fnName = nextSig.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/)?.[1] ?? `scheduled-${i + 1}`;
       surfaces.push({
@@ -1890,7 +1911,11 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
         file: relFile,
         lines: [i + 1, i + 1],
         symbol: fnName,
-        details: { name: fnName },
+        details: {
+          name: fnName,
+          ...(sched.cron ? { cron: sched.cron } : {}),
+          ...(sched.every ? { every: sched.every } : {}),
+        },
       });
     }
 
@@ -2634,6 +2659,7 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
     // Jobs: Hangfire, Quartz, Azure Functions TimerTrigger
     const mHf = line.match(hangfireJob);
     if (mHf) {
+      const hfSched = extractHangfireSchedule(lines.slice(i, Math.min(lines.length, i + 3)).join(" "));
       pushUnique({
         surface_id: `job:${mHf[1]!}`,
         kind: "job",
@@ -2643,7 +2669,11 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
         extractor: "hangfire",
         file: relFile,
         lines: [i + 1, i + 1],
-        details: { name: mHf[1]! },
+        details: {
+          name: mHf[1]!,
+          ...(hfSched.cron ? { cron: hfSched.cron } : {}),
+          ...(hfSched.every ? { every: hfSched.every } : {}),
+        },
       });
     }
     const mQz = !/\babstract\s+class\b/.test(line) ? line.match(quartzJob) : null;
@@ -2663,6 +2693,7 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
     if (azFuncTimer.test(line)) {
       const fnName = lines.slice(Math.max(0, i - 3), i + 1).join("\n").match(/\[Function(?:Name)?\(\s*"([^"]+)"/)?.[1];
       if (fnName) {
+        const azSched = extractAzureTimerSchedule(line);
         pushUnique({
           surface_id: `job:${fnName}`,
           kind: "job",
@@ -2672,7 +2703,11 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
           extractor: "azure-functions",
           file: relFile,
           lines: [i + 1, i + 1],
-          details: { name: fnName },
+          details: {
+            name: fnName,
+            ...(azSched.cron ? { cron: azSched.cron } : {}),
+            ...(azSched.every ? { every: azSched.every } : {}),
+          },
         });
       }
     }

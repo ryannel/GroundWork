@@ -11,27 +11,31 @@ Use this skill after code changes in one or more mapped repositories to bring Gr
 
 1. **Refresh repository evidence**:
    ```bash
-   groundwork scan <space-dir>
+   groundwork workspace refresh <ws>
    ```
-   Re-scans each configured repository, regenerating `evidence/<repo>/inventory.json`, `cite-anchors.json`, and `screens.json`, and checks citation anchor freshness.
+   Or scan a single repository directly:
+   ```bash
+   groundwork scan <repo-path> --out <space-dir>/evidence/<repo-key>
+   ```
+   Re-scans configured repositories, regenerating `evidence/<repo>/{repository.json,inventory.json,cite-anchors.json,structure.json,call-graph.json}` and checking citation anchor freshness.
 
 2. **Inspect freshness & drift gaps**:
    ```bash
-   groundwork map gaps <space-dir> --axis freshness --json
-   groundwork map gaps <space-dir> --axis coverage --json
+   groundwork map gaps --workspace <ws> --axis freshness --json
+   groundwork map gaps --workspace <ws> --axis coverage --json
    ```
 
 3. **Auto-reanchor moved citations** (line-number shifts where the symbol/code hash still matches):
    ```bash
-   groundwork cites reanchor <space-dir> --dry-run
-   groundwork cites reanchor <space-dir>
+   groundwork cites reanchor --workspace <ws> --dry-run
+   groundwork cites reanchor --workspace <ws>
    ```
    This preserves YAML comments and formatting while updating moved line ranges.
 
 4. **Verify and report remaining drift**:
    ```bash
-   groundwork workspace check <space-dir>
-   groundwork map gaps <space-dir> --blocking
+   groundwork workspace check <ws>
+   groundwork map gaps --workspace <ws> --blocking
    ```
    If new routes, tables, topics, screens, or broken citations remain, hand off to `groundwork-map-close-gaps`.
 

@@ -26,7 +26,7 @@ export type StepControlKind =
 export type StepEffect =
   | { readonly kind: "read"; readonly schema_id: string; readonly store_id?: string }
   | { readonly kind: "write"; readonly schema_id: string; readonly store_id?: string }
-  | { readonly kind: "call"; readonly endpoint_id: string; readonly async?: boolean }
+  | { readonly kind: "call"; readonly endpoint_id: string; readonly instance?: string; readonly async?: boolean }
   | { readonly kind: "unresolved_call"; readonly target_hint: string; readonly gap_id: string }
   | { readonly kind: "publish"; readonly message_id: string; readonly async?: boolean }
   | { readonly kind: "run"; readonly procedure_id: string; readonly async?: boolean }
@@ -55,7 +55,10 @@ export interface NormalizedStep {
   readonly order: number;
   readonly child_ids: readonly string[];
   readonly control: StepControlKind;
+  /** Primary effect (first declared effect, or noop). */
   readonly effect: StepEffect;
+  /** All declared effects on this step (empty only for noop steps). */
+  readonly effects: readonly StepEffect[];
   readonly label: string;
   readonly when?: string;
   readonly causes?: string;
@@ -93,14 +96,19 @@ function resolveStoreId(
   explicitStore: string | undefined,
   schemaId: string,
   storeOfSchema: ReadonlyMap<string, string>,
+  knownStores: ReadonlySet<string>,
 ): string | undefined {
   if (explicitStore) return explicitStore;
   const fromMap = storeOfSchema.get(schemaId);
   if (fromMap) return fromMap;
   if (schemaId.startsWith("store:")) return schemaId;
-  if (schemaId.startsWith("schema:")) {
-    const slug = schemaId.slice("schema:".length).split("/")[0];
-    if (slug) return `store:${slug}`;
+  if (schemaId.startsWith("schema:") || schemaId.startsWith("record:")) {
+    const prefix = schemaId.startsWith("schema:") ? "schema:" : "record:";
+    const slug = schemaId.slice(prefix.length).split("/")[0];
+    if (slug) {
+      const candidate = `store:${slug}`;
+      if (knownStores.has(candidate)) return candidate;
+    }
   }
   return undefined;
 }
@@ -108,7 +116,8 @@ function resolveStoreId(
 function classifyStep(
   step: HandlerStep,
   storeOfSchema: ReadonlyMap<string, string>,
-): { control: StepControlKind; effect: StepEffect; issues: string[] } {
+  knownStores: ReadonlySet<string>,
+): { control: StepControlKind; effect: StepEffect; effects: readonly StepEffect[]; issues: string[] } {
   const issues: string[] = [];
 
   const controls: StepControlKind[] = [];
@@ -129,18 +138,23 @@ function classifyStep(
     effects.push({
       kind: "read",
       schema_id: step.read,
-      store_id: resolveStoreId(step.from, step.read, storeOfSchema),
+      store_id: resolveStoreId(step.from, step.read, storeOfSchema, knownStores),
     });
   }
   if (step.write) {
     effects.push({
       kind: "write",
       schema_id: step.write,
-      store_id: resolveStoreId(step.to, step.write, storeOfSchema),
+      store_id: resolveStoreId(step.to, step.write, storeOfSchema, knownStores),
     });
   }
   if (step.call) {
-    effects.push({ kind: "call", endpoint_id: step.call, ...(step.async ? { async: true } : {}) });
+    effects.push({
+      kind: "call",
+      endpoint_id: step.call,
+      ...(step.instance ? { instance: step.instance } : {}),
+      ...(step.async ? { async: true } : {}),
+    });
   }
   if (step.unresolved_call) {
     effects.push({
@@ -176,6 +190,7 @@ function classifyStep(
   return {
     control,
     effect: effects[0] ?? { kind: "noop" },
+    effects,
     issues,
   };
 }
@@ -187,13 +202,16 @@ function classifyStep(
  */
 export function buildStepGraph(model: SpaceModel): StepGraph {
   const storeOfSchema = new Map<string, string>();
+  const knownStores = new Set<string>();
   for (const st of model.unassigned_stores) {
+    knownStores.add(st.id);
     for (const rec of st.records ?? []) {
       storeOfSchema.set(rec.id, st.id);
     }
   }
   for (const sys of model.systems) {
     for (const st of sys.stores) {
+      knownStores.add(st.id);
       for (const rec of st.records ?? []) {
         storeOfSchema.set(rec.id, st.id);
       }
@@ -270,7 +288,7 @@ export function buildStepGraph(model: SpaceModel): StepGraph {
         siblingIds.push(stepId);
         const myOrder = order++;
 
-        const { control, effect, issues } = classifyStep(raw, storeOfSchema);
+        const { control, effect, effects, issues } = classifyStep(raw, storeOfSchema, knownStores);
         for (const reason of issues) {
           malformedSteps.push({
             step_id: stepId,
@@ -322,6 +340,7 @@ export function buildStepGraph(model: SpaceModel): StepGraph {
           child_ids: childIds,
           control,
           effect,
+          effects,
           label: raw.say ?? raw.does ?? raw.id,
           ...(raw.when ? { when: raw.when } : {}),
           ...(raw.causes ? { causes: raw.causes } : {}),
@@ -332,18 +351,21 @@ export function buildStepGraph(model: SpaceModel): StepGraph {
         if (!byId.has(stepId)) byId.set(stepId, normalized);
         compList!.push(normalized);
 
-        let effList = byEffectKind.get(effect.kind);
-        if (!effList) {
-          effList = [];
-          byEffectKind.set(effect.kind, effList);
-        }
-        effList.push(normalized);
+        const indexedEffects = effects.length > 0 ? effects : [effect];
+        for (const eff of indexedEffects) {
+          let effList = byEffectKind.get(eff.kind);
+          if (!effList) {
+            effList = [];
+            byEffectKind.set(eff.kind, effList);
+          }
+          if (!effList.includes(normalized)) effList.push(normalized);
 
-        if (effect.kind === "run") {
-          addCaller(effect.procedure_id, stepId);
-        } else if (effect.kind === "dispatch") {
-          for (const c of effect.cases) {
-            addCaller(c.procedure_id, stepId);
+          if (eff.kind === "run") {
+            addCaller(eff.procedure_id, stepId);
+          } else if (eff.kind === "dispatch") {
+            for (const c of eff.cases) {
+              addCaller(c.procedure_id, stepId);
+            }
           }
         }
       }
@@ -391,16 +413,15 @@ export function buildStepGraph(model: SpaceModel): StepGraph {
     }
   }
 
-  for (const [ownerId, steps] of byOwner.entries()) {
-    if (!ownerId.startsWith("handler:")) continue;
-    for (const step of steps) {
-      if (step.effect.kind === "run") {
-        if (!reachableProcedures.has(step.effect.procedure_id)) {
-          reachableProcedures.add(step.effect.procedure_id);
-          queue.push(step.effect.procedure_id);
+  const enqueueStepProcs = (step: NormalizedStep) => {
+    for (const eff of step.effects) {
+      if (eff.kind === "run") {
+        if (!reachableProcedures.has(eff.procedure_id)) {
+          reachableProcedures.add(eff.procedure_id);
+          queue.push(eff.procedure_id);
         }
-      } else if (step.effect.kind === "dispatch") {
-        for (const c of step.effect.cases) {
+      } else if (eff.kind === "dispatch") {
+        for (const c of eff.cases) {
           if (!reachableProcedures.has(c.procedure_id)) {
             reachableProcedures.add(c.procedure_id);
             queue.push(c.procedure_id);
@@ -408,23 +429,20 @@ export function buildStepGraph(model: SpaceModel): StepGraph {
         }
       }
     }
+  };
+
+  for (const [ownerId, steps] of byOwner.entries()) {
+    if (!ownerId.startsWith("handler:")) continue;
+    for (const step of steps) {
+      enqueueStepProcs(step);
+    }
   }
 
   while (queue.length > 0) {
     const procId = queue.shift()!;
     const steps = byOwner.get(procId) ?? [];
     for (const step of steps) {
-      if (step.effect.kind === "run" && !reachableProcedures.has(step.effect.procedure_id)) {
-        reachableProcedures.add(step.effect.procedure_id);
-        queue.push(step.effect.procedure_id);
-      } else if (step.effect.kind === "dispatch") {
-        for (const c of step.effect.cases) {
-          if (!reachableProcedures.has(c.procedure_id)) {
-            reachableProcedures.add(c.procedure_id);
-            queue.push(c.procedure_id);
-          }
-        }
-      }
+      enqueueStepProcs(step);
     }
   }
 

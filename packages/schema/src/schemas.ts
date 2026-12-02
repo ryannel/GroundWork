@@ -150,6 +150,8 @@ export const surfaceInventorySchema: AnySchema = {
         required: ["surface_id", "kind", "facet", "package_root", "denominator", "extractor", "file"],
         properties: {
           surface_id: { type: "string", minLength: 1 },
+          surface_key: { type: "string", minLength: 1 },
+          match_keys: { type: "array", items: { type: "string", minLength: 1 } },
           kind: {
             enum: ["route", "ws_channel", "topic", "subscription", "table", "job", "screen", "outbound_call", "module_export", "module_dep"],
           },

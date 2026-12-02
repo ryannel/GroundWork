@@ -1,44 +1,70 @@
 ---
 name: groundwork-explore-system
-description: Answer architecture, blast-radius, data-flow, and UI questions using GroundWork's SQLite-backed query commands (find, impact, trace, context, gaps) before opening raw source files.
+description: Answers questions about systems, data lifecycle, dependencies, blast radius, and UI flows across a modeled GroundWork workspace and its linked repositories. Use when someone asks how a named workspace, domain, system, or feature works, where data is stored or retained, what calls or depends on a service, or which screens use an endpoint — even if they don't mention GroundWork. Not for scanning, editing, or fixing workspace models.
 ---
 
 # GroundWork Explore System
 
-Use this skill whenever asked "how does X work?", "what breaks if we change Y?", "where is Z stored?", or "which screens call endpoint E?".
+Help the user get an accurate, well-grounded answer to a question about a modeled organization or workspace (such as Commercial Digital or Acme Org). Use the GroundWork model to orient and traverse systems, check how up to date the extract is, and combine the model with targeted reads of the linked source repositories when code-level detail is needed.
 
-## Workflow
+## Freshness and speed trade-off
 
-1. **Locate relevant entities via FTS5 search** (millisecond lookup, zero raw YAML scanning):
-   ```bash
-   groundwork map find <space-dir> "<query>" --json
-   ```
-   Filter by `--kind endpoint|record|handler|screen|screen_blueprint|component|message` when helpful.
+A GroundWork extract can lag behind the linked git repositories, or a component's handlers may be only partially modeled. Check whether the relevant repositories and model are fresh before relying on them:
 
-2. **Load a token-budgeted context packet**:
-   ```bash
-   groundwork map context <space-dir> <entity-id> --focus all --budget 3500 --json
-   ```
-   Use `--focus behavior`, `--focus contracts`, `--focus data`, `--focus ui`, or `--focus gaps` to keep responses tight and high-signal.
+```bash
+groundwork workspace status <ws> [--fetch] [--repo <key>] --json
+groundwork map gaps --workspace <ws> [--component <id>] [--axis freshness] --json
+```
 
-3. **Answer blast-radius / dependency questions**:
-   ```bash
-   groundwork map impact <space-dir> <entity-id> --direction upstream --depth 4 --json
-   groundwork map impact <space-dir> <entity-id> --direction downstream --depth 4 --json
-   ```
+If the relevant data is stale or incomplete, talk to the user about the speed-versus-accuracy trade-off before doing heavy work: they may prefer a fast answer from the current model as-is, or they may want you to pull the latest code, re-scan the relevant repos, and verify details in source. Get approval before pulling git changes or running `workspace refresh`:
 
-4. **Trace end-to-end execution paths**:
-   ```bash
-   groundwork map trace <space-dir> <from-entity-id> --to <to-entity-id> --json
-   ```
-   Or omit `--to` to trace forward from an entry endpoint, screen, or job.
+```bash
+groundwork workspace refresh <ws> [--fetch] [--pull] [--sync] [--repo <key>] --json
+```
 
-5. **Verify against source code only when needed**:
-   - Use the `cite` (`repo:path:line`) returned in the context packet to read the exact lines of code instead of grepping entire repositories.
-   - Check `groundwork map gaps <space-dir> --component <component-id>` so you explicitly flag any known unmodeled or stale areas in your answer.
+## How GroundWork is structured
 
-## Rules
+Run GroundWork commands from the GroundWork repository root with `npx tsx packages/cli/src/index.ts <command>` (or `groundwork <command>` when linked on `PATH`).
 
-- Always start with `map find` / `map context` / `map impact` / `map trace` rather than reading raw YAML files by hand.
-- Cite exact entity IDs (`comp:...`, `ep:...`, `store:...`, `handler:...`) and source citations in your final explanation.
-- Mention any relevant blocking or freshness gaps if they affect confidence in the answer.
+Conversation names such as "Commercial Digital" map to workspace IDs such as `commercial-digital`. Discover registered workspaces and their root directories with:
+
+```bash
+groundwork workspace list --json
+```
+
+Inside a workspace directory:
+
+- `workspace.yaml` (or `space.yaml`) maps each `<REPO_KEY>` under `repos:` to a local checkout path relative to the workspace directory.
+- `systems/<system>/components/<component>/` holds modeled YAML (`component.yaml`, `contracts.yaml`, `handlers/`, `stores/`, `topics/`, `screens.yaml`, `orientation.yaml`). Citations use `<REPO_KEY>:<path>#L<line>`, and components carry `home: <REPO_KEY>`.
+- `evidence/<repo>/` holds deterministic scanner output (`repository.json`, `inventory.json`, `cite-anchors.json`, `structure.json`, `call-graph.json`), and `.groundwork/index.db` is the SQLite FTS5/graph index queried by `map` commands.
+
+## Querying the model
+
+Pass `--workspace <id>` to all `map` commands:
+
+```bash
+groundwork map find "<query>" --workspace <ws> [--kind <k>] [--system <id>] [--component <id>] [--limit <n>] --json
+groundwork map show <entity-id> --workspace <ws>
+groundwork map context <entity-id> --workspace <ws> [--focus all|behavior|contracts|data|gaps|ui] [--budget 4000] --json
+groundwork map calls <entity-id> --workspace <ws> --json
+groundwork map callers <entity-id> --workspace <ws> --json
+groundwork map impact <entity-id> --workspace <ws> [--direction upstream|downstream|both] [--depth 4] --json
+groundwork map trace <from-id> [--to <to-id>] [--depth 6] --workspace <ws> --json
+groundwork map gaps --workspace <ws> [--component <id>] [--blocking] --json
+```
+
+Useful quirks of these commands:
+
+- `map find` runs FTS5 over entity IDs, names, summaries, and surface keys (`--kind` accepts `domain`, `system`, `component`, `endpoint`, `record`, `store`, `topic`, `message`, `job`, `handler`, `procedure`, `screen`, `screen_blueprint`, `external`, `flow`). It requires a non-empty query string and does not search full source code or every YAML field—a concept like `"pii"` can return zero hits even when retention or anonymization jobs exist.
+- `map show <component-id>` returns the full modeled component (including `component.home` and all modeled contracts, jobs, handlers, stores, and orientation) when you want to see everything on a component without guessing a search term.
+- `map calls` and `map callers` show direct cross-component dependencies so you can follow data into downstream systems and stores, not just the first service you find.
+
+## What a good answer looks like
+
+- Lead with the direct answer in the user's terms.
+- Cite exact GroundWork entity IDs (`service:...`, `job:...`, `store:...`, `endpoint:...`) and verified source locations (`repo:path:line`) where code was inspected.
+- Be clear about how fresh the extract is, what came from the model versus source code, and what is runtime-configured, unmodeled, or missing a local checkout—including any relevant `map gaps`.
+
+## Boundaries
+
+Get approval before pulling git updates or running `workspace refresh`. Do not edit workspace YAML or linked repositories unless the user asks for changes.

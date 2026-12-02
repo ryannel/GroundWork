@@ -1,4 +1,10 @@
-import type { HandlerStep, SurfaceRecord } from "@groundwork/schema";
+import type { SurfaceRecord } from "@groundwork/schema";
+import { canonicalizePath } from "@groundwork/schema";
+import {
+  buildSpaceBindings,
+  isServedSurface,
+  type SpaceBindingIndex,
+} from "./binding.js";
 import {
   computeTriggerReachability,
   findTriggerSymbol,
@@ -7,7 +13,7 @@ import {
 import { matchesTriagePattern } from "./completeness.js";
 import { evaluateComponentHandlers } from "./handlers-brief.js";
 import type { SpaceModel, SpaceProblem } from "./model.js";
-import { resolveComponentEvidence } from "./orientation.js";
+import { buildStepGraph, type NormalizedStep, type StepGraph } from "./step-graph.js";
 
 export type EdgeKind = "call" | "unresolved_call" | "publish" | "consume" | "read" | "write" | "causes" | "depends";
 
@@ -36,6 +42,9 @@ export interface ModelGap {
     | "unmodeled_store_table"
     | "unmodeled_topic_message"
     | "missing_handler"
+    | "scaffold_handler"
+    | "unclassified_store"
+    | "external_shadows_internal"
     | "missing_schema"
     | "scanner_gap";
   readonly entity_id: string;
@@ -65,25 +74,14 @@ export interface SpaceIndex {
   find(query: string): readonly IndexedEntity[];
 }
 
-function walkSteps(steps: readonly HandlerStep[], visit: (step: HandlerStep) => void): void {
-  for (const step of steps) {
-    visit(step);
-    if (step.then) walkSteps(step.then, visit);
-    if (step.else) walkSteps(step.else, visit);
-    if (step.steps) walkSteps(step.steps, visit);
-    if (step.try) walkSteps(step.try, visit);
-    if (step.catch) walkSteps(step.catch, visit);
-    if (step.finally) walkSteps(step.finally, visit);
-    if (step.retry?.exhausted) walkSteps(step.retry.exhausted, visit);
-    if (step.parallel) {
-      for (const lane of step.parallel) {
-        walkSteps(lane.steps, visit);
-      }
-    }
-  }
+export interface BuildIndexOptions {
+  readonly stepGraph?: StepGraph;
+  readonly bindings?: SpaceBindingIndex;
 }
 
-export function buildIndex(model: SpaceModel): SpaceIndex {
+export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIndex {
+  const stepGraph = opts?.stepGraph ?? buildStepGraph(model);
+  const bindings = opts?.bindings ?? buildSpaceBindings(model, stepGraph);
   const byId = new Map<string, IndexedEntity>();
   const handlerByTrigger = new Map<string, IndexedEntity>();
   const ownerOfEndpoint = new Map<string, { componentId: string; systemId?: string }>();
@@ -224,19 +222,17 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
       }
       for (const proc of comp.handlers.procedures ?? []) {
         byId.set(proc.id, { id: proc.id, kind: "procedure", name: proc.summary, system_id: sys.id, component_id: comp.id, data: proc });
-        walkSteps(proc.steps, (step) => {
-          const stepId = `${proc.id}#${step.id}`;
-          byId.set(stepId, { id: stepId, kind: "step", name: step.say ?? step.id, system_id: sys.id, component_id: comp.id, data: step });
-        });
+        for (const step of stepGraph.byOwner.get(proc.id) ?? []) {
+          byId.set(step.id, { id: step.id, kind: "step", name: step.label, system_id: sys.id, component_id: comp.id, data: step.raw });
+        }
       }
       for (const h of comp.handlers.handlers) {
         const ent: IndexedEntity = { id: h.id, kind: "handler", name: h.summary, system_id: sys.id, component_id: comp.id, data: h };
         byId.set(h.id, ent);
         handlerByTrigger.set(h.on, ent);
-        walkSteps(h.steps, (step) => {
-          const stepId = `${h.id}#${step.id}`;
-          byId.set(stepId, { id: stepId, kind: "step", name: step.say ?? step.id, system_id: sys.id, component_id: comp.id, data: step });
-        });
+        for (const step of stepGraph.byOwner.get(h.id) ?? []) {
+          byId.set(step.id, { id: step.id, kind: "step", name: step.label, system_id: sys.id, component_id: comp.id, data: step.raw });
+        }
       }
     }
   }
@@ -246,7 +242,89 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
   }
 
   // Pass 2: derive edges, referential integrity & Trigger Ledger
+  const checkRef = (
+    ownerId: string,
+    field: string,
+    targetId: string | undefined,
+    allowUnknown = false,
+  ) => {
+    if (!targetId) return;
+    if (allowUnknown && targetId === "unknown") return;
+    if (!byId.has(targetId)) {
+      problems.push({
+        severity: "warning",
+        code: "unresolved_ref",
+        entity_id: ownerId,
+        message: `${ownerId} references unknown ${field} '${targetId}'`,
+      });
+    }
+  };
+
+  for (const d of model.domains) {
+    checkRef(d.id, "parent domain", d.parent);
+  }
+  for (const t of model.config.teams ?? []) {
+    const tid = t.id.startsWith("team:") ? t.id : `team:${t.id}`;
+    checkRef(tid, "organisation", t.organisation);
+  }
+  for (const a of model.config.actors ?? []) {
+    const aid = a.id.startsWith("actor:") ? a.id : `actor:${a.id}`;
+    for (const u of a.uses ?? []) {
+      checkRef(aid, "uses target", u);
+    }
+  }
+  for (const ext of model.externals) {
+    if (ext.external.same_as) {
+      checkRef(ext.id, "same_as", ext.external.same_as);
+      gaps.push({
+        kind: "external_shadows_internal",
+        entity_id: ext.id,
+        detail: `External ${ext.id} shadows internal entity ${ext.external.same_as}`,
+      });
+      problems.push({
+        severity: "warning",
+        code: "external_shadows_internal",
+        entity_id: ext.id,
+        message: `External '${ext.id}' declares same_as '${ext.external.same_as}' — consider consolidating callers onto the internal component.`,
+      });
+    }
+  }
+
   for (const sys of model.systems) {
+    checkRef(sys.id, "domain", sys.system.domain);
+    checkRef(sys.id, "team", sys.system.team);
+
+    for (const st of sys.stores) {
+      checkRef(st.id, "store owner", st.owner, true);
+      checkRef(st.id, "retention.job", st.retention?.job);
+      const hasClasses =
+        (st.data_classes && st.data_classes.length > 0) ||
+        (st.records ?? []).some((r) => r.data_classes && r.data_classes.length > 0);
+      if (sys.system.mapped !== false && !hasClasses) {
+        gaps.push({
+          kind: "unclassified_store",
+          entity_id: st.id,
+          detail: `Store ${st.id} has no data_classes classification`,
+        });
+        problems.push({
+          severity: "warning",
+          code: "unclassified_store",
+          entity_id: st.id,
+          message: `Store '${st.id}' has no data_classes metadata (e.g. [pii], [financial], [public]).`,
+        });
+      }
+      for (const rec of st.records ?? []) {
+        checkRef(rec.id, "retention.job", rec.retention?.job);
+      }
+    }
+    for (const tp of sys.topics) {
+      checkRef(tp.id, "topic owner", tp.owner, true);
+      checkRef(tp.id, "retention.job", tp.retention?.job);
+      for (const msg of tp.messages ?? []) {
+        checkRef(msg.id, "retention.job", msg.retention?.job);
+      }
+    }
+
     for (const comp of sys.components) {
       const handledEntries = new Set(comp.handlers.handlers.map((h) => h.on));
       const depth = comp.component.depth ?? "full";
@@ -270,8 +348,10 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
         }
       }
 
-      // Trigger Ledger: when depth === "full" on a runtime component (service/app), every non-triaged declared trigger must have a handler
-      if (depth === "full" && comp.component.kind !== "module" && sys.system.mapped !== false) {
+      // Trigger Ledger: every non-triaged declared trigger on a runtime component in a mapped system should have a handler
+      // (blocking error at depth: full; warning at shallower depths so missing logic is never silently invisible)
+      if (comp.component.kind !== "module" && sys.system.mapped !== false) {
+        const missingSeverity: "error" | "warning" = depth === "full" ? "error" : "warning";
         for (const iface of comp.contracts.interfaces ?? []) {
           if (iface.known_from !== "implementation" && iface.known_from !== "declared-spec") continue;
           for (const ep of iface.entries) {
@@ -279,65 +359,67 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
             const fullPath = ep.path ? `${iface.base_path ?? ""}${ep.path}` : undefined;
             const synthRoute = ep.method && fullPath ? `route:${ep.method.toUpperCase()}:${fullPath}` : undefined;
             if (isTriggerTriaged([ep.surface, synthRoute, ep.id])) continue;
-            gaps.push({ kind: "missing_handler", entity_id: ep.id, detail: `Endpoint ${ep.id} has no handler (depth: full)` });
+            gaps.push({ kind: "missing_handler", entity_id: ep.id, detail: `Endpoint ${ep.id} has no handler (depth: ${depth})` });
             problems.push({
-              severity: "error",
+              severity: missingSeverity,
               code: "missing_handler",
               entity_id: ep.id,
-              message: `Trigger ${ep.id} (${ep.method ?? iface.kind} ${fullPath ?? ""}) on ${comp.id} has no handler. Add a handler in handlers.yaml or handlers/<resource>.yaml (or get user approval for a triage exemption).`,
+              message: `Trigger ${ep.id} (${ep.method ?? iface.kind} ${fullPath ?? ""}) on ${comp.id} has no handler (depth: ${depth}). Add a handler in handlers.yaml or handlers/<resource>.yaml (or get user approval for a triage exemption).`,
             });
           }
         }
         for (const sub of comp.contracts.subscriptions ?? []) {
           if (handledEntries.has(sub.id)) continue;
           if (isTriggerTriaged([sub.surface, sub.id])) continue;
-          gaps.push({ kind: "missing_handler", entity_id: sub.id, detail: `Subscription ${sub.id} has no handler (depth: full)` });
+          gaps.push({ kind: "missing_handler", entity_id: sub.id, detail: `Subscription ${sub.id} has no handler (depth: ${depth})` });
           problems.push({
-            severity: "error",
+            severity: missingSeverity,
             code: "missing_handler",
             entity_id: sub.id,
-            message: `Subscription trigger ${sub.id} (${sub.message}) on ${comp.id} has no handler. Add a handler in handlers.yaml or handlers/<resource>.yaml.`,
+            message: `Subscription trigger ${sub.id} (${sub.message}) on ${comp.id} has no handler (depth: ${depth}). Add a handler in handlers.yaml or handlers/<resource>.yaml.`,
           });
         }
         for (const job of comp.contracts.jobs ?? []) {
           if (handledEntries.has(job.id)) continue;
           if (isTriggerTriaged([job.surface, job.id])) continue;
-          gaps.push({ kind: "missing_handler", entity_id: job.id, detail: `Job ${job.id} has no handler (depth: full)` });
+          gaps.push({ kind: "missing_handler", entity_id: job.id, detail: `Job ${job.id} has no handler (depth: ${depth})` });
           problems.push({
-            severity: "error",
+            severity: missingSeverity,
             code: "missing_handler",
             entity_id: job.id,
-            message: `Job trigger ${job.id} on ${comp.id} has no handler. Add a handler in handlers.yaml or handlers/<resource>.yaml.`,
+            message: `Job trigger ${job.id} on ${comp.id} has no handler (depth: ${depth}). Add a handler in handlers.yaml or handlers/<resource>.yaml.`,
           });
         }
         for (const inter of comp.contracts.interactions ?? []) {
           if (handledEntries.has(inter.id)) continue;
           if (isTriggerTriaged([inter.id])) continue;
-          gaps.push({ kind: "missing_handler", entity_id: inter.id, detail: `Interaction ${inter.id} has no handler (depth: full)` });
+          gaps.push({ kind: "missing_handler", entity_id: inter.id, detail: `Interaction ${inter.id} has no handler (depth: ${depth})` });
           problems.push({
-            severity: "error",
+            severity: missingSeverity,
             code: "missing_handler",
             entity_id: inter.id,
-            message: `Interaction trigger ${inter.id} on ${comp.id} has no handler. Add a handler in handlers.yaml or handlers/<resource>.yaml.`,
+            message: `Interaction trigger ${inter.id} on ${comp.id} has no handler (depth: ${depth}). Add a handler in handlers.yaml or handlers/<resource>.yaml.`,
           });
         }
         for (const scr of comp.screens.screens ?? []) {
           if (handledEntries.has(scr.id)) continue;
           if (isTriggerTriaged([scr.surface, scr.route ? `screen:${scr.route}` : undefined, scr.id])) continue;
-          gaps.push({ kind: "missing_handler", entity_id: scr.id, detail: `Screen ${scr.id} has no handler (depth: full)` });
+          gaps.push({ kind: "missing_handler", entity_id: scr.id, detail: `Screen ${scr.id} has no handler (depth: ${depth})` });
           problems.push({
-            severity: "error",
+            severity: missingSeverity,
             code: "missing_handler",
             entity_id: scr.id,
-            message: `Screen trigger ${scr.id} (${scr.route ?? scr.name ?? scr.id}) on ${comp.id} has no handler. Add a handler in handlers.yaml or handlers/<resource>.yaml.`,
+            message: `Screen trigger ${scr.id} (${scr.route ?? scr.name ?? scr.id}) on ${comp.id} has no handler (depth: ${depth}). Add a handler in handlers.yaml or handlers/<resource>.yaml.`,
           });
         }
       }
 
+      const compBinding = bindings.byComponent.get(comp.id);
+
       // Scanned Trigger Closure: every non-triaged scanned trigger surface (route, ws_channel, subscription, job, screen)
       // must be declared in contracts.yaml / screens.yaml (error on depth: full, warning on depth: contract-only).
       if (comp.component.kind !== "module" && sys.system.mapped !== false && (depth === "full" || depth === "contract-only")) {
-        const handlerCheck = evaluateComponentHandlers(model, sys, comp);
+        const handlerCheck = evaluateComponentHandlers(model, sys, comp, compBinding);
         for (const u of handlerCheck.unmodeled_scanned_triggers) {
           const detail = `Scanned ${u.kind} trigger ${u.surface_id} (${u.file}) on ${comp.id} is not declared in contracts.yaml/screens.yaml`;
           gaps.push({ kind: "unmodeled_trigger", entity_id: comp.id, detail });
@@ -351,29 +433,11 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
         }
       }
 
-      // Scanned Store Table Closure (error on depth: full, warning on depth: contract-only)
+      // Scanned Store Table Closure & Published Topic Closure — driven by ComponentBindingTable
       if (comp.component.kind !== "module" && sys.system.mapped !== false && (depth === "full" || depth === "contract-only")) {
-        const resolvedEv = resolveComponentEvidence(model, sys, comp);
-        const ownedTables = new Set<string>();
-        for (const st of sys.stores) {
-          if (st.owner !== comp.id) continue;
-          for (const rec of st.records ?? []) {
-            if (rec.table) ownedTables.add(rec.table.toLowerCase());
-            const recSlug = rec.id.split("/").pop()?.toLowerCase();
-            if (recSlug) ownedTables.add(recSlug);
-          }
-        }
-        const seenTables = new Set<string>();
-        const missingTables: string[] = [];
-        for (const s of resolvedEv.surfaces) {
-          if (s.kind !== "table") continue;
-          const tbl = (typeof s.details?.table === "string" ? s.details.table : s.surface_id.replace(/^table:/, "")).toLowerCase();
-          if (!tbl || seenTables.has(tbl)) continue;
-          seenTables.add(tbl);
-          if (ownedTables.has(tbl)) continue;
-          if (isTriggerTriaged([s.surface_id, `table:${tbl}`])) continue;
-          missingTables.push(tbl);
-        }
+        const missingTables = (compBinding?.byFacet.get("stores") ?? [])
+          .filter((e) => e.status === "unaccounted" && e.kind === "table")
+          .map((e) => e.surface_key.replace(/^table:/, ""));
         if (missingTables.length > 0) {
           const detail = `${missingTables.length} scanned SQL table(s) on ${comp.id} are not declared in an owned store's records (${missingTables.slice(0, 8).join(", ")}${missingTables.length > 8 ? ", …" : ""})`;
           gaps.push({ kind: "unmodeled_store_table", entity_id: comp.id, detail });
@@ -385,26 +449,11 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
           });
         }
 
-        // Scanned Published Topic / Message Closure (error on depth: full, warning on depth: contract-only)
-        const ownedTopicSurfaces = new Set<string>();
-        const ownedTopicSlugs = new Set<string>();
-        for (const top of sys.topics) {
-          if (top.owner !== comp.id) continue;
-          for (const m of top.messages ?? []) {
-            if (m.surface) ownedTopicSurfaces.add(m.surface);
-            const mSlug = m.id.split("/").pop()?.toLowerCase();
-            if (mSlug) ownedTopicSlugs.add(mSlug);
-          }
-        }
-        const seenTopics = new Set<string>();
-        for (const s of resolvedEv.surfaces) {
-          if (s.kind !== "topic" && s.facet !== "messages_published") continue;
-          const channel = (typeof s.details?.channel === "string" ? s.details.channel : s.surface_id.replace(/^topic:/, "")).trim();
-          const slug = channel.replace(/[^a-z0-9]+/gi, "-").replace(/^-+|-+$/g, "").toLowerCase();
-          if (!channel || seenTopics.has(slug)) continue;
-          seenTopics.add(slug);
-          if (ownedTopicSurfaces.has(s.surface_id) || ownedTopicSlugs.has(slug)) continue;
-          if (isTriggerTriaged([s.surface_id, `topic:${channel}`])) continue;
+        const missingTopics = (compBinding?.byFacet.get("messages_published") ?? []).filter(
+          (e) => e.status === "unaccounted",
+        );
+        for (const entry of missingTopics) {
+          const s = entry.primary_occurrence;
           const detail = `Scanned published topic ${s.surface_id} (${s.file}) on ${comp.id} is not declared in an owned topic's messages`;
           gaps.push({ kind: "unmodeled_topic_message", entity_id: comp.id, detail });
           problems.push({
@@ -469,17 +518,7 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
         }
       }
 
-      // Referential integrity on handlers + reachability of procedures from real triggers / pipelines
-      const procById = new Map((comp.handlers.procedures ?? []).map((p) => [p.id, p]));
-      const reachableProcs = new Set<string>();
-      const queueProcs: string[] = [];
-      const enqueueProc = (pid: string) => {
-        if (!reachableProcs.has(pid)) {
-          reachableProcs.add(pid);
-          queueProcs.push(pid);
-        }
-      };
-
+      // Referential integrity on handlers + procedures using StepGraph
       for (const iface of comp.contracts.interfaces ?? []) {
         for (const pid of iface.pipeline ?? []) {
           if (!byId.has(pid)) {
@@ -489,11 +528,37 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
               entity_id: iface.id,
               message: `Interface pipeline references unknown procedure '${pid}' on ${comp.id}`,
             });
-          } else {
-            enqueueProc(pid);
           }
         }
       }
+
+      const checkStepProcRefs = (steps: readonly NormalizedStep[]) => {
+        for (const step of steps) {
+          for (const eff of step.effects) {
+            if (eff.kind === "run" && !byId.has(eff.procedure_id)) {
+              problems.push({
+                severity: "error",
+                code: "unresolved_procedure_ref",
+                entity_id: step.id,
+                file: step.source_file,
+                message: `Step '${step.id}' references unknown procedure '${eff.procedure_id}'`,
+              });
+            } else if (eff.kind === "dispatch") {
+              for (const c of eff.cases) {
+                if (!byId.has(c.procedure_id)) {
+                  problems.push({
+                    severity: "error",
+                    code: "unresolved_procedure_ref",
+                    entity_id: step.id,
+                    file: step.source_file,
+                    message: `Step '${step.id}' references unknown procedure '${c.procedure_id}'`,
+                  });
+                }
+              }
+            }
+          }
+        }
+      };
 
       for (const h of comp.handlers.handlers) {
         if (!byId.has(h.on)) {
@@ -505,149 +570,102 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
             message: `Handler '${h.id}' references unknown trigger '${h.on}' (${h.source_file ?? "handlers.yaml"}). Use a canonical endpoint:, subscription:, job:, interaction:, or screen: ID.`,
           });
         }
-        walkSteps(h.steps, (step) => {
-          const procRefs: string[] = [];
-          if (step.run) procRefs.push(step.run);
-          if (step.dispatch) {
-            for (const c of step.dispatch.cases) procRefs.push(c.run);
-          }
-          for (const pidRef of procRefs) {
-            if (!byId.has(pidRef)) {
-              problems.push({
-                severity: "error",
-                code: "unresolved_procedure_ref",
-                entity_id: `${h.id}#${step.id}`,
-                file: h.source_file,
-                message: `Step '${h.id}#${step.id}' references unknown procedure '${pidRef}'`,
-              });
-            } else {
-              enqueueProc(pidRef);
-            }
-          }
-        });
+        if (h.status === "scaffold") {
+          gaps.push({
+            kind: "scaffold_handler",
+            entity_id: h.id,
+            detail: `Handler ${h.id} on ${comp.id} is an untraced scaffold placeholder`,
+          });
+          problems.push({
+            severity: "warning",
+            code: "scaffold_handler",
+            entity_id: h.id,
+            file: h.source_file,
+            message: `Handler '${h.id}' on ${comp.id} has status: scaffold (steps not yet traced from code).`,
+          });
+        }
+        checkStepProcRefs(stepGraph.byOwner.get(h.id) ?? []);
       }
 
-      while (queueProcs.length > 0) {
-        const pid = queueProcs.shift()!;
-        const proc = procById.get(pid);
-        if (!proc) continue;
-        walkSteps(proc.steps, (step) => {
-          const procRefs: string[] = [];
-          if (step.run) procRefs.push(step.run);
-          if (step.dispatch) {
-            for (const c of step.dispatch.cases) procRefs.push(c.run);
-          }
-          for (const pidRef of procRefs) {
-            if (!byId.has(pidRef)) {
-              problems.push({
-                severity: "error",
-                code: "unresolved_procedure_ref",
-                entity_id: `${proc.id}#${step.id}`,
-                file: proc.source_file,
-                message: `Step '${proc.id}#${step.id}' references unknown procedure '${pidRef}'`,
+      // Handler + reachable Procedure step edges — generated directly from StepGraph.effects
+      const emitFlowEdges = (ownerFlowId: string) => {
+        for (const step of stepGraph.byOwner.get(ownerFlowId) ?? []) {
+          for (const eff of step.effects) {
+            if (eff.kind === "call") {
+              const target = ownerOfEndpoint.get(eff.endpoint_id);
+              edges.push({
+                from: comp.id,
+                from_system: sys.id,
+                to: target?.componentId ?? eff.endpoint_id,
+                to_system: target?.systemId,
+                kind: "call",
+                via: eff.endpoint_id,
+                label: step.raw.say ?? eff.endpoint_id,
+                source_handler: ownerFlowId,
+                source_step: step.id,
               });
-            } else {
-              enqueueProc(pidRef);
+            } else if (eff.kind === "unresolved_call") {
+              gaps.push({
+                kind: "unresolved_call",
+                entity_id: step.id,
+                detail: `Unresolved call (${eff.gap_id}): ${eff.target_hint}`,
+              });
+              edges.push({
+                from: comp.id,
+                from_system: sys.id,
+                to: `unknown:${eff.gap_id}`,
+                kind: "unresolved_call",
+                via: step.id,
+                label: eff.target_hint,
+                source_handler: ownerFlowId,
+                source_step: step.id,
+              });
+            } else if (eff.kind === "publish") {
+              const topicInfo = topicOfMessage.get(eff.message_id);
+              edges.push({
+                from: comp.id,
+                from_system: sys.id,
+                to: topicInfo?.topicId ?? eff.message_id,
+                to_system: topicInfo?.systemId,
+                kind: "publish",
+                via: eff.message_id,
+                label: step.raw.say ?? eff.message_id,
+                source_handler: ownerFlowId,
+                source_step: step.id,
+              });
+            } else if (eff.kind === "read" && eff.store_id) {
+              edges.push({
+                from: comp.id,
+                from_system: sys.id,
+                to: eff.store_id,
+                to_system: systemOfComponent.get(eff.store_id),
+                kind: "read",
+                via: eff.schema_id,
+                label: step.raw.say ?? eff.schema_id,
+                source_handler: ownerFlowId,
+                source_step: step.id,
+              });
+            } else if (eff.kind === "write" && eff.store_id) {
+              edges.push({
+                from: comp.id,
+                from_system: sys.id,
+                to: eff.store_id,
+                to_system: systemOfComponent.get(eff.store_id),
+                kind: "write",
+                via: eff.schema_id,
+                label: step.raw.say ?? eff.schema_id,
+                source_handler: ownerFlowId,
+                source_step: step.id,
+              });
             }
           }
-        });
-      }
-
-      // Handler + reachable Procedure step edges (floating unreferenced procedures do NOT emit edges or satisfy the gate)
-      const visitFlow = (ownerFlowId: string, steps: readonly HandlerStep[]) => {
-        walkSteps(steps, (step) => {
-          const stepRef = `${ownerFlowId}#${step.id}`;
-          if (step.call) {
-            const target = ownerOfEndpoint.get(step.call);
-            edges.push({
-              from: comp.id,
-              from_system: sys.id,
-              to: target?.componentId ?? step.call,
-              to_system: target?.systemId,
-              kind: "call",
-              via: step.call,
-              label: step.say ?? step.call,
-              source_handler: ownerFlowId,
-              source_step: stepRef,
-            });
-          }
-          if (step.unresolved_call) {
-            gaps.push({
-              kind: "unresolved_call",
-              entity_id: stepRef,
-              detail: `Unresolved call (${step.unresolved_call.gap_id}): ${step.unresolved_call.target_hint}`,
-            });
-            edges.push({
-              from: comp.id,
-              from_system: sys.id,
-              to: `unknown:${step.unresolved_call.gap_id}`,
-              kind: "unresolved_call",
-              via: stepRef,
-              label: step.unresolved_call.target_hint,
-              source_handler: ownerFlowId,
-              source_step: stepRef,
-            });
-          }
-          if (step.publish) {
-            const topicInfo = topicOfMessage.get(step.publish);
-            edges.push({
-              from: comp.id,
-              from_system: sys.id,
-              to: topicInfo?.topicId ?? step.publish,
-              to_system: topicInfo?.systemId,
-              kind: "publish",
-              via: step.publish,
-              label: step.say ?? step.publish,
-              source_handler: ownerFlowId,
-              source_step: stepRef,
-            });
-          }
-          const readStoreTarget =
-            step.from ??
-            (step.read && step.read.startsWith("schema:")
-              ? `store:${step.read.slice("schema:".length).split("/")[0]}`
-              : step.read && step.read.startsWith("record:")
-                ? `store:${step.read.slice("record:".length).split("/")[0]}`
-                : undefined);
-          if (step.read && readStoreTarget) {
-            edges.push({
-              from: comp.id,
-              from_system: sys.id,
-              to: readStoreTarget,
-              to_system: systemOfComponent.get(readStoreTarget),
-              kind: "read",
-              via: step.read,
-              label: step.say ?? step.read,
-              source_handler: ownerFlowId,
-              source_step: stepRef,
-            });
-          }
-          const writeStoreTarget =
-            step.to ??
-            (step.write && step.write.startsWith("schema:")
-              ? `store:${step.write.slice("schema:".length).split("/")[0]}`
-              : step.write && step.write.startsWith("record:")
-                ? `store:${step.write.slice("record:".length).split("/")[0]}`
-                : undefined);
-          if (step.write && writeStoreTarget) {
-            edges.push({
-              from: comp.id,
-              from_system: sys.id,
-              to: writeStoreTarget,
-              to_system: systemOfComponent.get(writeStoreTarget),
-              kind: "write",
-              via: step.write,
-              label: step.say ?? step.write,
-              source_handler: ownerFlowId,
-              source_step: stepRef,
-            });
-          }
-        });
+        }
       };
 
       for (const proc of comp.handlers.procedures ?? []) {
-        if (reachableProcs.has(proc.id)) {
-          visitFlow(proc.id, proc.steps);
+        if (stepGraph.reachableProcedures.has(proc.id)) {
+          checkStepProcRefs(stepGraph.byOwner.get(proc.id) ?? []);
+          emitFlowEdges(proc.id);
         } else {
           problems.push({
             severity: "warning",
@@ -659,29 +677,15 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
         }
       }
       for (const h of comp.handlers.handlers) {
-        visitFlow(h.id, h.steps);
+        emitFlowEdges(h.id);
       }
     }
   }
 
   // Pass 3: Match scanned outbound_call surfaces against served component routes -> emit `observed` edges,
   // and emit explicit `scanner_gap` warnings whenever a scan is incomplete or hits dynamic/unresolvable URLs.
-  const normalizePathForMatch = (p: string): string =>
-    p
-      .replace(/\/+$/, "")
-      .replace(/\/v(?:\d+(?:\.\d+)?|\{[^}]+\})(?=\/|$)/gi, "/v{}")
-      .replace(/\{[^}]+\}/g, "{}")
-      .replace(/:[a-zA-Z0-9_]+/g, "{}")
-      .toLowerCase() || "/";
-
-  const isServedRoute = (s: SurfaceRecord): boolean => {
-    if (s.kind !== "route") return false;
-    if (s.denominator === "declarative_spec") {
-      const f = s.file.toLowerCase();
-      if (/(^|\/)(provider|providers|clients?|sdk|out|dist|build)\//.test(f)) return false;
-    }
-    return true;
-  };
+  const normalizePathForMatch = (p: string): string => canonicalizePath(p, { stripVersion: true });
+  const isServedRoute = (s: SurfaceRecord): boolean => s.kind === "route" && isServedSurface(s);
 
   interface TargetRouteEntry {
     readonly componentId: string;
@@ -701,12 +705,10 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
       routeIndex.set(key, arr);
     }
   };
-  const resolvedByComp = new Map<string, ReturnType<typeof resolveComponentEvidence>>();
-
   for (const sys of model.systems) {
     for (const comp of sys.components) {
-      const resolved = resolveComponentEvidence(model, sys, comp);
-      resolvedByComp.set(comp.id, resolved);
+      const resolved = bindings.byComponent.get(comp.id)?.evidence;
+      if (!resolved) continue;
       if (comp.component.kind === "module") continue;
 
       // Register authored endpoints first
@@ -812,7 +814,7 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
 
   for (const sys of model.systems) {
     for (const comp of sys.components) {
-      const resolved = resolvedByComp.get(comp.id);
+      const resolved = bindings.byComponent.get(comp.id)?.evidence;
       if (!resolved) continue;
 
       // Trust check 1: unsupported language or unsupported frameworks
@@ -1140,13 +1142,16 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
           if (!trigSym) continue;
 
           const reach = computeTriggerReachability(callGraph, trigSym.id);
-          const visitedProcs = new Set<string>();
-          const checkSteps = (steps: readonly HandlerStep[]) => {
-            walkSteps(steps, (step) => {
-              if (step.run && !visitedProcs.has(step.run)) {
-                visitedProcs.add(step.run);
-                const proc = procById.get(step.run);
-                if (proc) checkSteps(proc.steps);
+          const visitedOwners = new Set<string>();
+          const checkOwnerSteps = (ownerId: string) => {
+            if (visitedOwners.has(ownerId)) return;
+            visitedOwners.add(ownerId);
+            for (const stepNode of stepGraph.byOwner.get(ownerId) ?? []) {
+              const step = stepNode.raw;
+              for (const eff of stepNode.effects) {
+                if (eff.kind === "run") {
+                  checkOwnerSteps(eff.procedure_id);
+                }
               }
               if (step.call && !reach.hasDynamicHttpCall) {
                 const targetEnt = byId.get(step.call);
@@ -1181,9 +1186,9 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
                   });
                 }
               }
-            });
+            }
           };
-          checkSteps(h.steps);
+          checkOwnerSteps(h.id);
         }
       }
     }

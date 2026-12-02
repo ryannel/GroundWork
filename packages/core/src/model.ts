@@ -6,6 +6,7 @@ import type {
   DomainDef,
   ExternalFile,
   FlowFile,
+  GlossaryEntry,
   HandlersFile,
   OrientationFile,
   PlanBaseLockFile,
@@ -96,6 +97,7 @@ export interface SpaceModel {
   readonly root_dir: string;
   readonly config: SpaceConfig;
   readonly domains: readonly DomainDef[];
+  readonly glossary: readonly GlossaryEntry[];
   readonly systems: readonly LoadedSystem[];
   readonly externals: readonly LoadedExternal[];
   readonly unassigned_stores: readonly StoreFile[];

@@ -173,7 +173,7 @@ export function buildSpaceBindings(model: SpaceModel, stepGraph: StepGraph): Spa
   };
 }
 
-function buildComponentBindings(
+export function buildComponentBindings(
   model: SpaceModel,
   sys: LoadedSystem,
   comp: LoadedComponent,
@@ -284,11 +284,25 @@ function buildComponentBindings(
   }
 
   // Group scanned surfaces by canonical SurfaceKey (deduplicating declarative + heuristic hits once)
-  const grouped = new Map<SurfaceKey, { computed: ReturnType<typeof deriveSurfaceKeyFromRecord>; records: SurfaceRecord[] }>();
+  const grouped = new Map<
+    SurfaceKey,
+    {
+      computed: ReturnType<typeof deriveSurfaceKeyFromRecord>;
+      records: SurfaceRecord[];
+    }
+  >();
   for (const s of evidence.surfaces) {
     if (!isServedSurface(s)) continue;
     if (isUnusedCodegenOutbound(s)) continue;
-    const computed = deriveSurfaceKeyFromRecord(s);
+    const precomputedKey = (s as SurfaceRecord & { readonly surface_key?: SurfaceKey }).surface_key;
+    const precomputedMatchKeys = (s as SurfaceRecord & { readonly match_keys?: readonly SurfaceKey[] }).match_keys;
+    const computed = precomputedKey
+      ? {
+          surface_key: precomputedKey,
+          match_keys: precomputedMatchKeys ?? [],
+          resolution: "concrete" as const,
+        }
+      : deriveSurfaceKeyFromRecord(s);
     if (computed.surface_key === "ws:unscoped" && hasWsInterface) continue;
     let bucket = grouped.get(computed.surface_key);
     if (!bucket) {
@@ -349,10 +363,20 @@ function buildComponentBindings(
     if (boundIds.length > 0) {
       status = "bound";
     } else {
+      const legacyOutboundCandidates: string[] = [];
+      if (primary.facet === "outbound_calls") {
+        for (const r of records) {
+          const d = (r.details ?? {}) as Record<string, unknown>;
+          const m = typeof d.method === "string" ? d.method.toUpperCase() : undefined;
+          const p = typeof d.path === "string" ? d.path : undefined;
+          if (m && p) legacyOutboundCandidates.push(`outbound:${m}:${p}`);
+        }
+      }
       const triageCandidates = [
         surfaceKey,
         ...computed.match_keys,
         ...records.map((r) => r.surface_id),
+        ...legacyOutboundCandidates,
       ];
       triageRule = findMatchingTriage(triageCandidates, triageRules);
       if (triageRule) {

@@ -165,10 +165,15 @@ function qualifyHandlers(handlers: HandlersFile, compSlug: string): HandlersFile
       ...p,
       id: qualifyId("procedure", p.id, compSlug),
     })),
-    handlers: (handlers.handlers ?? []).map((h) => ({
-      ...h,
-      id: qualifyId("handler", h.id, compSlug),
-    })),
+    handlers: (handlers.handlers ?? []).map((h) => {
+      const trig = h.trigger ?? h.on;
+      return {
+        ...h,
+        id: qualifyId("handler", h.id, compSlug),
+        trigger: trig,
+        on: trig,
+      };
+    }),
   };
 }
 
@@ -453,6 +458,15 @@ function loadExternalsDir(
   problems: SpaceProblem[],
 ): LoadedExternal[] {
   const results: LoadedExternal[] = [];
+  for (const flatFile of listYamlFiles(externalsDir)) {
+    const flatPath = path.join(externalsDir, flatFile);
+    problems.push({
+      severity: "warning",
+      code: "unrecognized_model_file",
+      file: flatPath,
+      message: `Unrecognized flat file '${flatFile}' in externals/. External systems must live at externals/<slug>/external.yaml (this file is ignored).`,
+    });
+  }
   for (const slug of listSubdirs(externalsDir)) {
     const extDir = path.join(externalsDir, slug);
     const extPath = path.join(extDir, "external.yaml");
@@ -611,21 +625,24 @@ export function loadSpace(
   const absDir = path.resolve(spaceDir);
   const problems: SpaceProblem[] = [];
 
-  const configPath = fs.existsSync(path.join(absDir, "project.yaml"))
-    ? path.join(absDir, "project.yaml")
-    : path.join(absDir, "workspace.yaml");
+  const configPath = fs.existsSync(path.join(absDir, "space.yaml"))
+    ? path.join(absDir, "space.yaml")
+    : fs.existsSync(path.join(absDir, "project.yaml"))
+      ? path.join(absDir, "project.yaml")
+      : path.join(absDir, "workspace.yaml");
   const rawConfig = cache.readYaml<SpaceConfig>(configPath);
   if (!rawConfig) {
-    throw new Error(`No workspace.yaml or project.yaml found in ${absDir}`);
+    throw new Error(`No space.yaml, workspace.yaml, or project.yaml found in ${absDir}`);
   }
   const cfgRes = validateWorkspaceFile(rawConfig);
   if (!cfgRes.valid) {
     problems.push({ severity: "error", code: "invalid_space_config", file: configPath, message: cfgRes.errors.join("; ") });
   }
 
-  // Domains
+  // Domains & Glossary
   const domainsPath = path.join(absDir, "domains.yaml");
   let domains: DomainDef[] = [];
+  let glossary: readonly import("@groundwork/schema").GlossaryEntry[] = [];
   const rawDomains = cache.readYaml<DomainsFile>(domainsPath);
   if (rawDomains) {
     const dRes = validateDomainsFile(rawDomains);
@@ -633,6 +650,7 @@ export function loadSpace(
       problems.push({ severity: "error", code: "invalid_domains_yaml", file: domainsPath, message: dRes.errors.join("; ") });
     }
     domains = rawDomains.domains.map((d) => ({ ...d, id: qualifyId("domain", d.id) }));
+    glossary = rawDomains.glossary ?? [];
   }
 
   // Systems
@@ -743,6 +761,7 @@ export function loadSpace(
     root_dir: absDir,
     config: rawConfig,
     domains,
+    glossary,
     systems,
     externals,
     unassigned_stores,

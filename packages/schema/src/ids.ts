@@ -3,6 +3,7 @@ export const ENTITY_PREFIXES = [
   "project",
   "domain",
   "system",
+  "component",
   "service",
   "app",
   "module",

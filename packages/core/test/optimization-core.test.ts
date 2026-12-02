@@ -4,7 +4,11 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   buildIndex,
+  buildSpaceBindings,
+  buildSpaceGapLedger,
   buildStepGraph,
+  collectSpaceCitations,
+  computeCompleteness,
   loadSpace,
   openSpaceStore,
   parseCodeCiteString,
@@ -12,6 +16,8 @@ import {
   queryFind,
   queryImpact,
   queryTrace,
+  reanchorMovedCitesInSpace,
+  scaffoldComponentHandlers,
   syncSkillsToWorkspace,
 } from "@groundwork/core";
 import {
@@ -133,6 +139,419 @@ describe("SQLite SpaceStore + AI query primitives", () => {
       const second = syncSkillsToWorkspace(tmpDir);
       expect(second.written.length).toBe(0);
       expect(second.unchanged.length).toBe(6);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Consolidation golden invariants (B1-B7, N1-N4)", () => {
+  it("enforces exact count agreement across SpaceBindingIndex, Completeness, and GapLedger", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-invariants-"));
+    try {
+      fs.cpSync(EXAMPLE_ACME, tmpDir, { recursive: true });
+      const model = loadSpace(tmpDir);
+      const stepGraph = buildStepGraph(model);
+      const bindings = buildSpaceBindings(model, stepGraph);
+      const completeness = computeCompleteness(model, { stepGraph, bindings });
+      const index = buildIndex(model, { stepGraph, bindings });
+      const citations = collectSpaceCitations(model, stepGraph);
+      const ledger1 = buildSpaceGapLedger({ model, index, completeness, stepGraph, bindings, citations });
+      const ledger2 = buildSpaceGapLedger({ model, index, completeness, stepGraph, bindings, citations });
+
+      // 1. Exact unaccounted count agreement across all three engines
+      let bindingUnaccounted = 0;
+      for (const table of bindings.byComponent.values()) {
+        bindingUnaccounted += table.entries.filter((e) => e.status === "unaccounted").length;
+      }
+      const completenessUnaccounted = completeness.components.reduce(
+        (sum, c) =>
+          sum +
+          Object.values(c.facets).reduce((fSum, f) => fSum + (f?.unaccounted.length ?? 0), 0),
+        0,
+      );
+      const ledgerUnaccounted = ledger1.entries.filter(
+        (e) => e.axis === "coverage" && e.subject.surface_key && e.code !== "deferred_surface",
+      ).length;
+      expect(completenessUnaccounted).toBe(bindingUnaccounted);
+      expect(ledgerUnaccounted).toBe(bindingUnaccounted);
+
+      // 2. Stable deterministic gap IDs across repeated builds
+      expect(ledger1.entries.map((e) => e.id)).toEqual(ledger2.entries.map((e) => e.id));
+
+      // 3. No warning is ever escalated to blocking
+      for (const entry of ledger1.entries) {
+        if (entry.severity === "warning" || entry.severity === "info") {
+          expect(entry.blocking).toBe(false);
+        }
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("reanchors moved citations in a single pass without #L12/#L12-20 prefix corruption or A->B->C chaining", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-reanchor-"));
+    try {
+      const yamlFile = path.join(tmpDir, "handlers.yaml");
+      fs.writeFileSync(
+        yamlFile,
+        [
+          "cite_base: orders-repo:src/order.ts",
+          "cites:",
+          "  - orders-repo:src/order.ts#L12",
+          "  - orders-repo:src/order.ts#L12-20",
+          "  - orders-repo:src/order.ts#L20-30",
+          "  - '#L12-20'",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const rewrites = reanchorMovedCitesInSpace(
+        tmpDir,
+        [
+          {
+            repo_key: "orders-repo",
+            code_file: "src/order.ts",
+            old_lines: [12, 12],
+            new_lines: [20, 20],
+          },
+          {
+            repo_key: "orders-repo",
+            code_file: "src/order.ts",
+            old_lines: [12, 20],
+            new_lines: [20, 30],
+          },
+          {
+            repo_key: "orders-repo",
+            code_file: "src/order.ts",
+            old_lines: [20, 30],
+            new_lines: [40, 50],
+          },
+        ],
+        true,
+      );
+
+      expect(rewrites.length).toBe(4);
+      const updated = fs.readFileSync(yamlFile, "utf8");
+      // #L12 -> #L20 (and did NOT corrupt #L12-20)
+      expect(updated).toContain("  - orders-repo:src/order.ts#L20\n");
+      // #L12-20 -> #L20-30 (and did NOT chain to #L40-50)
+      expect(updated).toContain("  - orders-repo:src/order.ts#L20-30\n");
+      // Original #L20-30 -> #L40-50
+      expect(updated).toContain("  - orders-repo:src/order.ts#L40-50\n");
+      // Shorthand '#L12-20' -> '#L20-30'
+      expect(updated).toContain("  - '#L20-30'\n");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("rebuilds cleanly when SQLite DB is corrupt and enforces FTS5 word tokenization + budget trimming", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-rebuild-"));
+    try {
+      fs.cpSync(EXAMPLE_ACME, tmpDir, { recursive: true });
+      const dbDir = path.join(tmpDir, ".groundwork");
+      fs.mkdirSync(dbDir, { recursive: true });
+      // Write corrupt bytes to index.db
+      fs.writeFileSync(path.join(dbDir, "index.db"), "NOT_A_SQLITE_DATABASE_HEADER", "utf8");
+
+      const store = openSpaceStore(tmpDir);
+      try {
+        expect(store.getStats().schema_version).toBe("3");
+        expect(store.getStats().counts.entities).toBeGreaterThan(0);
+
+        // Word-level FTS5 search matches tokens inside path/ID segments
+        const hits = store.search("orders");
+        expect(hits.length).toBeGreaterThan(0);
+        // No duplicate entity IDs in FTS results
+        const uniqueIds = new Set(hits.map((h) => h.id));
+        expect(uniqueIds.size).toBe(hits.length);
+
+        // Tight budget enforces trimming cleanly
+        const comp = store.listEntities({ kind: "component" })[0]!;
+        const tightCtx = queryContext(store, comp.id, { focus: "all", budget: 400 });
+        expect(tightCtx).not.toBeNull();
+        expect(tightCtx!.truncated).toBe(true);
+      } finally {
+        store.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("Schema v2 readability, explicitness & governance", () => {
+  it("indexes glossary, aka aliases, data_classes, retention, and promoted columns in SQLite v3", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-v2-acme-"));
+    try {
+      fs.cpSync(EXAMPLE_ACME, tmpDir, { recursive: true });
+      const store = openSpaceStore(tmpDir);
+      try {
+        // Glossary + aka searchability
+        const omsHits = store.search("OMS");
+        expect(omsHits.some((h) => h.id === "domain:checkout")).toBe(true);
+        const holdHits = store.search("Stock Hold");
+        expect(holdHits.some((h) => h.kind === "glossary")).toBe(true);
+        // Data classification & retention searchability
+        const piiHits = store.search("P7Y");
+        expect(piiHits.some((h) => h.id === "store:orders-db")).toBe(true);
+        // Promoted columns on entities
+        const ordersDb = store.getEntity("store:orders-db");
+        expect(ordersDb?.data_classes_json).toContain("pii");
+        expect(ordersDb?.retention_json).toContain("P7Y");
+        const createHandler = store.getEntity("handler:orders-api/create-order");
+        expect(createHandler?.status).toBe("verified");
+      } finally {
+        store.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces mutually exclusive HandlerStep effects, scaffold_handler gaps, and flat externals warning", async () => {
+    const { validateHandlersFile } = await import("@groundwork/schema");
+    const bad = validateHandlersFile({
+      handlers: [
+        {
+          id: "bad-step",
+          trigger: "endpoint:api/foo",
+          summary: "Has two effects on one step",
+          steps: [
+            { id: "s1", read: "schema:db/a", write: "schema:db/b" },
+          ],
+        },
+      ],
+    });
+    expect(bad.valid).toBe(false);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-v2-gaps-"));
+    try {
+      fs.cpSync(EXAMPLE_ACME, tmpDir, { recursive: true });
+      // Add flat externals file (should trigger unrecognized_model_file warning)
+      fs.writeFileSync(path.join(tmpDir, "externals", "orphan.yaml"), "id: orphan\nname: Orphan\nsummary: Flat file\n", "utf8");
+      // Add a scaffold handler
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/orders/components/orders-api/handlers.yaml"),
+        `handlers:\n  - id: create-order\n    trigger: endpoint:orders-api/create-order\n    status: scaffold\n    summary: Untraced scaffold\n    steps: []\n`,
+        "utf8",
+      );
+      const model = loadSpace(tmpDir);
+      expect(model.problems.some((p) => p.code === "unrecognized_model_file")).toBe(true);
+      const idx = buildIndex(model);
+      expect(idx.gaps.some((g) => g.kind === "scaffold_handler" && g.entity_id === "handler:orders-api/create-order")).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("synthesizes traced Apex job handlers with SOQL, DML, and batch dispatch steps from call-graph", async () => {
+    const { scaffoldComponentHandlers } = await import("../src/handlers-brief.js");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-apex-synth-"));
+    try {
+      fs.mkdirSync(path.join(tmpDir, "systems/crm/components/sf-org"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "evidence/SF-ORG"), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, "space.yaml"), "name: test-crm\n", "utf8");
+      fs.writeFileSync(path.join(tmpDir, "domains.yaml"), "domains:\n  - id: crm\n    name: CRM\n    summary: CRM\n", "utf8");
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/crm/system.yaml"),
+        "id: crm\nname: CRM\ndomain: domain:crm\npurpose: CRM\nhomes:\n  SF-ORG:\n    repo: SF-ORG\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/crm/components/sf-org/component.yaml"),
+        "id: sf-org\nname: Salesforce Org\nkind: service\ndepth: full\ndoes: CRM runtime\nhome: SF-ORG\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/SF-ORG/repository.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "SF-ORG",
+          commit: "abc",
+          branch: "main",
+          scanned_at: "2026-12-02T00:00:00.000Z",
+          package_roots: [{ path: ".", kind: "sfdx", name: "SF-ORG" }],
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/SF-ORG/inventory.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "SF-ORG",
+          commit: "abc",
+          scanned_at: "2026-12-02T00:00:00.000Z",
+          summary: { total_surfaces: 1, by_kind: { job: 1 }, by_denominator: { source_heuristic: 1 }, by_package: { ".": 1 } },
+          surfaces: [
+            {
+              surface_id: "job:RetentionDateCalculator",
+              kind: "job",
+              facet: "jobs",
+              package_root: ".",
+              denominator: "source_heuristic",
+              extractor: "apex-job",
+              file: "classes/RetentionDateCalculator.cls",
+              lines: [1, 1],
+              symbol: "RetentionDateCalculator",
+              details: { name: "RetentionDateCalculator", job_kind: "Schedulable" },
+            },
+          ],
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/SF-ORG/call-graph.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "SF-ORG",
+          commit: "abc",
+          scanned_at: "2026-12-02T00:00:00.000Z",
+          symbols: [
+            { id: "classes/RetentionDateCalculator.cls::RetentionDateCalculator.execute", name: "execute", kind: "method", file: "classes/RetentionDateCalculator.cls", package_root: ".", lines: [2, 10], parent_class: "RetentionDateCalculator", exported: true },
+            { id: "classes/BatchableRetentionDateUpdate.cls::BatchableRetentionDateUpdate.start", name: "start", kind: "method", file: "classes/BatchableRetentionDateUpdate.cls", package_root: ".", lines: [2, 6], parent_class: "BatchableRetentionDateUpdate", exported: true },
+            { id: "classes/BatchableRetentionDateUpdate.cls::BatchableRetentionDateUpdate.execute", name: "execute", kind: "method", file: "classes/BatchableRetentionDateUpdate.cls", package_root: ".", lines: [8, 15], parent_class: "BatchableRetentionDateUpdate", exported: true },
+          ],
+          edges: [],
+          wrappers: [],
+          logic_by_symbol: {
+            "classes/RetentionDateCalculator.cls::RetentionDateCalculator.execute": [
+              { kind: "db_read", line: 3, target: "SOQL:Data_Retention_Rule__c" },
+              { kind: "call", line: 6, target: "classes/BatchableRetentionDateUpdate.cls::BatchableRetentionDateUpdate.start" },
+              { kind: "call", line: 6, target: "classes/BatchableRetentionDateUpdate.cls::BatchableRetentionDateUpdate.execute" },
+            ],
+            "classes/BatchableRetentionDateUpdate.cls::BatchableRetentionDateUpdate.start": [
+              { kind: "db_read", line: 4, target: "SOQL:dynamic(objectsToUpdate.get(currentObject))" },
+            ],
+            "classes/BatchableRetentionDateUpdate.cls::BatchableRetentionDateUpdate.execute": [
+              { kind: "db_write", line: 12, target: "DML:update:sObject" },
+            ],
+          },
+        }),
+        "utf8",
+      );
+
+      const model = loadSpace(tmpDir);
+      const res = scaffoldComponentHandlers(model, "service:sf-org", { write: true });
+      expect(res?.created_count).toBe(1);
+      const jobsYaml = fs.readFileSync(path.join(tmpDir, "systems/crm/components/sf-org/handlers/jobs.yaml"), "utf8");
+      expect(jobsYaml).toContain("status: traced");
+      expect(jobsYaml).toContain("Query Data_Retention_Rule__c records (SOQL)");
+      expect(jobsYaml).toContain("Execute batch job BatchableRetentionDateUpdate");
+      expect(jobsYaml).toContain("Query target sObject dynamically");
+      expect(jobsYaml).toContain("Update sObject records (DML:update)");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("propagates job cron schedules and emits unresolved_call / narrative steps instead of silently dropping", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-synth-fallbacks-"));
+    try {
+      fs.mkdirSync(path.join(tmpDir, "systems/billing/components/worker"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "evidence/billing-worker"), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, "space.yaml"), "name: test\n", "utf8");
+      fs.writeFileSync(path.join(tmpDir, "domains.yaml"), "domains:\n  - id: billing\n    name: Billing\n    summary: Billing\n", "utf8");
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/billing/system.yaml"),
+        `id: billing\nname: Billing\ndomain: domain:billing\npurpose: Billing\nhomes:\n  billing-worker:\n    repo: billing-worker\n`,
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/billing/components/worker/component.yaml"),
+        `id: worker\nkind: service\nname: Worker\ndepth: full\ndoes: Billing worker\nhome: billing-worker\n`,
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/billing/components/worker/contracts.yaml"),
+        "schema_version: 2\ncomponent: service:worker\n",
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/billing-worker/repository.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "billing-worker",
+          commit: "abc",
+          branch: "main",
+          scanned_at: "2026-12-02T00:00:00.000Z",
+          package_roots: [{ path: ".", kind: "maven", name: "billing-worker" }],
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/billing-worker/inventory.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "billing-worker",
+          commit: "abc",
+          scanned_at: "2026-12-02T00:00:00.000Z",
+          summary: { total_surfaces: 1, by_kind: { job: 1 }, by_denominator: { source_heuristic: 1 }, by_package: { ".": 1 } },
+          surfaces: [
+            {
+              surface_id: "job:cleanupExpired",
+              kind: "job",
+              facet: "jobs",
+              package_root: ".",
+              denominator: "source_heuristic",
+              extractor: "spring-scheduled",
+              file: "src/OrderController.java",
+              lines: [5, 5],
+              symbol: "cleanupExpired",
+              details: { name: "cleanupExpired", cron: "0 0 2 * * *" },
+            },
+          ],
+        }),
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/billing-worker/call-graph.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "billing-worker",
+          commit: "abc",
+          scanned_at: "2026-12-02T00:00:00.000Z",
+          symbols: [
+            {
+              id: "src/OrderController.java::OrderController.cleanupExpired",
+              name: "cleanupExpired",
+              kind: "method",
+              file: "src/OrderController.java",
+              package_root: ".",
+              lines: [5, 12],
+              parent_class: "OrderController",
+              exported: true,
+            },
+          ],
+          edges: [],
+          wrappers: [],
+          logic_by_symbol: {
+            "src/OrderController.java::OrderController.cleanupExpired": [
+              { kind: "db_read", line: 7, target: "OrderRepository.findExpired" },
+              { kind: "http_call", line: 8, target: "POST /external/notify" },
+              { kind: "publish", line: 9, target: "orders.purged" },
+            ],
+          },
+        }),
+        "utf8",
+      );
+
+      const model = loadSpace(tmpDir);
+      const res = scaffoldComponentHandlers(model, "service:worker", { write: true });
+      expect(res?.created_count).toBe(1);
+
+      const contractsYaml = fs.readFileSync(path.join(tmpDir, "systems/billing/components/worker/contracts.yaml"), "utf8");
+      expect(contractsYaml).toContain("cron: 0 0 2 * * *");
+
+      const jobsYaml = fs.readFileSync(path.join(tmpDir, "systems/billing/components/worker/handlers/jobs.yaml"), "utf8");
+      expect(jobsYaml).toContain("status: traced");
+      expect(jobsYaml).toContain("Query data via OrderRepository.findExpired");
+      expect(jobsYaml).toContain("unresolved_call:");
+      expect(jobsYaml).toContain("target_hint: POST /external/notify");
+      expect(jobsYaml).toContain("Publish event to orders.purged");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

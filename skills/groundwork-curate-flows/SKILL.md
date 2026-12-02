@@ -11,12 +11,12 @@ Use this skill to capture high-value end-to-end journeys (e.g., checkout, onboar
 
 1. **Discover the entry point and downstream path**:
    ```bash
-   groundwork map find <space-dir> "<journey keyword>" --json
-   groundwork map trace <space-dir> <entry-entity-id> --json
+   groundwork map find "<journey keyword>" --workspace <ws> --json
+   groundwork map trace <entry-entity-id> --workspace <ws> --json
    ```
    For user-facing flows, also inspect UI screen blueprints via:
    ```bash
-   groundwork map context <space-dir> <frontend-component-id> --focus ui --json
+   groundwork map context <frontend-component-id> --workspace <ws> --focus ui --json
    ```
 
 2. **Author `flows/<slug>.yaml`**:
@@ -26,8 +26,8 @@ Use this skill to capture high-value end-to-end journeys (e.g., checkout, onboar
 
 3. **Validate integrity**:
    ```bash
-   groundwork workspace check <space-dir>
-   groundwork map gaps <space-dir> --axis integrity
+   groundwork workspace check <ws>
+   groundwork map gaps --workspace <ws> --axis integrity
    ```
 
 ## Rules

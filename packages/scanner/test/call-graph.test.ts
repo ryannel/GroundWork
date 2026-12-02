@@ -178,4 +178,268 @@ public class OrdersController : ControllerBase {
     expect(ctrlLogic?.some((n) => n.kind === "call" && n.target === "Clients/PriceClient.cs::PriceClient.GetPriceAsync")).toBe(true);
     expect(ctrlLogic?.some((n) => n.kind === "if")).toBe(true);
   });
+
+  it("extracts Salesforce Apex SOQL, DML, SObjectType describe, and Schedulable -> Batchable chains", () => {
+    const repo = makeTmpDir();
+    fs.writeFileSync(path.join(repo, "sfdx-project.json"), JSON.stringify({ sourceApiVersion: "60.0" }));
+    fs.mkdirSync(path.join(repo, "force-app/main/default/classes"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(repo, "force-app/main/default/classes/RetentionDateCalculator.cls"),
+      `
+global with sharing class RetentionDateCalculator implements Schedulable {
+    global void execute(SchedulableContext ctx) {
+        List<Data_Retention_Rule__c> rules = [
+            SELECT Id, Object__c, (SELECT Id, Field__c FROM Data_Retention_Filter_Criteria__r)
+            FROM Data_Retention_Rule__c
+            WHERE Active__c = true
+        ];
+        BatchableRetentionDateUpdate batch = new BatchableRetentionDateUpdate();
+        Database.executeBatch(batch);
+    }
+}
+`,
+    );
+
+    fs.writeFileSync(
+      path.join(repo, "force-app/main/default/classes/BatchableRetentionDateUpdate.cls"),
+      `
+global class BatchableRetentionDateUpdate implements Database.Batchable<sObject>, Schedulable {
+    global Database.QueryLocator start(Database.BatchableContext bc) {
+        List<Data_Retention_Rule__c> rules = [SELECT Id, Retention_Period__c FROM Data_Retention_Rule__c WHERE Active__c = true];
+        return Database.getQueryLocator(queryStr);
+    }
+    global void execute(SchedulableContext sc) {
+        Database.executeBatch(this);
+    }
+    global void execute(Database.BatchableContext bc, List<sObject> records) {
+        Map<Id, sObject> recordsToUpdate = new Map<Id, sObject>();
+        Database.update(recordsToUpdate.values(), false);
+    }
+}
+`,
+    );
+
+    fs.writeFileSync(
+      path.join(repo, "force-app/main/default/classes/RetentionDateCalculatorTest.cls"),
+      `@isTest private class RetentionDateCalculatorTest { @isTest static void testIt() { List<Lead> l = [SELECT Id FROM Lead]; } }`,
+    );
+
+    const res = scanRepository(repo);
+
+    // @isTest class is skipped
+    expect(res.callGraph.symbols.some((s) => s.name === "RetentionDateCalculatorTest")).toBe(false);
+
+    // Schedulable -> Batchable start & execute edges resolved
+    const calcExec = "force-app/main/default/classes/RetentionDateCalculator.cls::RetentionDateCalculator.execute";
+    const batchStart = "force-app/main/default/classes/BatchableRetentionDateUpdate.cls::BatchableRetentionDateUpdate.start";
+    const batchExec = "force-app/main/default/classes/BatchableRetentionDateUpdate.cls::BatchableRetentionDateUpdate.execute";
+    expect(res.callGraph.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ from_symbol: calcExec, to_symbol: batchStart }),
+        expect.objectContaining({ from_symbol: calcExec, to_symbol: batchExec }),
+      ]),
+    );
+
+    // Static SOQL, dynamic SOQL, and DML captured
+    expect(res.callGraph.logic_by_symbol[calcExec]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "db_read", target: "SOQL:Data_Retention_Rule__c" }),
+        expect.objectContaining({ kind: "call", target: batchStart }),
+        expect.objectContaining({ kind: "call", target: batchExec }),
+      ]),
+    );
+    expect(res.callGraph.logic_by_symbol[batchStart]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "db_read", target: "SOQL:Data_Retention_Rule__c" }),
+        expect.objectContaining({ kind: "db_read", target: "SOQL:dynamic(queryStr)" }),
+      ]),
+    );
+    expect(res.callGraph.logic_by_symbol[batchExec]).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: "db_write", target: "DML:update:sObject" }),
+      ]),
+    );
+  });
+
+  it("extracts Java/Spring DI call graphs, @Scheduled cron, Go, Python, Rust, Salesforce metadata, and K8s CronJobs", () => {
+    const repo = makeTmpDir();
+    fs.mkdirSync(path.join(repo, "src/main/java/com/acme"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "cmd/worker"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "pyapp"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "rustapp/src"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "force-app/main/default/objects/Lead"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "force-app/main/default/globalValueSets"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "deploy"), { recursive: true });
+
+    // Java Spring controller + service + @Scheduled job with cron
+    fs.writeFileSync(
+      path.join(repo, "src/main/java/com/acme/OrderController.java"),
+      `
+package com.acme;
+@RestController
+public class OrderController {
+    private final OrderService orderService;
+    @Scheduled(cron = "0 0 2 * * *")
+    public void cleanupExpired() {
+        orderService.purgeOldOrders();
+    }
+}
+`,
+    );
+    fs.writeFileSync(
+      path.join(repo, "src/main/java/com/acme/OrderService.java"),
+      `
+package com.acme;
+@Service
+public class OrderService {
+    private final OrderRepository orderRepo;
+    private final KafkaTemplate kafkaTemplate;
+    @Transactional
+    public void purgeOldOrders() {
+        orderRepo.findByExpiredTrue();
+        orderRepo.deleteAll();
+        kafkaTemplate.send("orders.purged", "done");
+    }
+}
+`,
+    );
+
+    // Go struct receiver + DI field call + DB + HTTP
+    fs.writeFileSync(
+      path.join(repo, "cmd/worker/handler.go"),
+      `
+package worker
+type Worker struct {
+    repo *LeadRepo
+}
+func (w *Worker) RunSync() {
+    w.repo.FetchLeads()
+    http.Get("https://crm.internal/api/v1/leads")
+}
+type LeadRepo struct{}
+func (r *LeadRepo) FetchLeads() {
+    db.QueryContext(ctx, "SELECT * FROM leads")
+}
+`,
+    );
+
+    // Python cross-file import + SQLAlchemy + requests
+    fs.writeFileSync(
+      path.join(repo, "pyapp/repo.py"),
+      `
+def save_lead(session, lead):
+    session.add(lead)
+    session.commit()
+`,
+    );
+    fs.writeFileSync(
+      path.join(repo, "pyapp/worker.py"),
+      `
+from .repo import save_lead
+
+def process_lead(session, lead):
+    save_lead(session, lead)
+    requests.post("https://notify.internal/v1/send")
+`,
+    );
+
+    // Rust impl + sqlx + Diesel table
+    fs.writeFileSync(
+      path.join(repo, "rustapp/src/lib.rs"),
+      `
+#[diesel(table_name = audit_events)]
+struct AuditEvent {}
+
+impl AuditStore {
+    pub async fn fetch_recent(&self) {
+        sqlx::query("SELECT * FROM audit_events");
+    }
+}
+`,
+    );
+
+    // Salesforce SObject + GlobalValueSet
+    fs.writeFileSync(
+      path.join(repo, "force-app/main/default/objects/Lead/Lead.object-meta.xml"),
+      `<CustomObject><label>Lead</label><description>Commercial prospect lead</description></CustomObject>`,
+    );
+    fs.writeFileSync(
+      path.join(repo, "force-app/main/default/globalValueSets/Retention_Objects.globalValueSet-meta.xml"),
+      `<GlobalValueSet><masterLabel>Retention Objects</masterLabel><customValue><fullName>Lead</fullName></customValue><customValue><fullName>Contact</fullName></customValue></GlobalValueSet>`,
+    );
+
+    // K8s CronJob + Deployment env URL
+    fs.writeFileSync(
+      path.join(repo, "deploy/cronjob.yaml"),
+      `apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: nightly-retention-purge
+spec:
+  schedule: "0 3 * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          containers:
+            - name: worker
+              env:
+                - name: BILLING_API_URL
+                  value: "https://billing.internal/v1/invoices"
+`,
+    );
+
+    const res = scanRepository(repo);
+    const allSurfaces = res.inventory.surfaces;
+
+    // 1. Java DI edge + @Transactional + JPA + Kafka + @Scheduled cron
+    const javaCtrl = "src/main/java/com/acme/OrderController.java::OrderController.cleanupExpired";
+    const javaSvc = "src/main/java/com/acme/OrderService.java::OrderService.purgeOldOrders";
+    expect(res.callGraph.edges).toEqual(
+      expect.arrayContaining([expect.objectContaining({ from_symbol: javaCtrl, to_symbol: javaSvc })]),
+    );
+    expect(res.callGraph.logic_by_symbol[javaSvc]?.[0]?.kind).toBe("transaction");
+    const scheduledJob = allSurfaces.find((s) => s.kind === "job" && s.symbol === "cleanupExpired");
+    expect(scheduledJob?.details?.cron).toBe("0 0 2 * * *");
+
+    // 2. Go struct field DI resolution + HTTP + DB
+    const goSync = "cmd/worker/handler.go::Worker.RunSync";
+    const goFetch = "cmd/worker/handler.go::LeadRepo.FetchLeads";
+    expect(res.callGraph.edges).toEqual(
+      expect.arrayContaining([expect.objectContaining({ from_symbol: goSync, to_symbol: goFetch })]),
+    );
+    expect(res.callGraph.logic_by_symbol[goSync]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "http_call", target: "GET /api/v1/leads" })]),
+    );
+    expect(res.callGraph.logic_by_symbol[goFetch]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "db_read", target: "db.QueryContext" })]),
+    );
+
+    // 3. Python relative import resolution + DB + HTTP
+    const pyProc = "pyapp/worker.py::process_lead";
+    const pySave = "pyapp/repo.py::save_lead";
+    expect(res.callGraph.edges).toEqual(
+      expect.arrayContaining([expect.objectContaining({ from_symbol: pyProc, to_symbol: pySave })]),
+    );
+    expect(res.callGraph.logic_by_symbol[pySave]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "db_write", target: "session.add" })]),
+    );
+
+    // 4. Rust impl + sqlx + Diesel table
+    expect(res.callGraph.logic_by_symbol["rustapp/src/lib.rs::AuditStore.fetch_recent"]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "db_read" })]),
+    );
+    expect(allSurfaces.some((s) => s.kind === "table" && s.surface_id === "table:audit_events")).toBe(true);
+
+    // 5. Salesforce SObject + GlobalValueSet
+    expect(allSurfaces.some((s) => s.kind === "table" && s.surface_id === "table:Lead")).toBe(true);
+    const vs = allSurfaces.find((s) => s.surface_id === "table:valueset:Retention_Objects");
+    expect(vs?.details?.values).toEqual(["Lead", "Contact"]);
+
+    // 6. K8s CronJob + env URL
+    const k8sJob = allSurfaces.find((s) => s.kind === "job" && s.surface_id === "job:nightly-retention-purge");
+    expect(k8sJob?.details?.cron).toBe("0 3 * * *");
+    expect(allSurfaces.some((s) => s.kind === "outbound_call" && s.details?.host === "billing.internal")).toBe(true);
+  });
 });

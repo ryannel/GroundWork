@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import {
+  deriveSurfaceKeyFromRecord,
   validateCallGraphEvidence,
   validateCiteAnchors,
   validateRepositoryPin,
@@ -112,9 +113,15 @@ export function scanRepository(repoDir: string, options: ScanOptions = {}): Scan
     ...propagatedOutbounds,
   ];
   const attributed = mergedSurfaces.map((s) => {
-    if (s.repo_name) return s;
-    const sm = resolveSubmodule(s.file, git.submodules);
-    return { ...s, repo_name: sm ? sm.name : git.repo_name };
+    const computed = deriveSurfaceKeyFromRecord(s);
+    const withKey: SurfaceRecord = {
+      ...s,
+      surface_key: computed.surface_key,
+      ...(computed.match_keys.length > 0 ? { match_keys: computed.match_keys } : {}),
+    };
+    if (withKey.repo_name) return withKey;
+    const sm = resolveSubmodule(withKey.file, git.submodules);
+    return { ...withKey, repo_name: sm ? sm.name : git.repo_name };
   });
   const surfaces = sortSurfaces(attributed);
   const cross_checks = crossCheckRoutes(surfaces);

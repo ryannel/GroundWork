@@ -1,15 +1,24 @@
+# yaml-language-server: $schema=../../../../schemas/store.schema.json
 id: orders-db
 name: Orders Database
 form: database
 tech: PostgreSQL 16
 owner: service:orders-api
+summary: Primary transactional store for customer orders and payment references.
+data_classes: [pii, financial]
+retention:
+  period: P7Y
+  basis: Statutory financial record retention
+  mechanism: archive
 owner_cites:
   - orders-svc:prisma/schema.prisma#L1-20
 records:
   - id: order-record
     kind: record
     table: orders
+    data_classes: [pii, financial]
     fields:
-      - { id: id, name: id, type: uuid, required: true }
-      - { id: status, name: status, type: string, required: true }
-      - { id: stock-id, name: stock_id, type: string, required: false }
+      - { name: id, type: uuid, db_type: uuid, required: true }
+      - { name: status, type: string, db_type: text, required: true }
+      - { name: stock_id, type: string, db_type: text, required: false }
+

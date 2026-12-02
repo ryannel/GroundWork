@@ -22,12 +22,15 @@ import {
   type SynthesisContext,
 } from "./call-graph-synthesis.js";
 import {
-  isServedApiSurface,
+  buildComponentBindings,
+  type ComponentBindingTable,
+} from "./binding.js";
+import {
   matchesTriagePattern,
   normalizePathForMatch,
-  normalizeWsChannelPath,
 } from "./completeness.js";
 import { resolveComponentEvidence } from "./orientation.js";
+import { buildStepGraph } from "./step-graph.js";
 
 export type TriggerKind = "http" | "websocket" | "subscription" | "job" | "interaction" | "screen";
 
@@ -45,6 +48,7 @@ export interface TriggerItem {
 }
 
 export interface UnmodeledScannedTrigger {
+  readonly surface_key: string;
   readonly surface_id: string;
   readonly kind: string;
   readonly file: string;
@@ -53,6 +57,8 @@ export interface UnmodeledScannedTrigger {
   readonly method?: string;
   readonly path?: string;
   readonly summary?: string;
+  readonly cron?: string;
+  readonly every?: string;
 }
 
 export interface ComponentHandlersCheck {
@@ -108,8 +114,12 @@ export function evaluateComponentHandlers(
   model: SpaceModel,
   sys: LoadedSystem,
   comp: LoadedComponent,
+  bindingTable?: ComponentBindingTable,
 ): ComponentHandlersCheck {
-  const resolved = resolveComponentEvidence(model, sys, comp);
+  const table =
+    bindingTable ??
+    buildComponentBindings(model, sys, comp, buildStepGraph(model), new Map());
+  const resolved = table.evidence;
   const handlerByOn = new Map(comp.handlers.handlers.map((h) => [h.on, h.id]));
   const triageRules = comp.component.triage ?? [];
   const isTriaged = (candidates: readonly (string | undefined)[]): boolean =>
@@ -139,25 +149,14 @@ export function evaluateComponentHandlers(
   }
 
   const triggers: TriggerItem[] = [];
-  const declaredSurfaceIds = new Set<string>();
-  const declaredRouteKeys = new Set<string>();
-  const declaredWsPaths = new Set<string>();
-  let hasWsInterface = false;
 
   for (const iface of comp.contracts.interfaces ?? []) {
     const kind: TriggerKind = iface.kind === "websocket" ? "websocket" : "http";
-    if (kind === "websocket") hasWsInterface = true;
     for (const ep of iface.entries) {
       const fullPath = ep.path ? `${iface.base_path ?? ""}${ep.path}` : undefined;
       const method = (ep.method ?? (kind === "websocket" ? "WS" : "ANY")).toUpperCase();
       const synthRoute = ep.method && fullPath ? `route:${method}:${fullPath}` : undefined;
-      if (ep.surface) declaredSurfaceIds.add(ep.surface);
-      if (synthRoute) declaredSurfaceIds.add(synthRoute);
       const normKey = fullPath ? `${method} ${normalizePathForMatch(fullPath)}` : undefined;
-      if (normKey) declaredRouteKeys.add(normKey);
-      if ((kind === "websocket" || method === "WS") && fullPath) {
-        declaredWsPaths.add(normalizePathForMatch(fullPath));
-      }
 
       const scanned = (ep.surface ? scannedById.get(ep.surface) : undefined) ?? (normKey ? scannedByRoute.get(normKey) : undefined);
       const handlerId = handlerByOn.get(ep.id);
@@ -177,7 +176,6 @@ export function evaluateComponentHandlers(
   }
 
   for (const sub of comp.contracts.subscriptions ?? []) {
-    if (sub.surface) declaredSurfaceIds.add(sub.surface);
     const scanned = sub.surface ? scannedById.get(sub.surface) : undefined;
     const handlerId = handlerByOn.get(sub.id);
     const triaged = !handlerId && isTriaged([sub.surface, sub.id]);
@@ -194,7 +192,6 @@ export function evaluateComponentHandlers(
   }
 
   for (const job of comp.contracts.jobs ?? []) {
-    if (job.surface) declaredSurfaceIds.add(job.surface);
     const scanned = job.surface ? scannedById.get(job.surface) : undefined;
     const handlerId = handlerByOn.get(job.id);
     const triaged = !handlerId && isTriaged([job.surface, job.id]);
@@ -225,8 +222,6 @@ export function evaluateComponentHandlers(
   }
 
   for (const scr of comp.screens.screens ?? []) {
-    if (scr.surface) declaredSurfaceIds.add(scr.surface);
-    if (scr.route) declaredSurfaceIds.add(`screen:${scr.route}`);
     const scanned =
       (scr.surface ? scannedById.get(scr.surface) : undefined) ??
       (scr.route ? scannedById.get(`screen:${scr.route}`) : undefined);
@@ -244,80 +239,54 @@ export function evaluateComponentHandlers(
     });
   }
 
-  // Also report scanned trigger surfaces that are not yet declared in contracts.yaml / screens.yaml
-  const unmodeledByKey = new Map<string, UnmodeledScannedTrigger & { _isHeuristic?: boolean }>();
-  for (const s of resolved.surfaces) {
-    if (s.kind !== "route" && s.kind !== "ws_channel" && s.kind !== "subscription" && s.kind !== "job" && s.kind !== "screen") {
-      continue;
-    }
-    if ((s.kind === "route" || s.kind === "ws_channel") && !isServedApiSurface(s)) {
-      continue;
-    }
-    if (declaredSurfaceIds.has(s.surface_id)) continue;
+  // Derive unmodeled scanned triggers directly from ComponentBindingTable (single source of truth)
+  const TRIGGER_KINDS = new Set(["route", "ws_channel", "subscription", "job", "screen"]);
+  const unmodeled_scanned_triggers: UnmodeledScannedTrigger[] = [];
+  for (const entry of table.entries) {
+    if (entry.status !== "unaccounted") continue;
+    if (!TRIGGER_KINDS.has(entry.kind)) continue;
+    const primary = entry.primary_occurrence;
+    const declarative = entry.occurrences.find((o) => o.denominator === "declarative_spec");
+    const summaryRaw =
+      (typeof declarative?.details?.summary === "string" && declarative.details.summary.trim()) ||
+      (typeof primary.details?.summary === "string" && primary.details.summary.trim()) ||
+      undefined;
+    const method =
+      entry.kind === "route"
+        ? String(primary.details?.method ?? declarative?.details?.method ?? "ANY").toUpperCase()
+        : undefined;
+    const rawPath =
+      entry.kind === "route"
+        ? (typeof declarative?.details?.path === "string"
+            ? declarative.details.path
+            : typeof primary.details?.path === "string"
+              ? primary.details.path
+              : undefined)
+        : entry.kind === "ws_channel"
+          ? entry.surface_key.replace(/^ws:/, "")
+          : entry.kind === "screen"
+            ? (typeof primary.details?.route === "string"
+                ? primary.details.route
+                : entry.surface_key.replace(/^screen:/, ""))
+            : undefined;
 
-    let dedupeKey = s.surface_id;
-    let method: string | undefined;
-    let rawPath: string | undefined;
-    const summary = typeof s.details?.summary === "string" && s.details.summary.trim() ? s.details.summary.trim() : undefined;
+    const cronRaw = typeof primary.details?.cron === "string" ? primary.details.cron : undefined;
+    const everyRaw = typeof primary.details?.every === "string" ? primary.details.every : undefined;
 
-    if (s.kind === "route") {
-      method = String(s.details?.method ?? "ANY").toUpperCase();
-      rawPath = typeof s.details?.path === "string" ? s.details.path : undefined;
-      if (rawPath) {
-        const normKey = `${method} ${normalizePathForMatch(rawPath)}`;
-        if (declaredRouteKeys.has(normKey)) continue;
-        dedupeKey = `route:${normKey}`;
-      }
-    } else if (s.kind === "ws_channel") {
-      const wsPath = normalizeWsChannelPath(s.surface_id);
-      if (wsPath) {
-        if (declaredWsPaths.has(wsPath)) continue;
-        rawPath = wsPath;
-        dedupeKey = `ws:${wsPath}`;
-      } else if (hasWsInterface) {
-        // Heuristic file-anchor WS hit (e.g. ws:.../ws.go#L43) when the component already declares a WS interface
-        continue;
-      }
-    } else if (s.kind === "screen") {
-      rawPath =
-        (typeof s.details?.route === "string" ? s.details.route : undefined) ??
-        (s.surface_id.startsWith("screen:") ? s.surface_id.slice("screen:".length) : undefined);
-    }
-
-    if (isTriaged([s.surface_id, rawPath && method ? `route:${method}:${rawPath}` : undefined])) continue;
-
-    const isHeuristic = s.denominator === "source_heuristic";
-    const prev = unmodeledByKey.get(dedupeKey);
-    if (!prev) {
-      unmodeledByKey.set(dedupeKey, {
-        surface_id: s.surface_id,
-        kind: s.kind,
-        file: s.file,
-        ...(s.lines ? { lines: s.lines } : {}),
-        ...(s.symbol ? { symbol: s.symbol } : {}),
-        ...(method ? { method } : {}),
-        ...(rawPath ? { path: rawPath } : {}),
-        ...(summary ? { summary } : {}),
-        _isHeuristic: isHeuristic,
-      });
-    } else if (!prev._isHeuristic && isHeuristic) {
-      // Upgrade file/lines/symbol from source heuristic while keeping declarative summary/path if richer
-      unmodeledByKey.set(dedupeKey, {
-        ...prev,
-        file: s.file,
-        ...(s.lines ? { lines: s.lines } : {}),
-        ...(s.symbol ? { symbol: s.symbol } : {}),
-        ...(prev.summary ? {} : summary ? { summary } : {}),
-        _isHeuristic: true,
-      });
-    } else if (prev._isHeuristic && !isHeuristic && summary && !prev.summary) {
-      unmodeledByKey.set(dedupeKey, { ...prev, summary });
-    }
+    unmodeled_scanned_triggers.push({
+      surface_key: entry.surface_key,
+      surface_id: primary.surface_id,
+      kind: entry.kind,
+      file: primary.file,
+      ...(primary.lines ? { lines: primary.lines } : {}),
+      ...(primary.symbol ? { symbol: primary.symbol } : {}),
+      ...(method ? { method } : {}),
+      ...(rawPath ? { path: rawPath } : {}),
+      ...(summaryRaw ? { summary: summaryRaw } : {}),
+      ...(cronRaw ? { cron: cronRaw } : {}),
+      ...(everyRaw ? { every: everyRaw } : {}),
+    });
   }
-
-  const unmodeled_scanned_triggers: UnmodeledScannedTrigger[] = [...unmodeledByKey.values()].map(
-    ({ _isHeuristic: _, ...rest }) => rest,
-  );
 
   const activeDeclared = triggers.filter((t) => !t.triaged);
   const handledCount = activeDeclared.filter((t) => t.handled).length;
@@ -555,7 +524,7 @@ export function scaffoldComponentHandlers(
     const promotedTriggers: TriggerItem[] = [];
     const newRestEntries: EndpointDef[] = [];
     const newWsEntries: EndpointDef[] = [];
-    const newJobs: Array<{ id: string; trigger?: string; surface?: string; cites?: string[] }> = [];
+    const newJobs: Array<{ id: string; name?: string; trigger?: string; cron?: string; every?: string; surface?: string; cites?: string[] }> = [];
     const newSubs: Array<{ id: string; message: string; surface?: string; cites?: string[] }> = [];
     const newScreens: ScreenDef[] = [];
 
@@ -569,12 +538,14 @@ export function scaffoldComponentHandlers(
         const slug = uniqueSlug(slugifyId(`${method}-${routePath}`, "route"), usedEndpointSlugs);
         const canonicalId = `endpoint:${comp.slug}/${slug}`;
         const summary = u.summary ?? `Handles ${method} ${routePath}.`;
+        const impliedSurface = `route:${method}:${routePath}`;
         newRestEntries.push({
           id: slug,
+          ...(u.symbol ? { name: u.symbol } : {}),
           method,
           path: routePath,
           summary,
-          surface: u.surface_id,
+          ...(u.surface_id !== impliedSurface ? { surface: u.surface_id } : {}),
           cites: [cite],
         });
         triggerMeta.set(canonicalId, { summary, method, path: routePath, slug });
@@ -645,7 +616,10 @@ export function scaffoldComponentHandlers(
         const canonicalId = `job:${comp.slug}/${slug}`;
         newJobs.push({
           id: slug,
+          ...(u.symbol ? { name: u.symbol } : { name: rawLabel }),
           trigger: rawLabel,
+          ...(u.cron ? { cron: u.cron } : {}),
+          ...(u.every ? { every: u.every } : {}),
           surface: u.surface_id,
           cites: [cite],
         });
@@ -833,78 +807,35 @@ export function scaffoldComponentHandlers(
       const method = meta?.method ?? (t.kind === "http" ? t.label.split(" ")[0] : undefined);
       let steps: HandlerStep[] = [];
       let failures: HandlerDef["failures"] | undefined;
+      let status: "scaffold" | "traced" = "scaffold";
 
       const triggerSymId = triggerSymbolByTriggerId.get(t.id);
       if (synthCtx && triggerSymId) {
         const synth = synthesizeHandlerLogic(synthCtx, triggerSymId, sharedProcMap);
         if (synth.steps.length > 0) {
           steps = [...synth.steps];
+          status = "traced";
           if (synth.failures.length > 0) failures = synth.failures;
           if (t.kind === "http" && !steps.some((st) => st.return !== undefined)) {
-            const status = method === "POST" ? 201 : method === "DELETE" ? 204 : 200;
-            steps.push({ id: "respond", say: `Return HTTP ${status} response`, return: status });
+            const retStatus = method === "POST" ? 201 : method === "DELETE" ? 204 : 200;
+            steps.push({ id: "respond", say: `Return HTTP ${retStatus} response`, return: retStatus });
           }
         }
       }
 
-      if (steps.length === 0) {
-        const storeMatch = matchStoreTable(sys, meta?.path, t.group);
-        if (storeMatch && method) {
-          if (method === "GET") {
-            steps.push({
-              id: `read-${storeMatch.tableName.replace(/_/g, "-")}`,
-              say: `Query ${storeMatch.tableName} from ${storeMatch.storeId.replace(/^store:/, "")}`,
-              read: storeMatch.schemaId,
-              from: storeMatch.storeId,
-            });
-          } else {
-            const verb = method === "DELETE" ? "Delete" : method === "PATCH" || method === "PUT" ? "Update" : "Insert";
-            steps.push({
-              id: `write-${storeMatch.tableName.replace(/_/g, "-")}`,
-              say: `${verb} ${storeMatch.tableName} in ${storeMatch.storeId.replace(/^store:/, "")}`,
-              write: storeMatch.schemaId,
-              to: storeMatch.storeId,
-            });
-          }
-        } else {
-          steps.push({
-            id: "execute",
-            say: meta?.summary ?? `Execute ${t.label}`,
-          });
-        }
+      const fullCite = t.file
+        ? `${buildCiteBase(t.file, resolved, comp.slug)}${t.lines ? `#L${t.lines[0]}` : ""}`
+        : undefined;
 
-        const fileAutoCalls = t.file ? autoCallsByFile.get(t.file) : undefined;
-        if (fileAutoCalls && fileAutoCalls.length > 0) {
-          for (const ac of fileAutoCalls) {
-            steps.push({
-              id: ac.stepId,
-              say: ac.say,
-              call: ac.endpointId,
-            });
-          }
-        }
-
-        if (t.kind === "http") {
-          const status = method === "POST" ? 201 : method === "DELETE" ? 204 : 200;
-          steps.push({
-            id: "respond",
-            say: `Return HTTP ${status} response`,
-            return: status,
-          });
-        }
-      }
-
-      const cite_base = t.file ? buildCiteBase(t.file, resolved, comp.slug) : undefined;
-
-      const handler: HandlerDef = {
+      const handler = {
         id: slug,
-        on: t.id,
+        trigger: t.id,
+        status,
         summary: meta?.summary ?? `Handles ${t.label}.`,
-        ...(cite_base ? { cite_base } : {}),
-        ...(t.lines ? { cites: [`#L${t.lines[0]}`] } : {}),
+        ...(fullCite ? { cites: [fullCite] } : {}),
         steps,
         ...(failures && failures.length > 0 ? { failures } : {}),
-      };
+      } as unknown as HandlerDef;
 
       const arr = byGroup.get(t.group) ?? [];
       arr.push(handler);
@@ -952,8 +883,8 @@ export function scaffoldComponentHandlers(
         }
       }
 
-      const existingOns = new Set((existingDoc.handlers ?? []).map((h) => h.on));
-      const toAppend = newHandlers.filter((h) => !existingOns.has(h.on));
+      const existingOns = new Set((existingDoc.handlers ?? []).map((h) => h.trigger ?? h.on));
+      const toAppend = newHandlers.filter((h) => !existingOns.has(h.trigger ?? h.on));
       if (toAppend.length === 0) continue;
 
       for (const h of toAppend) addedIds.push(h.id);

@@ -107,6 +107,17 @@ export function findTriggerSymbol(
   if (symbolName) {
     const exact = inFile.find((s) => s.name === symbolName || `${s.parent_class}.${s.name}` === symbolName);
     if (exact) return exact;
+    // Class-level job triggers (e.g. Apex Schedulable / Database.Batchable / Queueable)
+    const classMethods = inFile.filter(
+      (s) => s.parent_class && s.parent_class.toLowerCase() === symbolName.toLowerCase(),
+    );
+    if (classMethods.length > 0) {
+      const entry =
+        classMethods.find((s) => s.name.toLowerCase() === "execute") ??
+        classMethods.find((s) => s.name.toLowerCase() === "start") ??
+        classMethods[0];
+      if (entry) return entry;
+    }
   }
   if (lines) {
     // Prefer tightest enclosing function/method around the trigger line
@@ -187,17 +198,29 @@ function matchStoreForCallee(
   callee: string | undefined,
 ): { storeId: string; schemaId: string; tableName: string } | undefined {
   if (!callee) return undefined;
-  const lower = callee.toLowerCase();
+  const isApexDataOp = /^(?:SOQL(?:-describe)?:|DML:)/i.test(callee);
+  // Extract the concrete object name from `SOQL:Lead`, `SOQL-describe:Obj.Field`, `DML:update:Lead`
+  let searchToken = callee.toLowerCase();
+  if (isApexDataOp) {
+    const parts = callee.split(":");
+    const rawObj = (parts[parts.length - 1] ?? "").split(".")[0] ?? "";
+    if (!rawObj || rawObj.startsWith("dynamic(") || rawObj.toLowerCase() === "sobject") {
+      return undefined;
+    }
+    searchToken = rawObj.toLowerCase();
+  }
   for (const st of sys.stores) {
     for (const rec of st.records ?? []) {
       const tbl = (rec.table ?? rec.id.split("/").pop() ?? "").toLowerCase();
       if (!tbl) continue;
       const singular = tbl.endsWith("s") ? tbl.slice(0, -1) : tbl;
-      if (lower.includes(tbl) || (singular.length >= 3 && lower.includes(singular))) {
+      if (searchToken.includes(tbl) || (singular.length >= 3 && searchToken.includes(singular))) {
         return { storeId: st.id, schemaId: rec.id, tableName: tbl };
       }
     }
   }
+  // Never misattribute explicit Apex SOQL/DML object names to an unrelated default store
+  if (isApexDataOp) return undefined;
   // Fallback to first owned database record if any
   const firstStore = sys.stores[0];
   const firstRec = firstStore?.records?.[0];
@@ -205,6 +228,32 @@ function matchStoreForCallee(
     return { storeId: firstStore.id, schemaId: firstRec.id, tableName: firstRec.table ?? firstRec.id.split("/").pop() ?? "records" };
   }
   return undefined;
+}
+
+function formatUnboundDataOpSay(kind: "db_read" | "db_write", target: string): { idBase: string; say: string } | null {
+  if (target.startsWith("SOQL-describe:")) {
+    const ref = target.slice("SOQL-describe:".length);
+    return { idBase: `describe-${ref}`, say: `Read picklist/schema metadata for ${ref}` };
+  }
+  if (target.startsWith("SOQL:dynamic(")) {
+    const expr = target.slice("SOQL:dynamic(".length).replace(/\)$/, "");
+    return { idBase: "query-dynamic-sobject", say: `Query target sObject dynamically via ${expr} (dynamic SOQL)` };
+  }
+  if (target.startsWith("SOQL:")) {
+    const obj = target.slice("SOQL:".length);
+    return { idBase: `query-${obj}`, say: `Query ${obj} records (SOQL)` };
+  }
+  if (target.startsWith("DML:")) {
+    const [, op = "write", obj = "sObject"] = target.split(":");
+    const verb = op.charAt(0).toUpperCase() + op.slice(1);
+    return { idBase: `${op}-${obj}`, say: `${verb} ${obj} records (DML:${op})` };
+  }
+  const cleanTarget = target.trim();
+  if (!cleanTarget) return null;
+  if (kind === "db_read") {
+    return { idBase: `read-${cleanTarget}`, say: `Query data via ${cleanTarget}` };
+  }
+  return { idBase: `write-${cleanTarget}`, say: `Persist data via ${cleanTarget}` };
 }
 
 export interface SynthesizedHandlerResult {
@@ -249,6 +298,18 @@ export function synthesizeHandlerLogic(
             call: matched.endpointId,
             ...(cite ? { cites: [cite] } : {}),
           });
+        } else if (node.target) {
+          const hint = node.target.trim();
+          const slug = slugifyStep(hint);
+          steps.push({
+            id: nextUniqueId(`call-${slug}`, usedStepIds),
+            say: `Call ${hint} (unmodeled target)`,
+            unresolved_call: {
+              target_hint: hint,
+              gap_id: `gap-call-${slug}`,
+            },
+            ...(cite ? { cites: [cite] } : {}),
+          });
         }
         continue;
       }
@@ -264,6 +325,12 @@ export function synthesizeHandlerLogic(
             id: nextUniqueId(`publish-${slugChan}`, usedStepIds),
             say: `Publish ${rawChan || msgId}`,
             publish: msgId,
+            ...(cite ? { cites: [cite] } : {}),
+          });
+        } else if (rawChan) {
+          steps.push({
+            id: nextUniqueId(`publish-${slugChan}`, usedStepIds),
+            say: `Publish event to ${rawChan} (unmodeled topic)`,
             ...(cite ? { cites: [cite] } : {}),
           });
         }
@@ -290,6 +357,15 @@ export function synthesizeHandlerLogic(
               ...(cite ? { cites: [cite] } : {}),
             });
           }
+        } else if (node.target) {
+          const unbound = formatUnboundDataOpSay(node.kind, node.target);
+          if (unbound) {
+            steps.push({
+              id: nextUniqueId(unbound.idBase, usedStepIds),
+              say: unbound.say,
+              ...(cite ? { cites: [cite] } : {}),
+            });
+          }
         }
         continue;
       }
@@ -308,7 +384,20 @@ export function synthesizeHandlerLogic(
         }
         // Inline expand callee symbol (depth-bounded, cycle-safe)
         if (depth < 6 && !visited.has(node.target)) {
+          const calleeSym = symById.get(node.target);
           const calleeLogic = ctx.callGraph.logic_by_symbol[node.target];
+          // Note cross-class batch/job handoff (e.g. Schedulable -> Batchable.start)
+          if (
+            calleeSym?.parent_class &&
+            calleeSym.parent_class !== sym?.parent_class &&
+            calleeSym.name.toLowerCase() === "start"
+          ) {
+            steps.push({
+              id: nextUniqueId(`dispatch-${calleeSym.parent_class}`, usedStepIds),
+              say: `Execute batch job ${calleeSym.parent_class}`,
+              ...(cite ? { cites: [cite] } : {}),
+            });
+          }
           if (calleeLogic && calleeLogic.length > 0) {
             const nextVisited = new Set(visited);
             nextVisited.add(node.target);
@@ -423,8 +512,25 @@ export function synthesizeHandlerLogic(
     return steps;
   };
 
+  const triggerSym = symById.get(triggerSymbolId);
+  const steps: HandlerStep[] = [];
+  // For Batchable jobs whose entry symbol is `execute`, also include sibling `start` method logic first
+  if (triggerSym?.parent_class && triggerSym.name.toLowerCase() === "execute") {
+    const siblingStart = ctx.callGraph.symbols.find(
+      (s) =>
+        s.file === triggerSym.file &&
+        s.parent_class === triggerSym.parent_class &&
+        s.name.toLowerCase() === "start",
+    );
+    if (siblingStart) {
+      const startNodes = ctx.callGraph.logic_by_symbol[siblingStart.id] ?? [];
+      if (startNodes.length > 0) {
+        steps.push(...convertNodes(siblingStart.id, startNodes, new Set([siblingStart.id, triggerSymbolId]), 0));
+      }
+    }
+  }
   const rootNodes = ctx.callGraph.logic_by_symbol[triggerSymbolId] ?? [];
-  const steps = convertNodes(triggerSymbolId, rootNodes, new Set([triggerSymbolId]), 0);
+  steps.push(...convertNodes(triggerSymbolId, rootNodes, new Set([triggerSymbolId]), 0));
   return { steps, failures };
 }
 

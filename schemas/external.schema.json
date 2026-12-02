@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://groundwork.local/schema/v1/external.schema.json",
+  "title": "External System",
+  "description": "A third-party or out-of-space external system (externals/<id>/external.yaml).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "name",
+    "summary"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "aka": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Human aliases, acronyms, and legacy names for search and discovery."
+    },
+    "organisation": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1
+    },
+    "doc_root": {
+      "type": "string"
+    },
+    "same_as": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional canonical internal component ID if this external shadows an internally modeled component."
+    }
+  }
+}

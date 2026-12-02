@@ -11,14 +11,14 @@ Use this skill to close information gaps surfaced by GroundWork's unified `GapLe
 
 1. **List blocking gaps first**:
    ```bash
-   groundwork map gaps <space-dir> --blocking --json
+   groundwork map gaps --workspace <ws> --blocking --json
    ```
    Prioritize in order: `integrity` -> `freshness` -> `coverage` -> `behavior` -> `orientation`.
 
 2. **Work one component at a time**:
    ```bash
-   groundwork map gaps <space-dir> --component <component-id> --json
-   groundwork map context <space-dir> <component-id> --focus gaps --budget 3000
+   groundwork map gaps --workspace <ws> --component <component-id> --json
+   groundwork map context <component-id> --workspace <ws> --focus gaps --budget 3000
    ```
    For each gap, follow its `remediation` hint:
    - **Unaccounted route / table / topic / job / screen (`coverage`)**:
@@ -29,12 +29,12 @@ Use this skill to close information gaps surfaced by GroundWork's unified `GapLe
    - **Broken reference or duplicate step ID (`integrity`)**:
      - Fix the target ID in YAML (`store:`, `ep:`, `msg:`, `proc:`, `screen:`) so `StepGraph` and `SpaceIndex` resolve cleanly.
    - **Missing UI screen blueprint binding (`ui` / `screens`)**:
-     - Check `map context <space-dir> <component-id> --focus ui` to inspect scanned `screens.json` blueprints and align `screens.yaml`.
+     - Check `map context <component-id> --workspace <ws> --focus ui` to inspect scanned `screens.json` blueprints and align `screens.yaml`.
 
 3. **Verify zero blocking gaps**:
    ```bash
-   groundwork workspace check <space-dir>
-   groundwork map gaps <space-dir> --blocking
+   groundwork workspace check <ws>
+   groundwork map gaps --workspace <ws> --blocking
    ```
 
 ## Rules

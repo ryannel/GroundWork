@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://groundwork.local/schema/v1/domains.schema.json",
+  "title": "Domains & Glossary",
+  "description": "Business domain hierarchy and shared terminology glossary (domains.yaml).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "domains"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "domains": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name"
+        ],
+        "anyOf": [
+          {
+            "required": [
+              "summary"
+            ]
+          },
+          {
+            "required": [
+              "purpose"
+            ]
+          }
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "aka": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Human aliases, acronyms, and legacy names for search and discovery."
+          },
+          "parent": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional parent domain ID (domain:<slug>)."
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "glossary": {
+      "type": "array",
+      "description": "Domain vocabulary mapping human terms and acronyms to canonical GroundWork entities.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "term",
+          "definition"
+        ],
+        "properties": {
+          "term": {
+            "type": "string",
+            "minLength": 1
+          },
+          "definition": {
+            "type": "string",
+            "minLength": 1
+          },
+          "aka": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Human aliases, acronyms, and legacy names for search and discovery."
+          },
+          "refers_to": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Optional canonical entity ID (e.g. domain:leads)."
+          },
+          "system_id": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    }
+  }
+}

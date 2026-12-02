@@ -27,9 +27,9 @@
     },
     {
       "name": "groundwork-explore-system",
-      "description": "Answer architecture, blast-radius, data-flow, and UI questions using GroundWork's SQLite-backed query commands (find, impact, trace, context, gaps) before opening raw source files.",
+      "description": "Answers questions about systems, data lifecycle, dependencies, blast radius, and UI flows across a modeled GroundWork workspace and its linked repositories. Use when someone asks how a named workspace, domain, system, or feature works, where data is stored or retained, what calls or depends on a service, or which screens use an endpoint — even if they don't mention GroundWork. Not for scanning, editing, or fixing workspace models.",
       "path": "skills/groundwork-explore-system/SKILL.md",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "name": "groundwork-curate-flows",

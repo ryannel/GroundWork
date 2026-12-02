@@ -81,6 +81,10 @@ export type DenominatorSource = "declarative_spec" | "source_heuristic" | "infra
 export interface SurfaceRecord {
   /** Deterministic ID within the repo, e.g. "route:POST:/v1/meetings", "table:meetings", "topic:transcript.ready" */
   readonly surface_id: string;
+  /** Canonical, location-free logical SurfaceKey computed by @groundwork/schema */
+  readonly surface_key?: string;
+  /** Secondary match keys (e.g. version-agnostic, gateway-prefix-stripped) */
+  readonly match_keys?: readonly string[];
   readonly kind: SurfaceKind;
   readonly facet: FacetName;
   /** Package root relative path (or "." for repo-wide specs like specs/core-openapi.json) */

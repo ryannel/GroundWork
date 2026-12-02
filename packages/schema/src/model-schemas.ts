@@ -47,8 +47,49 @@ const citeSchema = {
   ],
 };
 
+const retentionSchema = {
+  type: "object",
+  additionalProperties: false,
+  description: "Data retention policy and enforcement metadata.",
+  properties: {
+    period: { type: "string", minLength: 1, description: "ISO-8601 duration (e.g. P2Y, P90D) or policy (indefinite, session)." },
+    basis: { type: "string", minLength: 1, description: "Legal or business basis (e.g. GDPR consent, statutory tax retention)." },
+    mechanism: { type: "string", minLength: 1, description: "How data is expired (e.g. anonymise, hard-delete, archive)." },
+    job: { type: "string", minLength: 1, description: "Canonical job:... or handler:... enforcing this retention policy." },
+    summary: { type: "string" },
+    cite: citeSchema,
+  },
+};
+
+const dataClassesSchema = {
+  type: "array",
+  items: { type: "string", minLength: 1 },
+  description: "Data classification tags (e.g. pii, financial, auth-secret, public).",
+};
+
+const akaSchema = {
+  type: "array",
+  items: { type: "string", minLength: 1 },
+  description: "Human aliases, acronyms, and legacy names for search and discovery.",
+};
+
+const STEP_EFFECT_KEYS = ["read", "write", "call", "unresolved_call", "publish", "run", "wait", "return"] as const;
+
+const mutuallyExclusiveStepEffects = STEP_EFFECT_KEYS.map((effect) => ({
+  if: { required: [effect] },
+  then: {
+    not: {
+      anyOf: STEP_EFFECT_KEYS.filter((other) => other !== effect).map((other) => ({
+        required: [other],
+      })),
+    },
+  },
+}));
+
 export const workspacePointerSchema: AnySchema = {
   $id: "https://groundwork.local/schema/v1/workspace-pointer.schema.json",
+  title: "Workspace Pointer",
+  description: "Pointer file (.groundwork.yaml) locating the GroundWork workspace root.",
   type: "object",
   additionalProperties: false,
   required: ["schema_version", "id", "root"],
@@ -63,6 +104,8 @@ export const workspacePointerSchema: AnySchema = {
 
 export const workspaceFileSchema: AnySchema = {
   $id: "https://groundwork.local/schema/v1/workspace.schema.json",
+  title: "Workspace / Space Configuration",
+  description: "Root configuration (space.yaml or workspace.yaml) defining repos, teams, actors, and organisations.",
   type: "object",
   additionalProperties: false,
   required: ["schema_version", "id", "name"],
@@ -70,6 +113,8 @@ export const workspaceFileSchema: AnySchema = {
     schema_version: { const: 1 },
     id: { type: "string", minLength: 1 },
     name: { type: "string", minLength: 1 },
+    aka: akaSchema,
+    summary: { type: "string" },
     description: { type: "string" },
     private: { type: "boolean" },
     projects: { type: "array", items: { type: "string", minLength: 1 } },
@@ -93,6 +138,8 @@ export const workspaceFileSchema: AnySchema = {
 
 export const domainsFileSchema: AnySchema = {
   $id: "https://groundwork.local/schema/v1/domains.schema.json",
+  title: "Domains & Glossary",
+  description: "Business domain hierarchy and shared terminology glossary (domains.yaml).",
   type: "object",
   additionalProperties: false,
   required: ["schema_version", "domains"],
@@ -103,11 +150,31 @@ export const domainsFileSchema: AnySchema = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["id", "name", "purpose"],
+        required: ["id", "name"],
+        anyOf: [{ required: ["summary"] }, { required: ["purpose"] }],
         properties: {
           id: { type: "string", minLength: 1 },
           name: { type: "string", minLength: 1 },
+          aka: akaSchema,
+          parent: { type: "string", minLength: 1, description: "Optional parent domain ID (domain:<slug>)." },
+          summary: { type: "string", minLength: 1 },
           purpose: { type: "string", minLength: 1 },
+        },
+      },
+    },
+    glossary: {
+      type: "array",
+      description: "Domain vocabulary mapping human terms and acronyms to canonical GroundWork entities.",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["term", "definition"],
+        properties: {
+          term: { type: "string", minLength: 1 },
+          definition: { type: "string", minLength: 1 },
+          aka: akaSchema,
+          refers_to: { type: "string", minLength: 1, description: "Optional canonical entity ID (e.g. domain:leads)." },
+          system_id: { type: "string", minLength: 1 },
         },
       },
     },
@@ -116,15 +183,20 @@ export const domainsFileSchema: AnySchema = {
 
 export const systemFileSchema: AnySchema = {
   $id: "https://groundwork.local/schema/v1/system.schema.json",
+  title: "System",
+  description: "A logical system grouping components, stores, topics, and code homes (system.yaml).",
   type: "object",
   additionalProperties: false,
-  required: ["id", "name", "purpose", "mapped"],
+  required: ["id", "name", "mapped"],
+  anyOf: [{ required: ["summary"] }, { required: ["purpose"] }],
   properties: {
     id: { type: "string", minLength: 1 },
     name: { type: "string", minLength: 1 },
+    aka: akaSchema,
+    summary: { type: "string", minLength: 1 },
     purpose: { type: "string", minLength: 1 },
-    domain: { type: "string", minLength: 1 },
-    team: { type: "string", minLength: 1 },
+    domain: { type: "string", minLength: 1, description: "Canonical domain:<slug> reference." },
+    team: { type: "string", minLength: 1, description: "Canonical team:<slug> reference." },
     mapped: { type: "boolean" },
     runs_on: { type: "array", items: { type: "string", minLength: 1 } },
     homes: {
@@ -157,18 +229,23 @@ export const systemFileSchema: AnySchema = {
 
 export const componentFileSchema: AnySchema = {
   $id: "https://groundwork.local/schema/v1/component.schema.json",
+  title: "Component",
+  description: "A deployable service, application, or in-process module (component.yaml).",
   type: "object",
   additionalProperties: false,
   required: ["id", "name", "kind"],
   properties: {
     id: { type: "string", minLength: 1 },
     name: { type: "string", minLength: 1 },
+    aka: akaSchema,
     kind: { enum: ["service", "app", "module"] },
     form: { enum: ["web", "mobile", "admin", "cli", "library", "runtime", "tool"] },
     tech: { type: "string" },
     home: { type: "string" },
     depth: { enum: ["stub", "contract-only", "module-boundary", "full"] },
     infrastructure: { type: "boolean" },
+    supports: { type: "string", minLength: 1, description: "Parent component ID when this repo is a supporting repo (gitops/tests/infra)." },
+    role: { enum: ["gitops", "tests", "local-dev", "infra"] },
     group: { type: "string", minLength: 1 },
     uses: { type: "array", items: { type: "string", minLength: 1 } },
     depends_on: { type: "array", items: { type: "string", minLength: 1 } },
@@ -186,6 +263,7 @@ export const componentFileSchema: AnySchema = {
       },
     },
     invariants: { type: "array", items: { type: "string", minLength: 1 } },
+    summary: { type: "string" },
     does: { type: "string" },
     cites: { type: "array", items: citeSchema },
     triage: {
@@ -239,6 +317,8 @@ export const componentFileSchema: AnySchema = {
 
 export const contractsFileSchema: AnySchema = {
   $id: "https://groundwork.local/schema/v1/contracts.schema.json",
+  title: "Contracts",
+  description: "Component entrypoints and contracts: interfaces, subscriptions, jobs, interactions, and schemas (contracts.yaml).",
   type: "object",
   additionalProperties: false,
   properties: {
@@ -263,6 +343,7 @@ export const contractsFileSchema: AnySchema = {
               required: ["id"],
               properties: {
                 id: { type: "string", minLength: 1 },
+                name: { type: "string", description: "Native symbol name in source code (e.g. Controller.CreateLead)." },
                 method: { type: "string" },
                 path: { type: "string" },
                 field: { type: "string" },
@@ -292,17 +373,23 @@ export const contractsFileSchema: AnySchema = {
 
 export const storeFileSchema: AnySchema = {
   $id: "https://groundwork.local/schema/v1/store.schema.json",
+  title: "Store",
+  description: "A data store (database, cache, bucket, warehouse, managed SaaS store) with records, classification, and retention (stores/<id>.yaml).",
   type: "object",
   additionalProperties: false,
   required: ["id", "name", "form", "owner"],
   properties: {
     id: { type: "string", minLength: 1 },
     name: { type: "string", minLength: 1 },
+    aka: akaSchema,
     form: { enum: ["database", "cache", "bucket", "warehouse", "vector", "managed"] },
     tech: { type: "string" },
-    owner: { type: "string", minLength: 1 },
+    owner: { type: "string", minLength: 1, description: "Canonical component ID (service:/app:/component:) or 'unknown'." },
     owner_cites: { type: "array", items: citeSchema },
+    summary: { type: "string" },
     notes: { type: "string" },
+    data_classes: dataClassesSchema,
+    retention: retentionSchema,
     cites: { type: "array", items: citeSchema },
     records: { type: "array", items: { type: "object", required: ["id", "kind", "fields"] } },
   },
@@ -310,16 +397,22 @@ export const storeFileSchema: AnySchema = {
 
 export const topicFileSchema: AnySchema = {
   $id: "https://groundwork.local/schema/v1/topic.schema.json",
+  title: "Topic",
+  description: "An asynchronous event stream or message queue with message contracts (topics/<id>.yaml).",
   type: "object",
   additionalProperties: false,
   required: ["id", "name", "form", "owner"],
   properties: {
     id: { type: "string", minLength: 1 },
     name: { type: "string", minLength: 1 },
+    aka: akaSchema,
     form: { enum: ["stream", "queue"] },
     tech: { type: "string" },
-    owner: { type: "string", minLength: 1 },
+    owner: { type: "string", minLength: 1, description: "Canonical component ID (service:/app:/component:) or 'unknown'." },
     owner_cites: { type: "array", items: citeSchema },
+    summary: { type: "string" },
+    data_classes: dataClassesSchema,
+    retention: retentionSchema,
     cites: { type: "array", items: citeSchema },
     messages: {
       type: "array",
@@ -328,10 +421,13 @@ export const topicFileSchema: AnySchema = {
         required: ["id", "semantics"],
         properties: {
           id: { type: "string", minLength: 1 },
+          name: { type: "string", description: "Native event/topic message name." },
           payload: { type: "string" },
           key: { type: "string" },
           semantics: { enum: ["event", "command", "state"] },
           summary: { type: "string" },
+          data_classes: dataClassesSchema,
+          retention: retentionSchema,
           schema: { type: "object" },
           surface: { type: "string" },
           cites: { type: "array", items: citeSchema },
@@ -389,6 +485,8 @@ const handlerFailureSchema = {
 
 export const handlersFileSchema: AnySchema = {
   $id: "https://groundwork.local/schema/v1/handlers.schema.json",
+  title: "Handlers & Procedures",
+  description: "Execution logic tracing what happens when an endpoint, subscription, job, or interaction fires (handlers/*.yaml).",
   type: "object",
   additionalProperties: false,
   anyOf: [{ required: ["handlers"] }, { required: ["procedures"] }],
@@ -397,19 +495,21 @@ export const handlersFileSchema: AnySchema = {
       type: "object",
       additionalProperties: false,
       required: ["id"],
+      allOf: mutuallyExclusiveStepEffects,
       properties: {
         id: { type: "string", minLength: 1 },
-        say: { type: "string" },
-        does: { type: "string" },
+        say: { type: "string", description: "Human-readable description of what this step does." },
+        does: { type: "string", description: "Deprecated alias for 'say'." },
         when: { type: "string" },
         async: { type: "boolean" },
         causes: { type: "string" },
         cites: { type: "array", items: citeSchema },
-        read: { type: "string", minLength: 1 },
-        from: { type: "string", minLength: 1 },
-        write: { type: "string", minLength: 1 },
-        to: { type: "string", minLength: 1 },
-        call: { type: "string", minLength: 1 },
+        read: { type: "string", minLength: 1, description: "Canonical schema:<store>/<record> read by this step." },
+        from: { type: "string", minLength: 1, description: "Optional store:<id> (inferred from read schema if omitted)." },
+        write: { type: "string", minLength: 1, description: "Canonical schema:<store>/<record> written by this step." },
+        to: { type: "string", minLength: 1, description: "Optional store:<id> (inferred from write schema if omitted)." },
+        call: { type: "string", minLength: 1, description: "Canonical endpoint:... or external:<id> called by this step." },
+        instance: { type: "string", minLength: 1, description: "Optional deployed instance identifier for multi-org external APIs." },
         unresolved_call: {
           type: "object",
           additionalProperties: false,
@@ -419,8 +519,8 @@ export const handlersFileSchema: AnySchema = {
             gap_id: { type: "string", minLength: 1 },
           },
         },
-        publish: { type: "string", minLength: 1 },
-        run: { type: "string", minLength: 1 },
+        publish: { type: "string", minLength: 1, description: "Canonical message:<topic>/<id> published by this step." },
+        run: { type: "string", minLength: 1, description: "Canonical procedure:<component>/<id> invoked by this step." },
         wait: { type: "string", minLength: 1 },
         return: { anyOf: [{ type: "string" }, { type: "number" }] },
         if: { type: "string", minLength: 1 },
@@ -499,10 +599,13 @@ export const handlersFileSchema: AnySchema = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["id", "on", "summary", "steps"],
+        required: ["id", "summary", "steps"],
+        anyOf: [{ required: ["trigger"] }, { required: ["on"] }],
         properties: {
           id: { type: "string", minLength: 1 },
-          on: { type: "string", minLength: 1 },
+          trigger: { type: "string", minLength: 1, description: "Canonical trigger ref (endpoint:, subscription:, job:, interaction:, screen:)." },
+          on: { type: "string", minLength: 1, description: "Legacy alias for 'trigger' (avoid in YAML 1.1; use 'trigger')." },
+          status: { enum: ["scaffold", "traced", "verified"], description: "Modeling maturity: scaffold (untraced placeholder), traced, or verified." },
           summary: { type: "string", minLength: 1 },
           cite_base: { type: "string" },
           cites: { type: "array", items: citeSchema },
@@ -516,15 +619,19 @@ export const handlersFileSchema: AnySchema = {
 
 export const externalFileSchema: AnySchema = {
   $id: "https://groundwork.local/schema/v1/external.schema.json",
+  title: "External System",
+  description: "A third-party or out-of-space external system (externals/<id>/external.yaml).",
   type: "object",
   additionalProperties: false,
   required: ["id", "name", "summary"],
   properties: {
     id: { type: "string", minLength: 1 },
     name: { type: "string", minLength: 1 },
+    aka: akaSchema,
     organisation: { type: "string" },
     summary: { type: "string", minLength: 1 },
     doc_root: { type: "string" },
+    same_as: { type: "string", minLength: 1, description: "Optional canonical internal component ID if this external shadows an internally modeled component." },
   },
 };
 

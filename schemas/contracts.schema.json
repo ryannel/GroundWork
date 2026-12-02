@@ -1,0 +1,262 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://groundwork.local/schema/v1/contracts.schema.json",
+  "title": "Contracts",
+  "description": "Component entrypoints and contracts: interfaces, subscriptions, jobs, interactions, and schemas (contracts.yaml).",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "interfaces": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "known_from",
+          "entries"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "kind": {
+            "enum": [
+              "rest",
+              "graphql",
+              "grpc",
+              "sdk",
+              "websocket"
+            ]
+          },
+          "known_from": {
+            "enum": [
+              "implementation",
+              "declared-spec",
+              "consumer-observed",
+              "vendor-doc"
+            ]
+          },
+          "version": {
+            "type": "string"
+          },
+          "base_path": {
+            "type": "string"
+          },
+          "auth": {
+            "type": "string"
+          },
+          "pipeline": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Native symbol name in source code (e.g. Controller.CreateLead)."
+                },
+                "method": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "field": {
+                  "type": "string"
+                },
+                "signature": {
+                  "type": "string"
+                },
+                "rpc": {
+                  "type": "string"
+                },
+                "call": {
+                  "type": "string"
+                },
+                "summary": {
+                  "type": "string"
+                },
+                "auth": {
+                  "type": "string"
+                },
+                "idempotent": {
+                  "type": "boolean"
+                },
+                "request": {
+                  "type": "string"
+                },
+                "response": {
+                  "type": "string"
+                },
+                "surface": {
+                  "type": "string"
+                },
+                "errors": {
+                  "type": "array"
+                },
+                "cites": {
+                  "type": "array",
+                  "items": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "code"
+                        ],
+                        "properties": {
+                          "code": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "symbol": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "evidence"
+                        ],
+                        "properties": {
+                          "evidence": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "doc",
+                          "title",
+                          "retrieved_at"
+                        ],
+                        "properties": {
+                          "doc": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "title": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "section": {
+                            "type": "string"
+                          },
+                          "version": {
+                            "type": "string"
+                          },
+                          "retrieved_at": {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        }
+                      },
+                      {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "catalog",
+                          "source",
+                          "ref",
+                          "snapshot_at"
+                        ],
+                        "properties": {
+                          "catalog": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "source": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "ref": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "snapshot_at": {
+                            "type": "string",
+                            "minLength": 1
+                          },
+                          "digest": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "subscriptions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "message"
+        ]
+      }
+    },
+    "jobs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id"
+        ]
+      }
+    },
+    "interactions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "on",
+          "action"
+        ]
+      }
+    },
+    "schemas": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "fields"
+        ]
+      }
+    }
+  }
+}

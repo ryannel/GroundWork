@@ -333,7 +333,7 @@ describe("packages/core", () => {
     // 2. Modeled via handlers.yaml call step: 0 errors, 1 call edge, bound in completeness
     const modeledSpace = makeSpace({ modelCall: true });
     const modeledIdx = buildIndex(modeledSpace);
-    expect(modeledIdx.problems).toEqual([]);
+    expect(modeledIdx.problems.filter((p) => p.severity === "error")).toEqual([]);
     expect(modeledIdx.edges.some((e) => e.kind === "call" && e.to === "service:billing-api")).toBe(true);
     const modeledComp = computeCompleteness(modeledSpace).components.find((c) => c.component_id === "service:orders-api")!;
     const outboundFacet = modeledComp.facets.find((f) => f.facet === "outbound_calls")!;
@@ -341,8 +341,8 @@ describe("packages/core", () => {
     expect(outboundFacet.unaccounted).toEqual([]);
 
     // 3. Deferred triage still errors; non-deferred triage exempts
-    expect(buildIndex(makeSpace({ triageDisposition: "deferred" })).problems).toHaveLength(1);
-    expect(buildIndex(makeSpace({ triageDisposition: "dead_code" })).problems).toEqual([]);
+    expect(buildIndex(makeSpace({ triageDisposition: "deferred" })).problems.filter((p) => p.severity === "error")).toHaveLength(1);
+    expect(buildIndex(makeSpace({ triageDisposition: "dead_code" })).problems.filter((p) => p.severity === "error")).toEqual([]);
   });
 
   it("enforces scanned trigger closure (unmodeled_trigger), screen missing_handler, WS dedupe, and promotes via scaffold --write", () => {
