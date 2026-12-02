@@ -1,5 +1,7 @@
 # Groundwork
 
+**[Website](https://ryannel.github.io/GroundWork/)** · **[Live Demo](https://ryannel.github.io/GroundWork/demo/)**
+
 **Groundwork** is a local-first framework for building software at scale with AI agents and humans working together.
 
 Scan large collections of existing codebases to map their systems, contracts, data schemas, and relationships — or start greenfield — then use an interactive web UI to explore the architecture, vet AI-generated change plans, steer decisions, and execute them into production.
