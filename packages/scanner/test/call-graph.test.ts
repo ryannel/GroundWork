@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 describe("zero-build AST call graph, wrapper propagation, and DI resolution", () => {
-  it("builds TS cross-file call graph, propagates HTTP wrapper literal paths, and captures control flow", () => {
+  it("builds TS cross-file call graph, propagates HTTP wrapper literal paths, and captures control flow", async () => {
     const repo = makeTmpDir();
     fs.writeFileSync(
       path.join(repo, "package.json"),
@@ -68,7 +68,7 @@ export async function POST(req: Request) {
     );
 
     const outDir = path.join(repo, ".out");
-    const res = scanRepository(repo, { outDir });
+    const res = await scanRepository(repo, { outDir });
 
     expect(fs.existsSync(path.join(outDir, "call-graph.json"))).toBe(true);
 
@@ -113,7 +113,7 @@ export async function POST(req: Request) {
     expect(tryBody.some((n) => n.kind === "if")).toBe(true);
   });
 
-  it("resolves C# DI interface -> implementation edges and control flow without dotnet build", () => {
+  it("resolves C# DI interface -> implementation edges and control flow without dotnet build", async () => {
     const repo = makeTmpDir();
     fs.writeFileSync(path.join(repo, "Orders.csproj"), `<Project Sdk="Microsoft.NET.Sdk.Web"></Project>`);
     fs.mkdirSync(path.join(repo, "Clients"), { recursive: true });
@@ -160,7 +160,7 @@ public class OrdersController : ControllerBase {
 `,
     );
 
-    const res = scanRepository(repo);
+    const res = await scanRepository(repo);
 
     // DI interface edge resolved: OrdersController.CreateOrder -> PriceClient.GetPriceAsync
     expect(res.callGraph.edges).toEqual(
@@ -179,7 +179,7 @@ public class OrdersController : ControllerBase {
     expect(ctrlLogic?.some((n) => n.kind === "if")).toBe(true);
   });
 
-  it("extracts Salesforce Apex SOQL, DML, SObjectType describe, and Schedulable -> Batchable chains", () => {
+  it("extracts Salesforce Apex SOQL, DML, SObjectType describe, and Schedulable -> Batchable chains", async () => {
     const repo = makeTmpDir();
     fs.writeFileSync(path.join(repo, "sfdx-project.json"), JSON.stringify({ sourceApiVersion: "60.0" }));
     fs.mkdirSync(path.join(repo, "force-app/main/default/classes"), { recursive: true });
@@ -225,7 +225,7 @@ global class BatchableRetentionDateUpdate implements Database.Batchable<sObject>
       `@isTest private class RetentionDateCalculatorTest { @isTest static void testIt() { List<Lead> l = [SELECT Id FROM Lead]; } }`,
     );
 
-    const res = scanRepository(repo);
+    const res = await scanRepository(repo);
 
     // @isTest class is skipped
     expect(res.callGraph.symbols.some((s) => s.name === "RetentionDateCalculatorTest")).toBe(false);
@@ -262,7 +262,7 @@ global class BatchableRetentionDateUpdate implements Database.Batchable<sObject>
     );
   });
 
-  it("extracts Java/Spring DI call graphs, @Scheduled cron, Go, Python, Rust, Salesforce metadata, and K8s CronJobs", () => {
+  it("extracts Java/Spring DI call graphs, @Scheduled cron, Go, Python, Rust, Salesforce metadata, and K8s CronJobs", async () => {
     const repo = makeTmpDir();
     fs.mkdirSync(path.join(repo, "src/main/java/com/acme"), { recursive: true });
     fs.mkdirSync(path.join(repo, "cmd/worker"), { recursive: true });
@@ -390,7 +390,7 @@ spec:
 `,
     );
 
-    const res = scanRepository(repo);
+    const res = await scanRepository(repo);
     const allSurfaces = res.inventory.surfaces;
 
     // 1. Java DI edge + @Transactional + JPA + Kafka + @Scheduled cron
@@ -413,7 +413,7 @@ spec:
       expect.arrayContaining([expect.objectContaining({ kind: "http_call", target: "GET /api/v1/leads" })]),
     );
     expect(res.callGraph.logic_by_symbol[goFetch]).toEqual(
-      expect.arrayContaining([expect.objectContaining({ kind: "db_read", target: "db.QueryContext" })]),
+      expect.arrayContaining([expect.objectContaining({ kind: "db_read", target: "leads" })]),
     );
 
     // 3. Python relative import resolution + DB + HTTP
@@ -441,5 +441,164 @@ spec:
     const k8sJob = allSurfaces.find((s) => s.kind === "job" && s.surface_id === "job:nightly-retention-purge");
     expect(k8sJob?.details?.cron).toBe("0 3 * * *");
     expect(allSurfaces.some((s) => s.kind === "outbound_call" && s.details?.host === "billing.internal")).toBe(true);
+  });
+
+  it("handles Tree-sitter AST edge cases: multi-line Java, Kotlin expr-bodies, Python multi-line imports, Rust SQL macros, and C# DI disambiguation", async () => {
+    const repo = makeTmpDir();
+    const writeFile = (root: string, rel: string, content: string): void => {
+      const full = path.join(root, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+    };
+
+    // 1. Multi-line Java signature + catch type + raw SQL literal
+    writeFile(
+      repo,
+      "src/main/java/com/acme/BillingRepo.java",
+      `
+package com.acme;
+public class BillingRepo {
+  private final JdbcTemplate jdbc;
+  public void archiveInvoices(
+    String tenantId,
+    int retentionDays
+  ) {
+    try {
+      jdbc.execute("DELETE FROM archived_invoices WHERE tenant_id = ?");
+    } catch (SQLException ex) {
+      throw new IllegalStateException(ex);
+    }
+  }
+}
+`,
+    );
+
+    // 2. Kotlin expression-bodied function + primary constructor DI
+    writeFile(
+      repo,
+      "src/main/kotlin/com/acme/LeadService.kt",
+      `
+package com.acme
+class LeadRepo {
+  fun saveLead(id: String) = db.execute("INSERT INTO leads VALUES (1)")
+}
+class LeadService(private val repo: LeadRepo) {
+  fun create(id: String) = repo.saveLead(id)
+}
+`,
+    );
+
+    // 3. Python multi-line from-import + except type + SQL literal
+    writeFile(
+      repo,
+      "pyapp/store.py",
+      `
+def purge_records(cur):
+    try:
+        cur.execute("UPDATE customer_pii SET email = NULL")
+    except ValueError as e:
+        raise RuntimeError(e)
+`,
+    );
+    writeFile(
+      repo,
+      "pyapp/runner.py",
+      `
+from pyapp.store import (
+    purge_records,
+)
+
+def run_cleanup(cur):
+    purge_records(cur)
+`,
+    );
+
+    // 4. Rust sqlx::query! macro SQL extraction
+    writeFile(
+      repo,
+      "rustapp/src/purge.rs",
+      `
+pub struct PurgeJob;
+impl PurgeJob {
+    pub async fn run(&self) {
+        sqlx::query!("DELETE FROM session_tokens WHERE expired = true");
+    }
+}
+`,
+    );
+
+    // 5. C# DI container disambiguation (AddScoped<IPaymentGateway, StripeGateway>) + expression-bodied method
+    writeFile(
+      repo,
+      "dotnet/Program.cs",
+      `
+public class Startup {
+  public void Configure(IServiceCollection services) {
+    services.AddScoped<IPaymentGateway, StripeGateway>();
+  }
+}
+public interface IPaymentGateway { void Charge(string id); }
+public class MockGateway : IPaymentGateway {
+  public void Charge(string id) { }
+}
+public class StripeGateway : IPaymentGateway {
+  public void Charge(string id) {
+    _db.Execute("INSERT INTO payment_ledger VALUES (1)");
+  }
+}
+public class CheckoutController {
+  private readonly IPaymentGateway _gateway;
+  public void Pay(string id) => _gateway.Charge(id);
+}
+`,
+    );
+
+    const res = await scanRepository(repo);
+
+    // Java multi-line signature + catch(SQLException) + SQL table ref
+    const javaArch = "src/main/java/com/acme/BillingRepo.java::BillingRepo.archiveInvoices";
+    expect(res.callGraph.symbols.some((s) => s.id === javaArch)).toBe(true);
+    const javaTry = res.callGraph.logic_by_symbol[javaArch]?.find((n) => n.kind === "try");
+    expect(javaTry?.condition).toBe("catch(SQLException)");
+    expect(javaTry?.then).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "db_write", target: "archived_invoices" })]),
+    );
+
+    // Kotlin expression-bodied function + DI edge + SQL table ref
+    const ktCreate = "src/main/kotlin/com/acme/LeadService.kt::LeadService.create";
+    const ktSave = "src/main/kotlin/com/acme/LeadService.kt::LeadRepo.saveLead";
+    expect(res.callGraph.edges).toEqual(
+      expect.arrayContaining([expect.objectContaining({ from_symbol: ktCreate, to_symbol: ktSave })]),
+    );
+    expect(res.callGraph.logic_by_symbol[ktSave]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "db_write", target: "leads" })]),
+    );
+
+    // Python multi-line import edge + except(ValueError) + SQL table ref
+    const pyRun = "pyapp/runner.py::run_cleanup";
+    const pyPurge = "pyapp/store.py::purge_records";
+    expect(res.callGraph.edges).toEqual(
+      expect.arrayContaining([expect.objectContaining({ from_symbol: pyRun, to_symbol: pyPurge })]),
+    );
+    const pyTry = res.callGraph.logic_by_symbol[pyPurge]?.find((n) => n.kind === "try");
+    expect(pyTry?.condition).toBe("except(ValueError)");
+    expect(pyTry?.then).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "db_write", target: "customer_pii" })]),
+    );
+
+    // Rust sqlx::query! macro -> concrete table ref
+    expect(res.callGraph.logic_by_symbol["rustapp/src/purge.rs::PurgeJob.run"]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "db_write", target: "session_tokens" })]),
+    );
+
+    // C# DI container disambiguation: CheckoutController.Pay -> StripeGateway.Charge (NOT MockGateway)
+    const csPay = "dotnet/Program.cs::CheckoutController.Pay";
+    const csStripe = "dotnet/Program.cs::StripeGateway.Charge";
+    expect(res.callGraph.edges).toEqual(
+      expect.arrayContaining([expect.objectContaining({ from_symbol: csPay, to_symbol: csStripe })]),
+    );
+    expect(res.callGraph.logic_by_symbol[csStripe]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "db_write", target: "payment_ledger" })]),
+    );
   });
 });

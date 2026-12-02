@@ -8,6 +8,7 @@ import type {
   SurfaceRecord,
 } from "@groundwork/schema";
 import { resolvePackageRoot } from "./package-roots.js";
+import { parseWithTreeSitter } from "./tree-sitter.js";
 import { apexCallGraphExtractor } from "./call-graph/extract-apex.js";
 import { csharpCallGraphExtractor } from "./call-graph/extract-csharp.js";
 import { goCallGraphExtractor } from "./call-graph/extract-go.js";
@@ -59,6 +60,7 @@ export function buildCallGraphEvidence(
   const wrappers: HttpWrapperDef[] = [];
   const logicBySymbol: Record<string, CallGraphLogicNode[]> = {};
   const importsByFile = new Map<string, FileImports>();
+  const diRegistrations = new Map<string, string[]>();
 
   for (let fi = 0; fi < allFiles.length; fi++) {
     const absFile = path.isAbsolute(allFiles[fi]!) ? allFiles[fi]! : path.join(absRepo, allFiles[fi]!);
@@ -71,12 +73,26 @@ export function buildCallGraphEvidence(
     if (!content) continue;
     const pkgRoot = resolvePackageRoot(relFile, packageRoots);
 
-    const res = extractor.extract({ relFile, content, pkgRoot, fileSet, surfaceIdx });
-    symbols.push(...res.symbols);
-    rawEdges.push(...res.edges);
-    wrappers.push(...res.wrappers);
-    Object.assign(logicBySymbol, res.logic);
-    if (res.imports) importsByFile.set(relFile, res.imports);
+    const tree = parseWithTreeSitter(ext, content);
+    try {
+      const res = extractor.extract({ relFile, content, pkgRoot, fileSet, surfaceIdx, tree });
+      symbols.push(...res.symbols);
+      rawEdges.push(...res.edges);
+      wrappers.push(...res.wrappers);
+      Object.assign(logicBySymbol, res.logic);
+      if (res.imports) importsByFile.set(relFile, res.imports);
+      if (res.diRegistrations) {
+        for (const [iface, impls] of res.diRegistrations.entries()) {
+          const list = diRegistrations.get(iface) ?? [];
+          for (const impl of impls) {
+            if (!list.includes(impl)) list.push(impl);
+          }
+          diRegistrations.set(iface, list);
+        }
+      }
+    } finally {
+      tree?.delete();
+    }
   }
 
   return resolveCallGraph({
@@ -89,5 +105,6 @@ export function buildCallGraphEvidence(
     wrappers,
     logicBySymbol,
     importsByFile,
+    diRegistrations,
   });
 }

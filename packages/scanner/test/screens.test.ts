@@ -31,7 +31,7 @@ afterEach(() => {
 });
 
 describe("buildScreenBlueprints", () => {
-  it("extracts layout groups, breadcrumbs, tabs, overlays, nav links via barrel hooks, and API calls", () => {
+  it("extracts layout groups, breadcrumbs, tabs, overlays, nav links via barrel hooks, and API calls", async () => {
     const dir = makeTempRepo({
       "package.json": JSON.stringify({ name: "demo-ui", dependencies: { next: "14.2.0", react: "18.3.0" } }),
       "src/app/layout.tsx": `export default function RootLayout({ children }: any) { return <html><body>{children}</body></html>; }`,
@@ -80,7 +80,7 @@ describe("buildScreenBlueprints", () => {
       `,
     });
 
-    const res = scanRepository(dir);
+    const res = await scanRepository(dir);
     expect(res.screens.screens.length).toBe(2);
 
     const offers = res.screens.screens.find((s) => s.route === "/offers/{marketId}")!;

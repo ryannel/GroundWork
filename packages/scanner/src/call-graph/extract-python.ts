@@ -1,10 +1,17 @@
 import path from "node:path";
+import type Parser from "web-tree-sitter";
 import type {
   CallGraphEdge,
   CallGraphLogicNode,
   CallGraphSymbol,
   HttpWrapperDef,
 } from "@groundwork/schema";
+import {
+  extractSqlTableRefs,
+  nodeEndLine,
+  nodeStartLine,
+  unquoteAstString,
+} from "../tree-sitter.js";
 import {
   extractHttpPathFromLiteral,
   extractLiteralCallArgs,
@@ -359,10 +366,340 @@ function extractPythonFile(
   return { symbols, edges, wrappers, logic, imports };
 }
 
+const PY_DB_READ_METHODS = new Set([
+  "query", "select", "execute", "scalar", "scalars", "fetchall", "fetchone", "fetchmany",
+  "filter", "filter_by", "all", "first", "one", "one_or_none", "get_or_404", "find", "find_one",
+]);
+const PY_DB_WRITE_METHODS = new Set([
+  "add", "add_all", "merge", "delete", "commit", "flush", "create", "update",
+  "bulk_create", "bulk_update", "save", "insert_one", "insert_many", "update_one", "delete_one",
+]);
+const PY_HTTP_METHODS = new Set(["get", "post", "put", "patch", "delete", "request"]);
+const PY_PUBLISH_METHODS = new Set(["publish", "produce", "send", "send_message", "delay", "apply_async", "enqueue"]);
+const PY_IGNORED_RECEIVERS = new Set(["logger", "logging", "json", "os", "sys", "re", "datetime", "time", "math"]);
+
+function extractPyAstStringArgs(argList: Parser.SyntaxNode | null | undefined): (string | null)[] {
+  if (!argList) return [];
+  const out: (string | null)[] = [];
+  for (const child of argList.namedChildren) {
+    const val = child.type === "keyword_argument" ? child.childForFieldName("value") : child;
+    if (val?.type === "string" || val?.type === "concatenated_string") {
+      out.push(unquoteAstString(val.text));
+    } else {
+      out.push(null);
+    }
+  }
+  return out;
+}
+
+function walkPythonAstNodes(
+  node: Parser.SyntaxNode,
+  relFile: string,
+  symId: string,
+  surfaceIdx: FileSurfaceIndex,
+  edges: CallGraphEdge[],
+  depth: number,
+): CallGraphLogicNode[] {
+  if (depth > 12) return [];
+  const out: CallGraphLogicNode[] = [];
+
+  for (const child of node.namedChildren) {
+    const t = child.type;
+    const lineNo = nodeStartLine(child);
+
+    if (t === "if_statement") {
+      const cond = child.childForFieldName("condition");
+      const consequence = child.childForFieldName("consequence");
+      const thenNodes = consequence
+        ? walkPythonAstNodes(consequence, relFile, symId, surfaceIdx, edges, depth + 1)
+        : [];
+      const elseNodes: CallGraphLogicNode[] = [];
+      for (const alt of child.namedChildren) {
+        if (alt.type === "elif_clause" || alt.type === "else_clause") {
+          const altBody = alt.childForFieldName("consequence") ?? alt.childForFieldName("body");
+          if (altBody) elseNodes.push(...walkPythonAstNodes(altBody, relFile, symId, surfaceIdx, edges, depth + 1));
+        }
+      }
+      if (thenNodes.length > 0 || elseNodes.length > 0) {
+        out.push({
+          kind: "if",
+          line: lineNo,
+          condition: (cond?.text ?? "condition").replace(/\s+/g, " ").slice(0, 80),
+          ...(thenNodes.length > 0 ? { then: thenNodes } : {}),
+          ...(elseNodes.length > 0 ? { else: elseNodes } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (t === "try_statement") {
+      const tryBody = child.childForFieldName("body");
+      const tryNodes = tryBody
+        ? walkPythonAstNodes(tryBody, relFile, symId, surfaceIdx, edges, depth + 1)
+        : [];
+      const catchNodes: CallGraphLogicNode[] = [];
+      const catchTypes: string[] = [];
+      for (const sub of child.namedChildren) {
+        if (sub.type === "except_clause") {
+          const exType = sub.namedChildren.find((c) => c.type !== "block");
+          if (exType) {
+            const m = exType.text.match(/\b([A-Z][A-Za-z0-9_]*)\b/);
+            if (m) catchTypes.push(m[1]!);
+          }
+          const subBody = sub.namedChildren.find((c) => c.type === "block");
+          if (subBody) catchNodes.push(...walkPythonAstNodes(subBody, relFile, symId, surfaceIdx, edges, depth + 1));
+        }
+      }
+      if (tryNodes.length > 0 || catchNodes.length > 0) {
+        out.push({
+          kind: "try",
+          line: lineNo,
+          ...(catchTypes.length > 0 ? { condition: `except(${catchTypes.join(" | ")})` } : {}),
+          ...(tryNodes.length > 0 ? { then: tryNodes } : {}),
+          ...(catchNodes.length > 0 ? { else: catchNodes } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (t === "for_statement" || t === "while_statement") {
+      const body = child.childForFieldName("body");
+      const cond = child.childForFieldName("right") ?? child.childForFieldName("condition");
+      const bodyNodes = body
+        ? walkPythonAstNodes(body, relFile, symId, surfaceIdx, edges, depth + 1)
+        : [];
+      if (bodyNodes.length > 0) {
+        out.push({
+          kind: "each",
+          line: lineNo,
+          condition: (cond?.text ?? "loop").replace(/\s+/g, " ").slice(0, 80),
+          then: bodyNodes,
+        });
+      }
+      continue;
+    }
+
+    if (t === "raise_statement") {
+      const m = child.text.match(/^raise\s+([A-Za-z0-9_]+)/);
+      out.push({ kind: "throw", line: lineNo, condition: m ? m[1]! : "Exception" });
+      continue;
+    }
+
+    if (t === "call") {
+      const fnNode = child.childForFieldName("function");
+      const argsNode = child.childForFieldName("arguments");
+      const argLits = extractPyAstStringArgs(argsNode);
+
+      let fullReceiver: string | undefined;
+      let receiver: string | undefined;
+      let method: string | undefined;
+      if (fnNode?.type === "attribute") {
+        const obj = fnNode.childForFieldName("object");
+        const attr = fnNode.childForFieldName("attribute");
+        method = attr?.text;
+        fullReceiver = obj?.text;
+        if (obj?.type === "identifier") {
+          receiver = obj.text;
+        } else if (obj?.type === "attribute") {
+          receiver = obj.childForFieldName("attribute")?.text ?? obj.text;
+        }
+      } else if (fnNode?.type === "identifier") {
+        method = fnNode.text;
+      }
+
+      if (method) {
+        const outSurf = findSurfaceOnLine(surfaceIdx, relFile, lineNo, ["outbound_call"]);
+        if (outSurf) {
+          const httpMethod = String(outSurf.details?.method ?? "HTTP");
+          const urlPath = String(outSurf.details?.path ?? outSurf.details?.url ?? "");
+          if (!out.some((n) => n.kind === "http_call" && n.line === lineNo && n.surface_id === outSurf.surface_id)) {
+            out.push({ kind: "http_call", line: lineNo, target: `${httpMethod} ${urlPath}`.trim(), surface_id: outSurf.surface_id });
+          }
+        } else if (fullReceiver && /(?:requests|httpx|aiohttp|client|session|http)/i.test(fullReceiver) && PY_HTTP_METHODS.has(method)) {
+          const urlLit = argLits.find((a) => a && (a.startsWith("/") || a.startsWith("http")));
+          if (urlLit) {
+            const parsed = extractHttpPathFromLiteral(urlLit);
+            if (parsed) {
+              const httpMethod = inferMethodFromName(method) ?? "HTTP";
+              out.push({ kind: "http_call", line: lineNo, target: `${httpMethod} ${parsed.path}` });
+            }
+          }
+        }
+
+        if (fullReceiver && PY_PUBLISH_METHODS.has(method)) {
+          const topic = argLits[0] ?? fullReceiver;
+          const topicSurf = findSurfaceOnLine(surfaceIdx, relFile, lineNo, ["topic"]);
+          out.push({
+            kind: "publish",
+            line: lineNo,
+            target: topic,
+            ...(topicSurf ? { surface_id: topicSurf.surface_id } : {}),
+          });
+        }
+
+        // Static SQL literal extraction (psycopg, sqlite3, sqlalchemy text/execute)
+        let emittedSql = false;
+        for (const lit of argLits) {
+          if (!lit) continue;
+          for (const ref of extractSqlTableRefs(lit)) {
+            out.push({ kind: ref.op, line: lineNo, target: ref.table });
+            emittedSql = true;
+          }
+        }
+
+        if (!emittedSql && fullReceiver && /(?:db|session|cursor|cur|conn|objects|repo|store|collection|model)/i.test(fullReceiver)) {
+          if (PY_DB_WRITE_METHODS.has(method)) {
+            out.push({ kind: "db_write", line: lineNo, target: `${fullReceiver}.${method}` });
+          } else if (PY_DB_READ_METHODS.has(method)) {
+            out.push({ kind: "db_read", line: lineNo, target: `${fullReceiver}.${method}` });
+          }
+        }
+
+        if (!PY_KEYWORDS.has(method) && !PY_STDLIB_METHODS.has(method) && !(receiver && PY_IGNORED_RECEIVERS.has(receiver))) {
+          const toName = receiver ? `${receiver}.${method}` : method;
+          edges.push({
+            from_symbol: symId,
+            to_name: toName,
+            file: relFile,
+            line: lineNo,
+            ...(argLits.some((a) => a !== null) ? { arg_literals: argLits } : {}),
+          });
+          out.push({ kind: "call", line: lineNo, target: toName });
+        }
+      }
+
+      if (argsNode) {
+        out.push(...walkPythonAstNodes(argsNode, relFile, symId, surfaceIdx, edges, depth + 1));
+      }
+      continue;
+    }
+
+    if (t === "class_definition" || t === "function_definition") continue;
+
+    if (child.namedChildCount > 0) {
+      out.push(...walkPythonAstNodes(child, relFile, symId, surfaceIdx, edges, depth + 1));
+    }
+  }
+
+  return out;
+}
+
+function extractPythonFromTree(
+  tree: Parser.Tree,
+  relFile: string,
+  pkgRoot: string,
+  fileSet: ReadonlySet<string>,
+  surfaceIdx: FileSurfaceIndex,
+): FileExtractionResult {
+  const symbols: CallGraphSymbol[] = [];
+  const edges: CallGraphEdge[] = [];
+  const wrappers: HttpWrapperDef[] = [];
+  const logic: Record<string, CallGraphLogicNode[]> = {};
+  const imports: FileImports = { named: new Map() };
+
+  // Pass A: collect single-line and multi-line `from ... import (...)`
+  for (const top of tree.rootNode.namedChildren) {
+    if (top.type === "import_from_statement") {
+      const modNode = top.childForFieldName("module_name") ?? top.namedChildren[0];
+      const modText = modNode?.text;
+      if (!modText) continue;
+      const targetFile = resolvePythonImport(relFile, modText, fileSet);
+      if (!targetFile) continue;
+      for (let i = 1; i < top.namedChildCount; i++) {
+        const spec = top.namedChild(i);
+        if (!spec || spec === modNode) continue;
+        if (spec.type === "aliased_import") {
+          const orig = spec.childForFieldName("name")?.text;
+          const alias = spec.childForFieldName("alias")?.text ?? orig;
+          if (orig && alias) imports.named.set(alias, { fromFile: targetFile, importedName: orig });
+        } else if (spec.type === "dotted_name" || spec.type === "identifier") {
+          const orig = spec.text;
+          imports.named.set(orig, { fromFile: targetFile, importedName: orig });
+        }
+      }
+    }
+  }
+
+  function unwrapDecorated(node: Parser.SyntaxNode): Parser.SyntaxNode {
+    if (node.type === "decorated_definition") {
+      return node.childForFieldName("definition") ?? node.namedChildren[node.namedChildCount - 1] ?? node;
+    }
+    return node;
+  }
+
+  // Pass B: classes, methods, and top-level functions
+  for (const rawTop of tree.rootNode.namedChildren) {
+    const top = unwrapDecorated(rawTop);
+    if (top.type === "class_definition") {
+      const className = top.childForFieldName("name")?.text;
+      const body = top.childForFieldName("body");
+      if (!className || !body) continue;
+      const superNode = top.childForFieldName("superclasses");
+      const impls = superNode
+        ? superNode.namedChildren
+            .map((c) => c.text.trim())
+            .filter((s) => /^[A-Z][A-Za-z0-9_]*$/.test(s))
+        : [];
+      symbols.push({
+        id: `${relFile}::${className}`,
+        name: className,
+        kind: "class",
+        file: relFile,
+        lines: [nodeStartLine(rawTop), nodeEndLine(rawTop)],
+        package_root: pkgRoot,
+        exported: !className.startsWith("_"),
+        ...(impls.length > 0 ? { implements: impls } : {}),
+      });
+
+      for (const rawMember of body.namedChildren) {
+        const member = unwrapDecorated(rawMember);
+        if (member.type !== "function_definition") continue;
+        const mName = member.childForFieldName("name")?.text;
+        const mBody = member.childForFieldName("body");
+        if (!mName || !mBody) continue;
+        const symId = `${relFile}::${className}.${mName}`;
+        symbols.push({
+          id: symId,
+          name: mName,
+          kind: "method",
+          parent_class: className,
+          file: relFile,
+          lines: [nodeStartLine(rawMember), nodeEndLine(rawMember)],
+          package_root: pkgRoot,
+          exported: !mName.startsWith("_"),
+        });
+        const bodyNodes = walkPythonAstNodes(mBody, relFile, symId, surfaceIdx, edges, 0);
+        if (bodyNodes.length > 0) logic[symId] = bodyNodes;
+      }
+    } else if (top.type === "function_definition") {
+      const fnName = top.childForFieldName("name")?.text;
+      const fnBody = top.childForFieldName("body");
+      if (!fnName || !fnBody) continue;
+      const symId = `${relFile}::${fnName}`;
+      symbols.push({
+        id: symId,
+        name: fnName,
+        kind: "function",
+        file: relFile,
+        lines: [nodeStartLine(rawTop), nodeEndLine(rawTop)],
+        package_root: pkgRoot,
+        exported: !fnName.startsWith("_"),
+      });
+      const bodyNodes = walkPythonAstNodes(fnBody, relFile, symId, surfaceIdx, edges, 0);
+      if (bodyNodes.length > 0) logic[symId] = bodyNodes;
+    }
+  }
+
+  return { symbols, edges, wrappers, logic, imports };
+}
+
 export const pythonCallGraphExtractor: LanguageCallGraphExtractor = {
   id: "python",
   extensions: new Set([".py"]),
   extract(ctx: FileExtractionContext): FileExtractionResult {
+    if (ctx.tree) {
+      return extractPythonFromTree(ctx.tree, ctx.relFile, ctx.pkgRoot, ctx.fileSet, ctx.surfaceIdx);
+    }
     return extractPythonFile(ctx.relFile, ctx.content, ctx.pkgRoot, ctx.fileSet, ctx.surfaceIdx);
   },
 };

@@ -26,6 +26,7 @@ import { extractHeuristicSurfaces } from "./heuristics.js";
 import { detectPackageRoots, walkFiles } from "./package-roots.js";
 import { buildScreenBlueprints } from "./screens.js";
 import { buildStructureEvidence } from "./structure.js";
+import { ensureTreeSitterLanguages } from "./tree-sitter.js";
 
 export const SCANNER_VERSION = "0.4.0-screens";
 
@@ -53,7 +54,7 @@ function sortSurfaces(surfaces: SurfaceRecord[]): SurfaceRecord[] {
   );
 }
 
-export function scanRepository(repoDir: string, options: ScanOptions = {}): ScanResult {
+export async function scanRepository(repoDir: string, options: ScanOptions = {}): Promise<ScanResult> {
   const absRepo = path.resolve(repoDir);
   if (!fs.existsSync(absRepo)) {
     throw new Error(`Repository path does not exist: ${absRepo}`);
@@ -63,6 +64,10 @@ export function scanRepository(repoDir: string, options: ScanOptions = {}): Scan
   const git = readGitPin(absRepo);
   const allFiles = walkFiles(absRepo);
   const package_roots = detectPackageRoots(absRepo, allFiles, git.repo_name, git.submodules);
+
+  // Lazily initialize Tree-sitter grammars only for extensions actually present in this repo
+  const presentExts = new Set(allFiles.map((f) => path.extname(f).toLowerCase()));
+  const treeSitterWarnings = await ensureTreeSitterLanguages(presentExts);
 
   const repository: RepositoryPin = {
     schema_version: 1,
@@ -95,7 +100,7 @@ export function scanRepository(repoDir: string, options: ScanOptions = {}): Scan
   const declarative = extractDeclarativeSurfaces(absRepo, allFiles, package_roots);
   const heuristics = extractHeuristicSurfaces(absRepo, allFiles, package_roots, readFileCached);
   const initialSurfaces = [...declarative, ...heuristics];
-  const { callGraph, propagatedOutbounds, resolvedWrapperFiles } = buildCallGraphEvidence(
+  const { callGraph, propagatedOutbounds, resolvedWrapperSpans } = buildCallGraphEvidence(
     absRepo,
     allFiles,
     package_roots,
@@ -105,11 +110,16 @@ export function scanRepository(repoDir: string, options: ScanOptions = {}): Scan
     initialSurfaces,
     readFileCached,
   );
-  // Drop dynamic-only wrapper surfaces whose call sites were resolved concretely via AST propagation
+  // Drop only dynamic wrapper surfaces whose specific wrapper span was resolved via AST call-site propagation
+  const isCoveredByResolvedWrapper = (s: SurfaceRecord): boolean => {
+    if (s.kind !== "outbound_call" || s.details?.dynamic !== true) return false;
+    const line = s.lines?.[0];
+    return resolvedWrapperSpans.some(
+      (span) => span.file === s.file && (line === undefined || (line >= span.startLine && line <= span.endLine)),
+    );
+  };
   const mergedSurfaces = [
-    ...initialSurfaces.filter(
-      (s) => !(s.kind === "outbound_call" && s.details?.dynamic === true && resolvedWrapperFiles.has(s.file)),
-    ),
+    ...initialSurfaces.filter((s) => !isCoveredByResolvedWrapper(s)),
     ...propagatedOutbounds,
   ];
   const attributed = mergedSurfaces.map((s) => {
@@ -170,7 +180,7 @@ export function scanRepository(repoDir: string, options: ScanOptions = {}): Scan
   fileCache.clear();
 
   // Compute deterministic scan quality red-flag warnings (zero LLM)
-  const warnings: string[] = [];
+  const warnings: string[] = [...treeSitterWarnings];
   if (git.sparse_checkout) {
     warnings.push(
       "git core.sparsecheckout is enabled — many packages may have 0 source files on disk. Run `git sparse-checkout disable` to scan the full repository.",

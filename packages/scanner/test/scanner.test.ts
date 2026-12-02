@@ -5,13 +5,13 @@ import { describe, expect, it } from "vitest";
 import { checkCiteAnchors, normalizeRouteKey, scanRepository } from "../src/index.js";
 
 describe("packages/scanner", () => {
-  it("normalizes path parameters across OpenAPI, Express/Chi, and Flask styles", () => {
+  it("normalizes path parameters across OpenAPI, Express/Chi, and Flask styles", async () => {
     expect(normalizeRouteKey("get", "/v1/orders/{orderId}/")).toBe("GET /v1/orders/{}");
     expect(normalizeRouteKey("GET", "/v1/orders/:id")).toBe("GET /v1/orders/{}");
     expect(normalizeRouteKey("post", "/v1/orders/<int:id>")).toBe("POST /v1/orders/{}");
   });
 
-  it("resolves Python HTTP calls using same-scope literal URLs without guessing reassigned values", () => {
+  it("resolves Python HTTP calls using same-scope literal URLs without guessing reassigned values", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-python-url-"));
     try {
       fs.writeFileSync(path.join(tmp, "pyproject.toml"), '[project]\nname = "client"\n');
@@ -39,7 +39,7 @@ describe("packages/scanner", () => {
         "        requests.get(url)",
       ].join("\n"));
 
-      const outbounds = scanRepository(tmp).inventory.surfaces.filter((s) => s.extractor === "python-http-client");
+      const outbounds = (await scanRepository(tmp)).inventory.surfaces.filter((s) => s.extractor === "python-http-client");
       expect(outbounds.find((s) => s.lines?.[0] === 4)?.details).toEqual({
         method: "POST",
         path: "/api/graphql",
@@ -58,7 +58,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("scans a synthetic polyglot repo, cross-checks OpenAPI vs code, and detects moved/changed cite anchors", () => {
+  it("scans a synthetic polyglot repo, cross-checks OpenAPI vs code, and detects moved/changed cite anchors", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-scan-test-"));
     try {
       fs.mkdirSync(path.join(tmp, "services/api"), { recursive: true });
@@ -91,7 +91,7 @@ describe("packages/scanner", () => {
         }),
       );
 
-      const result = scanRepository(tmp);
+      const result = await scanRepository(tmp);
       expect(result.repository.package_roots).toHaveLength(1);
       expect(result.repository.package_roots[0]!.language).toBe("go");
       expect(result.repository.package_roots[0]!.capabilities.interfaces).toBe("supported");
@@ -115,7 +115,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("extracts routes and outbound calls across Rust, Go, Java, C#, TypeScript (Orval + dynamic), and Python", () => {
+  it("extracts routes and outbound calls across Rust, Go, Java, C#, TypeScript (Orval + dynamic), and Python", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-polyglot-"));
     try {
       // 1. Rust (axum + reqwest)
@@ -187,7 +187,7 @@ describe("packages/scanner", () => {
         '@app.post("/ml/infer")\ndef infer():\n    httpx.post("https://core/v1/callbacks")\n',
       );
 
-      const res = scanRepository(tmp);
+      const res = await scanRepository(tmp);
       const langs = new Set(res.repository.package_roots.map((p) => p.language));
       expect(langs).toEqual(new Set(["rust", "java", "csharp", "typescript", "python"]));
 
@@ -216,7 +216,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("extracts client OpenAPI specs in provider/proxy dirs, @hey-api/openapi-ts sdk.gen.ts, and mappersmith resources", () => {
+  it("extracts client OpenAPI specs in provider/proxy dirs, @hey-api/openapi-ts sdk.gen.ts, and mappersmith resources", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-clients-"));
     try {
       // 1. Client OpenAPI spec without 'openapi'/'swagger' in filename under Providers/
@@ -263,7 +263,7 @@ describe("packages/scanner", () => {
         ].join("\n"),
       );
 
-      const res = scanRepository(tmp);
+      const res = await scanRepository(tmp);
       const outbounds = res.inventory.surfaces.filter((s) => s.kind === "outbound_call");
 
       // Provider OpenAPI spec emitted as outbound_call (not served route)
@@ -291,7 +291,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("extracts .NET EF Core tables, appsettings Kafka topics, MassTransit/ServiceBus/RabbitMQ/Hangfire surfaces", () => {
+  it("extracts .NET EF Core tables, appsettings Kafka topics, MassTransit/ServiceBus/RabbitMQ/Hangfire surfaces", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-dotnet-"));
     try {
       fs.mkdirSync(path.join(tmp, "Persistence/Migrations"), { recursive: true });
@@ -371,7 +371,7 @@ describe("packages/scanner", () => {
         ].join("\n"),
       );
 
-      const res = scanRepository(tmp);
+      const res = await scanRepository(tmp);
       const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
 
       // EF Core: snapshot table kept, historical dropped table skipped, PascalCase DbSet suppressed in Persistence, DbSet kept in Snowflake
@@ -395,7 +395,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("extracts appsettings.json HTTP clients, .nswag clients, and Apollo router.yaml subgraphs", () => {
+  it("extracts appsettings.json HTTP clients, .nswag clients, and Apollo router.yaml subgraphs", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-clients-"));
     try {
       fs.writeFileSync(
@@ -418,7 +418,7 @@ describe("packages/scanner", () => {
         `override_subgraph_url:\n  pricing: http://pricing-dgs:4000/graphql\n`,
       );
 
-      const res = scanRepository(tmp);
+      const res = await scanRepository(tmp);
       const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
       expect(ids.has("outbound:HTTP:gpe-price.weu-qa.example.com/")).toBe(true);
       expect(ids.has("outbound:HTTP:disco.weu-qa.example.com/query/")).toBe(true);
@@ -429,7 +429,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("handles JSONC appsettings, Directory.Packages.props, SignalR, MapGroup, Mongo/Cosmos, Azure Functions, and mixed EF Core DbSets", () => {
+  it("handles JSONC appsettings, Directory.Packages.props, SignalR, MapGroup, Mongo/Cosmos, Azure Functions, and mixed EF Core DbSets", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-dotnet-adv-"));
     try {
       fs.mkdirSync(path.join(tmp, "Api"), { recursive: true });
@@ -469,7 +469,7 @@ describe("packages/scanner", () => {
         ].join("\n"),
       );
 
-      const res = scanRepository(tmp);
+      const res = await scanRepository(tmp);
       const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
       const apiPkg = res.repository.package_roots.find((p) => p.path === "Api");
 
@@ -493,7 +493,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("extracts Java/Spring, Go Watermill/multiline HTTP, and Python multiline routes & Kafka", () => {
+  it("extracts Java/Spring, Go Watermill/multiline HTTP, and Python multiline routes & Kafka", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-polyglot-"));
     try {
       // Java / Spring Boot
@@ -593,7 +593,7 @@ describe("packages/scanner", () => {
         ].join("\n"),
       );
 
-      const res = scanRepository(tmp);
+      const res = await scanRepository(tmp);
       const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
 
       // Java
@@ -625,7 +625,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("extracts multi-line Spring RestClient/WebClient fluent calls, uriBuilder lambdas, HttpMethod.DELETE, and string constants", () => {
+  it("extracts multi-line Spring RestClient/WebClient fluent calls, uriBuilder lambdas, HttpMethod.DELETE, and string constants", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-java-restclient-"));
     try {
       fs.mkdirSync(path.join(tmp, "src/main/java/com/example"), { recursive: true });
@@ -667,7 +667,7 @@ describe("packages/scanner", () => {
         ].join("\n"),
       );
 
-      const outbounds = scanRepository(tmp).inventory.surfaces.filter((s) => s.extractor === "spring-webclient");
+      const outbounds = (await scanRepository(tmp)).inventory.surfaces.filter((s) => s.extractor === "spring-webclient");
       const pairs = outbounds.map((s) => `${s.details?.method} ${s.details?.path}`);
       expect(pairs).toEqual(
         expect.arrayContaining([
@@ -684,7 +684,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("extracts Java positional @Document & application.properties, C# WolverineFx/Cosmos/repo-filter, TS GraphQLClient, and Go stores/retryablehttp", () => {
+  it("extracts Java positional @Document & application.properties, C# WolverineFx/Cosmos/repo-filter, TS GraphQLClient, and Go stores/retryablehttp", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-audit-fixes-"));
     try {
       // Java positional @Document + application.properties
@@ -747,7 +747,7 @@ describe("packages/scanner", () => {
         ].join("\n"),
       );
 
-      const res = scanRepository(tmp);
+      const res = await scanRepository(tmp);
       const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
 
       // Java
@@ -776,7 +776,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("extracts Next.js Pages/App Router export-const routes, generic fetch with local URL resolution, multiline GraphQL/Apollo, Hono use(), and skips non-runtime files", () => {
+  it("extracts Next.js Pages/App Router export-const routes, generic fetch with local URL resolution, multiline GraphQL/Apollo, Hono use(), and skips non-runtime files", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-nextjs-ts-"));
     try {
       // App 1: Next.js App Router + generic fetch + multiline GraphQL + Apollo + Hono + non-runtime files
@@ -855,7 +855,7 @@ describe("packages/scanner", () => {
       fs.writeFileSync(path.join(tmp, "apps/legacy/pages/cars/[slug].tsx"), `export default function Car() { return null; }\n`);
       fs.writeFileSync(path.join(tmp, "apps/legacy/pages/api/v1/health.ts"), `export default function handler() {}\n`);
 
-      const res = scanRepository(tmp);
+      const res = await scanRepository(tmp);
       const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
 
       // tsconfig.json marks hoisted-TS monorepo package as typescript
@@ -896,7 +896,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("extracts dynamic-URL GraphQL clients, graphql-request request(), gql.tada, wrappers, and long-header POST fetch", () => {
+  it("extracts dynamic-URL GraphQL clients, graphql-request request(), gql.tada, wrappers, and long-header POST fetch", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-fedgraph-"));
     try {
       fs.mkdirSync(path.join(tmp, "app/src"), { recursive: true });
@@ -935,7 +935,7 @@ describe("packages/scanner", () => {
         ].join("\n"),
       );
 
-      const res = scanRepository(tmp);
+      const res = await scanRepository(tmp);
       const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
       expect(ids.has("outbound:POST:/graphql@app/src/gql.ts#L3")).toBe(true);
       expect(ids.has("outbound:POST:/graphql@app/src/gql.ts#L4")).toBe(true);
@@ -947,7 +947,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("extracts Salesforce SFDX package roots, Named Credentials, Remote Sites, Apex REST/callouts/Platform Events/jobs, and skips @isTest", () => {
+  it("extracts Salesforce SFDX package roots, Named Credentials, Remote Sites, Apex REST/callouts/Platform Events/jobs, and skips @isTest", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-sfdc-"));
     try {
       const base = path.join(tmp, "unpackaged/main/default");
@@ -1052,7 +1052,7 @@ describe("packages/scanner", () => {
         `trigger LeadUpdatePlatformEvent on Lead_Update__e (after insert) {}`,
       );
 
-      const res = scanRepository(tmp);
+      const res = await scanRepository(tmp);
       const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
 
       // Package root is apex (sfdx-project.json won over package.json)
@@ -1105,7 +1105,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("extracts appsettings.Prod.json OAuth2/ServiceBus configs and C# HttpRequestMessage(new Uri(baseUri, const))", () => {
+  it("extracts appsettings.Prod.json OAuth2/ServiceBus configs and C# HttpRequestMessage(new Uri(baseUri, const))", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-dotnet-sf-"));
     try {
       const write = (rel: string, content: string) => {
@@ -1135,7 +1135,7 @@ describe("packages/scanner", () => {
         ].join("\n"),
       );
 
-      const res = scanRepository(tmp);
+      const res = await scanRepository(tmp);
       const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
       expect(ids.has("outbound:HTTP:volvocars.lightning.force.com/services/oauth2/token")).toBe(true);
       expect(ids.has("topic:leads-prod-lead-created")).toBe(true);
@@ -1154,7 +1154,7 @@ describe("packages/scanner", () => {
     }
   });
 
-  it("extracts hardened multi-line HTTP calls, router prefixes, and declarative specs across all languages", () => {
+  it("extracts hardened multi-line HTTP calls, router prefixes, and declarative specs across all languages", async () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-hardened-all-"));
     try {
       const write = (rel: string, content: string) => {
@@ -1326,7 +1326,7 @@ describe("packages/scanner", () => {
         ].join("\n"),
       );
 
-      const res = scanRepository(tmp);
+      const res = await scanRepository(tmp);
       const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
 
       // JS/TS

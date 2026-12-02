@@ -30,7 +30,7 @@ afterEach(() => {
 });
 
 describe("call-graph handler synthesis, reachability verification, and repo refresh", () => {
-  it("synthesizes cross-file handler logic + shared procedures and verifies step reachability", () => {
+  it("synthesizes cross-file handler logic + shared procedures and verifies step reachability", async () => {
     const root = makeTmpDir();
     const repoDir = path.join(root, "orders-repo");
     const wsDir = path.join(root, "ws");
@@ -108,7 +108,7 @@ export async function GET() {
     );
 
     // Scan orders-repo into evidence/orders-repo
-    scanRepository(repoDir, { outDir: path.join(wsDir, "evidence/orders-repo") });
+    await scanRepository(repoDir, { outDir: path.join(wsDir, "evidence/orders-repo") });
 
     // 3. Deterministic sync should promote triggers, lift lookupPrice into procedures.yaml, and wire call + failures
     const spaceBefore = loadSpace(wsDir);
@@ -141,7 +141,7 @@ export async function GET() {
     expect(idxTampered.problems.some((p) => p.code === "unreachable_step_effect")).toBe(true);
   });
 
-  it("checks imported repo HEAD on default branch and selectively refreshes stale repos", () => {
+  it("checks imported repo HEAD on default branch and selectively refreshes stale repos", async () => {
     const root = makeTmpDir();
     const repoDir = path.join(root, "svc-a");
     const wsDir = path.join(root, "ws");
@@ -168,7 +168,7 @@ export async function GET() {
     expect(st0[0]?.status).toBe("unscanned");
 
     // Refresh scans it
-    const r1 = refreshWorkspaceRepos(s0);
+    const r1 = await refreshWorkspaceRepos(s0);
     expect(r1.rescanned).toBe(1);
     expect(fs.existsSync(path.join(wsDir, "evidence/svc-a/call-graph.json"))).toBe(true);
 
@@ -178,7 +178,7 @@ export async function GET() {
     expect(st1[0]?.status).toBe("up_to_date");
 
     // Subsequent refresh skips it
-    const rSkip = refreshWorkspaceRepos(s1);
+    const rSkip = await refreshWorkspaceRepos(s1);
     expect(rSkip.rescanned).toBe(0);
     expect(rSkip.skipped).toBe(1);
 
@@ -193,7 +193,7 @@ export async function GET() {
     expect(st2[0]?.changed_files_count).toBe(1);
 
     // Refresh updates evidence to the new HEAD
-    const r2 = refreshWorkspaceRepos(s1);
+    const r2 = await refreshWorkspaceRepos(s1);
     expect(r2.rescanned).toBe(1);
     const s2 = loadSpace(wsDir);
     const st3 = checkWorkspaceRepos(s2);

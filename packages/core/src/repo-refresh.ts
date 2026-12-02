@@ -245,7 +245,7 @@ export function checkWorkspaceRepos(
  * Optionally fast-forward pulls clean checkouts on their default branch (`pull: true`)
  * and runs deterministic `syncSpaceFromEvidence(..., { write: true })` afterwards (`sync: true`).
  */
-export function refreshWorkspaceRepos(
+export async function refreshWorkspaceRepos(
   space: SpaceModel,
   opts: {
     fetch?: boolean;
@@ -254,7 +254,7 @@ export function refreshWorkspaceRepos(
     force?: boolean;
     repos?: readonly string[];
   } = {},
-): WorkspaceRefreshResult {
+): Promise<WorkspaceRefreshResult> {
   const statuses = checkWorkspaceRepos(space, {
     fetch: Boolean(opts.fetch || opts.pull),
     ...(opts.repos ? { repos: opts.repos } : {}),
@@ -317,7 +317,7 @@ export function refreshWorkspaceRepos(
 
     try {
       const outDir = path.join(space.root_dir, "evidence", entry.repo_key);
-      const scanRes = scanRepository(entry.path, { outDir });
+      const scanRes = await scanRepository(entry.path, { outDir });
       rescanned++;
       items.push({
         repo_key: entry.repo_key,

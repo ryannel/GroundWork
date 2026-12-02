@@ -1,9 +1,16 @@
+import type Parser from "web-tree-sitter";
 import type {
   CallGraphEdge,
   CallGraphLogicNode,
   CallGraphSymbol,
   HttpWrapperDef,
 } from "@groundwork/schema";
+import {
+  extractSqlTableRefs,
+  nodeEndLine,
+  nodeStartLine,
+  unquoteAstString,
+} from "../tree-sitter.js";
 import {
   extractHttpPathFromLiteral,
   findSurfaceOnLine,
@@ -437,10 +444,450 @@ function extractCSharpFile(
   return { symbols, edges, wrappers, logic };
 }
 
+const CS_STATUS_MAP: Record<string, string> = {
+  Ok: "200",
+  Created: "201",
+  NoContent: "204",
+  BadRequest: "400",
+  Unauthorized: "401",
+  Forbid: "403",
+  NotFound: "404",
+  Conflict: "409",
+};
+
+const CS_DI_REG_METHODS = new Set([
+  "AddScoped", "AddSingleton", "AddTransient",
+  "TryAddScoped", "TryAddSingleton", "TryAddTransient",
+]);
+
+function stripCsType(raw: string): string {
+  return raw.replace(/<.*$/, "").replace(/\?$/, "").trim();
+}
+
+function extractCsAstStringArgs(argList: Parser.SyntaxNode | null | undefined): (string | null)[] {
+  if (!argList) return [];
+  const out: (string | null)[] = [];
+  for (const arg of argList.namedChildren) {
+    const val = arg.type === "argument" ? (arg.namedChildren[arg.namedChildCount - 1] ?? arg) : arg;
+    if (
+      val.type === "string_literal" ||
+      val.type === "verbatim_string_literal" ||
+      val.type === "interpolated_string_expression"
+    ) {
+      out.push(normalizeTemplateText(unquoteAstString(val.text)));
+    } else {
+      out.push(null);
+    }
+  }
+  return out;
+}
+
+function collectCSharpDiRegistrations(
+  root: Parser.SyntaxNode,
+  diRegistrations: Map<string, string[]>,
+): void {
+  const stack: Parser.SyntaxNode[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.type === "invocation_expression") {
+      const fn = node.childForFieldName("function") ?? node.namedChildren[0];
+      // Look for `services.AddScoped<IFoo, Foo>()` -> member_access_expression -> generic_name
+      const genericNode =
+        fn?.type === "member_access_expression"
+          ? fn.namedChildren.find((c) => c.type === "generic_name")
+          : fn?.type === "generic_name"
+            ? fn
+            : undefined;
+      if (genericNode) {
+        const regName = genericNode.namedChildren.find((c) => c.type === "identifier")?.text;
+        const typeArgList = genericNode.namedChildren.find((c) => c.type === "type_argument_list");
+        if (regName && CS_DI_REG_METHODS.has(regName) && typeArgList && typeArgList.namedChildCount >= 2) {
+          const iface = stripCsType(typeArgList.namedChild(0)!.text);
+          const impl = stripCsType(typeArgList.namedChild(1)!.text);
+          if (/^[A-Z]/.test(iface) && /^[A-Z]/.test(impl)) {
+            const list = diRegistrations.get(iface) ?? [];
+            if (!list.includes(impl)) list.push(impl);
+            diRegistrations.set(iface, list);
+          }
+        }
+      }
+    }
+    for (let i = node.namedChildCount - 1; i >= 0; i--) {
+      stack.push(node.namedChild(i)!);
+    }
+  }
+}
+
+function extractCSharpFromTree(
+  tree: Parser.Tree,
+  relFile: string,
+  pkgRoot: string,
+  surfaceIdx: FileSurfaceIndex,
+): FileExtractionResult {
+  const symbols: CallGraphSymbol[] = [];
+  const edges: CallGraphEdge[] = [];
+  const wrappers: HttpWrapperDef[] = [];
+  const logic: Record<string, CallGraphLogicNode[]> = {};
+  const diRegistrations = new Map<string, string[]>();
+
+  collectCSharpDiRegistrations(tree.rootNode, diRegistrations);
+
+  function walkCsMethodNodes(
+    node: Parser.SyntaxNode,
+    symId: string,
+    methodName: string,
+    paramNames: readonly string[],
+    wrapperState: { detected?: { index: number; methodHint?: string } },
+    depth: number,
+  ): CallGraphLogicNode[] {
+    if (depth > 12) return [];
+    const out: CallGraphLogicNode[] = [];
+
+    for (const child of node.namedChildren) {
+      const t = child.type;
+      const lineNum = nodeStartLine(child);
+
+      if (t === "if_statement") {
+        const cond = child.childForFieldName("condition");
+        const consequence = child.childForFieldName("consequence");
+        const alternative = child.childForFieldName("alternative");
+        const thenNodes = consequence
+          ? walkCsMethodNodes(consequence, symId, methodName, paramNames, wrapperState, depth + 1)
+          : [];
+        const elseNodes = alternative
+          ? walkCsMethodNodes(alternative, symId, methodName, paramNames, wrapperState, depth + 1)
+          : [];
+        if (thenNodes.length > 0 || elseNodes.length > 0) {
+          out.push({
+            kind: "if",
+            line: lineNum,
+            end_line: nodeEndLine(child),
+            condition: (cond?.text ?? "condition").replace(/\s+/g, " ").slice(0, 120),
+            ...(thenNodes.length > 0 ? { then: thenNodes } : {}),
+            ...(elseNodes.length > 0 ? { else: elseNodes } : {}),
+          });
+        }
+        continue;
+      }
+
+      if (t === "try_statement") {
+        const tryBody = child.childForFieldName("body");
+        const tryNodes = tryBody
+          ? walkCsMethodNodes(tryBody, symId, methodName, paramNames, wrapperState, depth + 1)
+          : [];
+        const catchNodes: CallGraphLogicNode[] = [];
+        const catchTypes: string[] = [];
+        for (const sub of child.namedChildren) {
+          if (sub.type === "catch_clause") {
+            const decl = sub.namedChildren.find((c) => c.type === "catch_declaration");
+            if (decl) {
+              const m = decl.text.match(/\b([A-Z][A-Za-z0-9_]*Exception|[A-Z][A-Za-z0-9_]*)\b/);
+              if (m) catchTypes.push(m[1]!);
+            }
+            const subBody = sub.childForFieldName("body") ?? sub.namedChildren.find((c) => c.type === "block");
+            if (subBody) {
+              catchNodes.push(...walkCsMethodNodes(subBody, symId, methodName, paramNames, wrapperState, depth + 1));
+            }
+          }
+        }
+        if (tryNodes.length > 0 || catchNodes.length > 0) {
+          out.push({
+            kind: "try",
+            line: lineNum,
+            end_line: nodeEndLine(child),
+            ...(catchTypes.length > 0 ? { condition: `catch(${catchTypes.join(" | ")})` } : {}),
+            ...(tryNodes.length > 0 ? { then: tryNodes } : {}),
+            ...(catchNodes.length > 0 ? { else: catchNodes } : {}),
+          });
+        }
+        continue;
+      }
+
+      if (t === "for_statement" || t === "for_each_statement" || t === "foreach_statement" || t === "while_statement") {
+        const body = child.childForFieldName("body");
+        const cond = child.childForFieldName("right") ?? child.childForFieldName("condition");
+        const bodyNodes = body
+          ? walkCsMethodNodes(body, symId, methodName, paramNames, wrapperState, depth + 1)
+          : [];
+        if (bodyNodes.length > 0) {
+          out.push({
+            kind: "each",
+            line: lineNum,
+            end_line: nodeEndLine(child),
+            condition: (cond?.text ?? "loop").replace(/\s+/g, " ").slice(0, 80),
+            then: bodyNodes,
+          });
+        }
+        continue;
+      }
+
+      if (t === "throw_statement") {
+        out.push({
+          kind: "throw",
+          line: lineNum,
+          condition: child.text.replace(/^throw\s+/, "").replace(/;$/, "").slice(0, 120),
+        });
+        continue;
+      }
+
+      if (t === "return_statement") {
+        const retM = child.text.match(
+          /^return\s+(NotFound|BadRequest|Unauthorized|Forbid|Conflict|NoContent|Created|Ok|StatusCode)\s*\(([^)]*)\)/,
+        );
+        if (retM?.[1]) {
+          const code =
+            retM[1] === "StatusCode"
+              ? retM[2]?.match(/\d{3}/)?.[0] ?? "500"
+              : CS_STATUS_MAP[retM[1]] ?? "200";
+          out.push({ kind: "return", line: lineNum, target: code });
+        }
+        // Still descend into return expression so `return _repo.Find(id);` records the call!
+      }
+
+      if (t === "object_creation_expression" && /\bTransactionScope\b/.test(child.text)) {
+        out.push({ kind: "transaction", line: lineNum });
+      }
+
+      if (t === "invocation_expression") {
+        const fnNode = child.childForFieldName("function") ?? child.namedChildren[0];
+        const argsNode = child.childForFieldName("arguments") ?? child.namedChildren.find((c) => c.type === "argument_list");
+        const rawCallee = fnNode?.text.replace(/<[^>]+>/g, "") ?? "";
+        const callee = rawCallee.replace(/^this\./, "");
+
+        if (callee === "Task.WhenAll") {
+          out.push({ kind: "parallel", line: lineNum });
+        } else if (/\bBeginTransaction(?:Async)?$/.test(callee)) {
+          out.push({ kind: "transaction", line: lineNum });
+        }
+
+        if (callee && !["Task.WhenAll", "nameof", "typeof"].includes(callee)) {
+          const argLiterals = extractCsAstStringArgs(argsNode);
+          const argsText = argsNode?.text ?? "";
+
+          // HTTP wrapper detection
+          if (isCsHttpCall(callee) && paramNames.length > 0 && !wrapperState.detected) {
+            const matchedIdx = paramNames.findIndex((pn) =>
+              new RegExp(`\\b${pn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(argsText),
+            );
+            if (matchedIdx >= 0) {
+              wrapperState.detected = {
+                index: matchedIdx,
+                methodHint: inferMethodFromName(callee) ?? inferMethodFromName(methodName),
+              };
+            }
+          }
+
+          edges.push({
+            from_symbol: symId,
+            to_name: callee,
+            file: relFile,
+            line: lineNum,
+            ...(argLiterals.some((x) => x !== null) ? { arg_literals: argLiterals } : {}),
+          });
+
+          const scannedOutbound = findSurfaceOnLine(surfaceIdx, relFile, lineNum, ["outbound_call"]);
+          const scannedTopic = findSurfaceOnLine(surfaceIdx, relFile, lineNum, ["topic"]);
+
+          // Static SQL literal extraction (Dapper / ADO.NET / EF FromSqlRaw)
+          let emittedSql = false;
+          for (const lit of argLiterals) {
+            if (!lit) continue;
+            for (const ref of extractSqlTableRefs(lit)) {
+              out.push({ kind: ref.op, line: lineNum, target: ref.table });
+              emittedSql = true;
+            }
+          }
+
+          if (scannedOutbound || isCsHttpCall(callee)) {
+            const lit = argLiterals.find((x) => x !== null);
+            const parsed = lit ? extractHttpPathFromLiteral(lit) : null;
+            const method =
+              (typeof scannedOutbound?.details?.method === "string" ? scannedOutbound.details.method : undefined) ??
+              inferMethodFromName(callee) ??
+              "ANY";
+            const targetPath =
+              (typeof scannedOutbound?.details?.path === "string" ? scannedOutbound.details.path : undefined) ??
+              parsed?.path;
+            out.push({
+              kind: "http_call",
+              line: lineNum,
+              ...(targetPath ? { target: `${method} ${targetPath}` } : { target: callee }),
+              ...(scannedOutbound ? { surface_id: scannedOutbound.surface_id } : {}),
+            });
+          } else if (scannedTopic || isCsPublishCall(callee)) {
+            const chan =
+              (typeof scannedTopic?.details?.channel === "string" ? scannedTopic.details.channel : undefined) ??
+              argLiterals.find((x) => x !== null) ??
+              callee;
+            out.push({
+              kind: "publish",
+              line: lineNum,
+              target: chan,
+              ...(scannedTopic ? { surface_id: scannedTopic.surface_id } : {}),
+            });
+          } else if (!emittedSql && isCsDbWriteCall(callee)) {
+            out.push({ kind: "db_write", line: lineNum, target: callee });
+          } else if (!emittedSql && isCsDbReadCall(callee)) {
+            out.push({ kind: "db_read", line: lineNum, target: callee });
+          } else if (!emittedSql) {
+            out.push({ kind: "call", line: lineNum, target: callee });
+          }
+        }
+
+        if (argsNode) {
+          out.push(...walkCsMethodNodes(argsNode, symId, methodName, paramNames, wrapperState, depth + 1));
+        }
+        continue;
+      }
+
+      if (t === "class_declaration" || t === "record_declaration" || t === "interface_declaration") continue;
+
+      if (child.namedChildCount > 0) {
+        out.push(...walkCsMethodNodes(child, symId, methodName, paramNames, wrapperState, depth + 1));
+      }
+    }
+    return out;
+  }
+
+  function visitContainer(node: Parser.SyntaxNode): void {
+    for (const child of node.namedChildren) {
+      if (child.type === "namespace_declaration" || child.type === "file_scoped_namespace_declaration" || child.type === "declaration_list") {
+        visitContainer(child);
+        continue;
+      }
+
+      if (child.type === "interface_declaration") {
+        const name = child.childForFieldName("name")?.text;
+        if (!name) continue;
+        const isPublic = child.namedChildren.some((c) => c.type === "modifier" && c.text === "public");
+        symbols.push({
+          id: `${relFile}::${name}`,
+          name,
+          kind: "interface",
+          file: relFile,
+          package_root: pkgRoot,
+          lines: [nodeStartLine(child), nodeEndLine(child)],
+          exported: isPublic,
+        });
+        continue;
+      }
+
+      if (child.type === "class_declaration" || child.type === "record_declaration") {
+        const className = child.childForFieldName("name")?.text;
+        if (!className) continue;
+        const isPublic = child.namedChildren.some((c) => c.type === "modifier" && c.text === "public");
+
+        const baseList = child.namedChildren.find((c) => c.type === "base_list");
+        const impls = baseList
+          ? baseList.namedChildren
+              .map((c) => stripCsType(c.text.replace(/\(.*$/, "")))
+              .filter((s) => /^[A-Z][A-Za-z0-9_]*$/.test(s))
+          : [];
+
+        const diFields: Record<string, string> = {};
+        // Primary constructor parameters (C# 12 classes / records)
+        const primaryParams = child.namedChildren.find((c) => c.type === "parameter_list");
+        if (primaryParams) {
+          for (const p of primaryParams.namedChildren) {
+            if (p.type !== "parameter") continue;
+            const pType = p.childForFieldName("type")?.text;
+            const pName = p.childForFieldName("name")?.text;
+            if (pType && pName) diFields[pName] = stripCsType(pType);
+          }
+        }
+
+        const declList = child.childForFieldName("body") ?? child.namedChildren.find((c) => c.type === "declaration_list");
+        if (declList) {
+          for (const member of declList.namedChildren) {
+            if (member.type === "field_declaration") {
+              const varDecl = member.namedChildren.find((c) => c.type === "variable_declaration");
+              const fType = varDecl?.childForFieldName("type")?.text ?? varDecl?.namedChildren[0]?.text;
+              for (const vd of varDecl?.namedChildren.filter((c) => c.type === "variable_declarator") ?? []) {
+                const fName = vd.childForFieldName("name")?.text ?? vd.namedChildren[0]?.text;
+                if (fType && fName) diFields[fName] = stripCsType(fType);
+              }
+            }
+          }
+        }
+
+        symbols.push({
+          id: `${relFile}::${className}`,
+          name: className,
+          kind: "class",
+          file: relFile,
+          package_root: pkgRoot,
+          lines: [nodeStartLine(child), nodeEndLine(child)],
+          ...(impls.length > 0 ? { implements: impls } : {}),
+          ...(Object.keys(diFields).length > 0 ? { di_fields: diFields } : {}),
+          exported: isPublic,
+        });
+
+        if (declList) {
+          for (const member of declList.namedChildren) {
+            if (member.type === "method_declaration") {
+              const methodName = member.childForFieldName("name")?.text;
+              const body =
+                member.childForFieldName("body") ??
+                member.namedChildren.find((c) => c.type === "block" || c.type === "arrow_expression_clause");
+              if (!methodName || !body) continue;
+
+              const paramsNode = member.childForFieldName("parameters") ?? member.namedChildren.find((c) => c.type === "parameter_list");
+              const paramNames = (paramsNode?.namedChildren ?? [])
+                .filter((p) => p.type === "parameter")
+                .map((p) => p.childForFieldName("name")?.text ?? "")
+                .filter(Boolean);
+
+              const mPublic = member.namedChildren.some((c) => c.type === "modifier" && c.text === "public");
+              const symId = `${relFile}::${className}.${methodName}`;
+              symbols.push({
+                id: symId,
+                name: methodName,
+                kind: "method",
+                file: relFile,
+                package_root: pkgRoot,
+                lines: [nodeStartLine(member), nodeEndLine(member)],
+                parent_class: className,
+                ...(Object.keys(diFields).length > 0 ? { di_fields: diFields } : {}),
+                exported: mPublic,
+              });
+
+              const wrapperState: { detected?: { index: number; methodHint?: string } } = {};
+              const bodyNodes = walkCsMethodNodes(body, symId, methodName, paramNames, wrapperState, 0);
+              if (bodyNodes.length > 0) logic[symId] = bodyNodes;
+              if (wrapperState.detected) {
+                wrappers.push({
+                  symbol_id: symId,
+                  name: methodName,
+                  file: relFile,
+                  url_param_index: wrapperState.detected.index,
+                  ...(wrapperState.detected.methodHint ? { method_hint: wrapperState.detected.methodHint } : {}),
+                });
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  visitContainer(tree.rootNode);
+
+  return {
+    symbols,
+    edges,
+    wrappers,
+    logic,
+    ...(diRegistrations.size > 0 ? { diRegistrations } : {}),
+  };
+}
+
 export const csharpCallGraphExtractor: LanguageCallGraphExtractor = {
   id: "csharp",
   extensions: new Set([".cs"]),
   extract(ctx: FileExtractionContext): FileExtractionResult {
+    if (ctx.tree) {
+      return extractCSharpFromTree(ctx.tree, ctx.relFile, ctx.pkgRoot, ctx.surfaceIdx);
+    }
     return extractCSharpFile(ctx.relFile, ctx.content, ctx.pkgRoot, ctx.surfaceIdx);
   },
 };

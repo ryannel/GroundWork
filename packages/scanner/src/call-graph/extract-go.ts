@@ -1,9 +1,16 @@
+import type Parser from "web-tree-sitter";
 import type {
   CallGraphEdge,
   CallGraphLogicNode,
   CallGraphSymbol,
   HttpWrapperDef,
 } from "@groundwork/schema";
+import {
+  extractSqlTableRefs,
+  nodeEndLine,
+  nodeStartLine,
+  unquoteAstString,
+} from "../tree-sitter.js";
 import {
   extractHttpPathFromLiteral,
   extractLiteralCallArgs,
@@ -284,10 +291,298 @@ function extractGoFile(
   return { symbols, edges, wrappers, logic };
 }
 
+const GO_DB_READ_METHODS = new Set([
+  "Query", "QueryRow", "QueryContext", "QueryRowContext", "Get", "GetContext", "Select", "SelectContext",
+  "Find", "First", "Last", "Take", "Count", "Scan",
+]);
+const GO_DB_WRITE_METHODS = new Set([
+  "Exec", "ExecContext", "Create", "Save", "Update", "Updates", "Delete", "Insert", "Upsert",
+  "PutItem", "DeleteItem", "UpdateItem",
+]);
+const GO_HTTP_METHODS = new Set(["Get", "Post", "PostForm", "Head", "Do", "NewRequest", "NewRequestWithContext"]);
+const GO_PUBLISH_METHODS = new Set(["Publish", "Produce", "WriteMessages", "SendMessage", "Send", "Emit"]);
+const GO_IGNORED_PKGS = new Set([
+  "fmt", "log", "slog", "errors", "strings", "strconv", "time", "json", "context", "os", "io",
+  "bytes", "math", "sort", "sync",
+]);
+
+function extractGoAstStringArgs(argList: Parser.SyntaxNode | null | undefined): (string | null)[] {
+  if (!argList) return [];
+  const out: (string | null)[] = [];
+  for (const child of argList.namedChildren) {
+    if (child.type === "interpreted_string_literal" || child.type === "raw_string_literal") {
+      out.push(unquoteAstString(child.text));
+    } else {
+      out.push(null);
+    }
+  }
+  return out;
+}
+
+function unwrapGoTypeName(node: Parser.SyntaxNode | null | undefined): string | undefined {
+  if (!node) return undefined;
+  if (node.type === "type_identifier") return node.text;
+  if (node.type === "pointer_type") return unwrapGoTypeName(node.namedChildren[0]);
+  if (node.type === "qualified_type") return node.childForFieldName("name")?.text ?? node.namedChildren[node.namedChildCount - 1]?.text;
+  return undefined;
+}
+
+function walkGoAstNodes(
+  node: Parser.SyntaxNode,
+  relFile: string,
+  symId: string,
+  receiverVar: string | undefined,
+  surfaceIdx: FileSurfaceIndex,
+  edges: CallGraphEdge[],
+  depth: number,
+): CallGraphLogicNode[] {
+  if (depth > 12) return [];
+  const out: CallGraphLogicNode[] = [];
+
+  for (const child of node.namedChildren) {
+    const t = child.type;
+    const lineNo = nodeStartLine(child);
+
+    if (t === "if_statement") {
+      const cond = child.childForFieldName("condition");
+      const consequence = child.childForFieldName("consequence");
+      const alternative = child.childForFieldName("alternative");
+      const thenNodes = consequence
+        ? walkGoAstNodes(consequence, relFile, symId, receiverVar, surfaceIdx, edges, depth + 1)
+        : [];
+      const elseNodes = alternative
+        ? walkGoAstNodes(alternative, relFile, symId, receiverVar, surfaceIdx, edges, depth + 1)
+        : [];
+      if (thenNodes.length > 0 || elseNodes.length > 0) {
+        out.push({
+          kind: "if",
+          line: lineNo,
+          condition: (cond?.text ?? "condition").replace(/\s+/g, " ").slice(0, 80),
+          ...(thenNodes.length > 0 ? { then: thenNodes } : {}),
+          ...(elseNodes.length > 0 ? { else: elseNodes } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (t === "for_statement") {
+      const body = child.childForFieldName("body");
+      const cond = child.namedChildren.find((c) => c !== body);
+      const bodyNodes = body
+        ? walkGoAstNodes(body, relFile, symId, receiverVar, surfaceIdx, edges, depth + 1)
+        : [];
+      if (bodyNodes.length > 0) {
+        out.push({
+          kind: "each",
+          line: lineNo,
+          condition: (cond?.text ?? "loop").replace(/\s+/g, " ").slice(0, 80),
+          then: bodyNodes,
+        });
+      }
+      continue;
+    }
+
+    if (t === "call_expression") {
+      const fnNode = child.childForFieldName("function");
+      const argsNode = child.childForFieldName("arguments");
+      const argLits = extractGoAstStringArgs(argsNode);
+
+      let receiver: string | undefined;
+      let method: string | undefined;
+      if (fnNode?.type === "selector_expression") {
+        const operand = fnNode.childForFieldName("operand");
+        const field = fnNode.childForFieldName("field");
+        method = field?.text;
+        if (operand?.type === "selector_expression") {
+          // e.g. s.repo.Save(...) -> receiver = "repo" when operand.operand === receiverVar
+          const innerOp = operand.childForFieldName("operand");
+          const innerField = operand.childForFieldName("field");
+          if (receiverVar && innerOp?.text === receiverVar && innerField) {
+            receiver = innerField.text;
+          } else {
+            receiver = innerField?.text ?? operand.text;
+          }
+        } else if (operand?.type === "identifier") {
+          receiver = operand.text === receiverVar ? "this" : operand.text;
+        }
+      } else if (fnNode?.type === "identifier") {
+        method = fnNode.text;
+      }
+
+      if (method) {
+        const outSurf = findSurfaceOnLine(surfaceIdx, relFile, lineNo, ["outbound_call"]);
+        if (outSurf) {
+          const httpMethod = String(outSurf.details?.method ?? "HTTP");
+          const urlPath = String(outSurf.details?.path ?? outSurf.details?.url ?? "");
+          if (!out.some((n) => n.kind === "http_call" && n.line === lineNo && n.surface_id === outSurf.surface_id)) {
+            out.push({ kind: "http_call", line: lineNo, target: `${httpMethod} ${urlPath}`.trim(), surface_id: outSurf.surface_id });
+          }
+        } else if (receiver && /(?:^http$|client|http)/i.test(receiver) && GO_HTTP_METHODS.has(method)) {
+          const urlLit = argLits.find((a) => a && (a.startsWith("/") || a.startsWith("http")));
+          if (urlLit) {
+            const parsed = extractHttpPathFromLiteral(urlLit);
+            if (parsed) {
+              const httpMethod =
+                argLits.find((a) => a && /^(GET|POST|PUT|PATCH|DELETE|HEAD)$/i.test(a))?.toUpperCase() ??
+                inferMethodFromName(method) ??
+                "HTTP";
+              out.push({ kind: "http_call", line: lineNo, target: `${httpMethod} ${parsed.path}` });
+            }
+          }
+        }
+
+        if (receiver && GO_PUBLISH_METHODS.has(method)) {
+          const topic = argLits.find((a) => a !== null) ?? receiver;
+          const topicSurf = findSurfaceOnLine(surfaceIdx, relFile, lineNo, ["topic"]);
+          out.push({
+            kind: "publish",
+            line: lineNo,
+            target: topic,
+            ...(topicSurf ? { surface_id: topicSurf.surface_id } : {}),
+          });
+        }
+
+        // Static SQL literals in db.Query / db.Exec / sqlx calls
+        let emittedSql = false;
+        for (const lit of argLits) {
+          if (!lit) continue;
+          for (const ref of extractSqlTableRefs(lit)) {
+            out.push({ kind: ref.op, line: lineNo, target: ref.table });
+            emittedSql = true;
+          }
+        }
+
+        if (!emittedSql && receiver && /(?:db|tx|conn|pool|sql|gorm|repo|store|dynamo|mongo|collection)/i.test(receiver)) {
+          if (GO_DB_WRITE_METHODS.has(method)) {
+            out.push({ kind: "db_write", line: lineNo, target: `${receiver}.${method}` });
+          } else if (GO_DB_READ_METHODS.has(method)) {
+            out.push({ kind: "db_read", line: lineNo, target: `${receiver}.${method}` });
+          }
+        }
+
+        if (!GO_KEYWORDS.has(method) && !GO_STDLIB_METHODS.has(method) && !(receiver && GO_IGNORED_PKGS.has(receiver))) {
+          const toName = receiver ? `${receiver}.${method}` : method;
+          edges.push({
+            from_symbol: symId,
+            to_name: toName,
+            file: relFile,
+            line: lineNo,
+            ...(argLits.some((a) => a !== null) ? { arg_literals: argLits } : {}),
+          });
+          out.push({ kind: "call", line: lineNo, target: toName });
+        }
+      }
+
+      if (argsNode) {
+        out.push(...walkGoAstNodes(argsNode, relFile, symId, receiverVar, surfaceIdx, edges, depth + 1));
+      }
+      continue;
+    }
+
+    if (child.namedChildCount > 0) {
+      out.push(...walkGoAstNodes(child, relFile, symId, receiverVar, surfaceIdx, edges, depth + 1));
+    }
+  }
+
+  return out;
+}
+
+function extractGoFromTree(
+  tree: Parser.Tree,
+  relFile: string,
+  pkgRoot: string,
+  surfaceIdx: FileSurfaceIndex,
+): FileExtractionResult {
+  const symbols: CallGraphSymbol[] = [];
+  const edges: CallGraphEdge[] = [];
+  const wrappers: HttpWrapperDef[] = [];
+  const logic: Record<string, CallGraphLogicNode[]> = {};
+
+  // Pass A: structs and their typed fields
+  const structFieldsByType = new Map<string, Record<string, string>>();
+  for (const top of tree.rootNode.namedChildren) {
+    if (top.type !== "type_declaration") continue;
+    for (const spec of top.namedChildren) {
+      if (spec.type !== "type_spec") continue;
+      const typeName = spec.childForFieldName("name")?.text;
+      const typeNode = spec.childForFieldName("type");
+      if (!typeName || typeNode?.type !== "struct_type") continue;
+      const fields: Record<string, string> = {};
+      const fieldList = typeNode.namedChildren.find((c) => c.type === "field_declaration_list");
+      for (const fd of fieldList?.namedChildren ?? []) {
+        if (fd.type !== "field_declaration") continue;
+        const fieldName = fd.childForFieldName("name")?.text;
+        const fieldType = unwrapGoTypeName(fd.childForFieldName("type"));
+        if (fieldName && fieldType) fields[fieldName] = fieldType;
+      }
+      structFieldsByType.set(typeName, fields);
+      symbols.push({
+        id: `${relFile}::${typeName}`,
+        name: typeName,
+        kind: "class",
+        file: relFile,
+        lines: [nodeStartLine(spec), nodeEndLine(spec)],
+        package_root: pkgRoot,
+        exported: /^[A-Z]/.test(typeName),
+      });
+    }
+  }
+
+  // Pass B: functions and receiver methods
+  for (const top of tree.rootNode.namedChildren) {
+    if (top.type === "method_declaration") {
+      const recvList = top.childForFieldName("receiver");
+      const recvDecl = recvList?.namedChildren.find((c) => c.type === "parameter_declaration");
+      const receiverVar = recvDecl?.childForFieldName("name")?.text;
+      const receiverType = unwrapGoTypeName(recvDecl?.childForFieldName("type"));
+      const funcName = top.childForFieldName("name")?.text;
+      const body = top.childForFieldName("body");
+      if (!funcName || !body) continue;
+
+      const symId = receiverType ? `${relFile}::${receiverType}.${funcName}` : `${relFile}::${funcName}`;
+      const fields = receiverType ? (structFieldsByType.get(receiverType) ?? {}) : {};
+      symbols.push({
+        id: symId,
+        name: funcName,
+        kind: receiverType ? "method" : "function",
+        ...(receiverType ? { parent_class: receiverType } : {}),
+        file: relFile,
+        lines: [nodeStartLine(top), nodeEndLine(top)],
+        package_root: pkgRoot,
+        exported: /^[A-Z]/.test(funcName),
+        ...(Object.keys(fields).length > 0 ? { di_fields: fields } : {}),
+      });
+      const bodyNodes = walkGoAstNodes(body, relFile, symId, receiverVar, surfaceIdx, edges, 0);
+      if (bodyNodes.length > 0) logic[symId] = bodyNodes;
+    } else if (top.type === "function_declaration") {
+      const funcName = top.childForFieldName("name")?.text;
+      const body = top.childForFieldName("body");
+      if (!funcName || !body) continue;
+      const symId = `${relFile}::${funcName}`;
+      symbols.push({
+        id: symId,
+        name: funcName,
+        kind: "function",
+        file: relFile,
+        lines: [nodeStartLine(top), nodeEndLine(top)],
+        package_root: pkgRoot,
+        exported: /^[A-Z]/.test(funcName),
+      });
+      const bodyNodes = walkGoAstNodes(body, relFile, symId, undefined, surfaceIdx, edges, 0);
+      if (bodyNodes.length > 0) logic[symId] = bodyNodes;
+    }
+  }
+
+  return { symbols, edges, wrappers, logic };
+}
+
 export const goCallGraphExtractor: LanguageCallGraphExtractor = {
   id: "go",
   extensions: new Set([".go"]),
   extract(ctx: FileExtractionContext): FileExtractionResult {
+    if (ctx.tree) {
+      return extractGoFromTree(ctx.tree, ctx.relFile, ctx.pkgRoot, ctx.surfaceIdx);
+    }
     return extractGoFile(ctx.relFile, ctx.content, ctx.pkgRoot, ctx.surfaceIdx);
   },
 };

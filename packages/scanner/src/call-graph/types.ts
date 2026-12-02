@@ -1,3 +1,4 @@
+import type Parser from "web-tree-sitter";
 import type {
   CallGraphEdge,
   CallGraphEvidence,
@@ -22,6 +23,8 @@ export interface FileExtractionContext {
   readonly pkgRoot: string;
   readonly fileSet: ReadonlySet<string>;
   readonly surfaceIdx: FileSurfaceIndex;
+  /** Pre-parsed Tree-sitter AST for this file when a grammar is available; null otherwise. */
+  readonly tree?: Parser.Tree | null;
 }
 
 export interface FileExtractionResult {
@@ -30,6 +33,8 @@ export interface FileExtractionResult {
   readonly wrappers: HttpWrapperDef[];
   readonly logic: Record<string, CallGraphLogicNode[]>;
   readonly imports?: FileImports;
+  /** Explicit DI container bindings (e.g. C# `AddScoped<IFoo, Foo>`) discovered in this file. */
+  readonly diRegistrations?: ReadonlyMap<string, readonly string[]>;
 }
 
 export interface LanguageCallGraphExtractor {
@@ -44,4 +49,6 @@ export interface CallGraphBuildResult {
   readonly propagatedOutbounds: readonly SurfaceRecord[];
   /** Files where a dynamic outbound_call was resolved via wrapper call-site propagation */
   readonly resolvedWrapperFiles: ReadonlySet<string>;
+  /** Specific wrapper symbol spans (`file|startLine|endLine`) resolved via call-site propagation */
+  readonly resolvedWrapperSpans: readonly { readonly file: string; readonly startLine: number; readonly endLine: number }[];
 }

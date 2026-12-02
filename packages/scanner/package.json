@@ -8,7 +8,9 @@
   "dependencies": {
     "@groundwork/schema": "*",
     "js-yaml": "^4.1.0",
-    "typescript": "^5.8.2"
+    "tree-sitter-wasms": "^0.1.13",
+    "typescript": "^5.8.2",
+    "web-tree-sitter": "^0.20.8"
   },
   "devDependencies": {
     "@types/js-yaml": "^4.0.9"

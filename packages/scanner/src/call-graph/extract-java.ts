@@ -1,9 +1,16 @@
+import type Parser from "web-tree-sitter";
 import type {
   CallGraphEdge,
   CallGraphLogicNode,
   CallGraphSymbol,
   HttpWrapperDef,
 } from "@groundwork/schema";
+import {
+  extractSqlTableRefs,
+  nodeEndLine,
+  nodeStartLine,
+  unquoteAstString,
+} from "../tree-sitter.js";
 import {
   extractHttpPathFromLiteral,
   extractLiteralCallArgs,
@@ -367,10 +374,493 @@ function extractJavaOrKotlinFile(
   return { symbols, edges, wrappers, logic };
 }
 
+const JAVA_DB_READ_METHOD_RX =
+  /^(find[A-Za-z0-9_]*|getBy[A-Za-z0-9_]*|getOne|getReferenceById|exists[A-Za-z0-9_]*|count[A-Za-z0-9_]*|query[A-Za-z0-9_]*|createQuery|createNativeQuery|select[A-Za-z0-9_]*)$/;
+const JAVA_DB_WRITE_METHOD_RX =
+  /^(save[A-Za-z0-9_]*|delete[A-Za-z0-9_]*|remove[A-Za-z0-9_]*|persist|merge|flush|update[A-Za-z0-9_]*|insert[A-Za-z0-9_]*|upsert[A-Za-z0-9_]*|batchUpdate|executeUpdate)$/;
+const JAVA_HTTP_METHOD_RX =
+  /^(getForObject|getForEntity|postForObject|postForEntity|put|patchForObject|delete|exchange|uri|get|post|retrieve)$/;
+const JAVA_PUBLISH_METHOD_RX =
+  /^(send|convertAndSend|publishEvent|publish|sendMessage|sendBatch)$/;
+const JAVA_IGNORED_RECEIVERS = new Set([
+  "log", "logger", "LOGGER", "System", "Objects", "Collections", "Arrays", "Optional", "String", "Math",
+]);
+
+function extractAstStringArgs(argListNode: Parser.SyntaxNode | null | undefined): (string | null)[] {
+  if (!argListNode) return [];
+  const out: (string | null)[] = [];
+  for (const child of argListNode.namedChildren) {
+    const inner = child.type === "value_argument" ? (child.namedChildren[child.namedChildCount - 1] ?? child) : child;
+    if (
+      inner.type === "string_literal" ||
+      inner.type === "line_string_literal" ||
+      inner.type === "multi_line_string_literal" ||
+      inner.type === "text_block"
+    ) {
+      out.push(unquoteAstString(inner.text));
+    } else {
+      out.push(null);
+    }
+  }
+  return out;
+}
+
+function stripGeneric(typeText: string): string {
+  return typeText.replace(/<.*$/, "").replace(/\?$/, "").replace(/\[\]$/, "").trim();
+}
+
+function recordJavaOrKotlinCall(
+  receiver: string | undefined,
+  method: string,
+  argLits: (string | null)[],
+  rawArgsText: string,
+  lineNo: number,
+  relFile: string,
+  symId: string,
+  diFields: Record<string, string>,
+  surfaceIdx: FileSurfaceIndex,
+  edges: CallGraphEdge[],
+  nodes: CallGraphLogicNode[],
+): void {
+  const outSurf = findSurfaceOnLine(surfaceIdx, relFile, lineNo, ["outbound_call"]);
+  if (outSurf) {
+    const httpMethod = String(outSurf.details?.method ?? "HTTP");
+    const urlPath = String(outSurf.details?.path ?? outSurf.details?.url ?? "");
+    if (!nodes.some((n) => n.kind === "http_call" && n.line === lineNo && n.surface_id === outSurf.surface_id)) {
+      nodes.push({ kind: "http_call", line: lineNo, target: `${httpMethod} ${urlPath}`.trim(), surface_id: outSurf.surface_id });
+    }
+  } else if (receiver && /(?:client|template|http|webclient|rest)/i.test(receiver) && JAVA_HTTP_METHOD_RX.test(method)) {
+    const urlLit = argLits.find((a) => a && (a.startsWith("/") || a.startsWith("http")));
+    if (urlLit) {
+      const parsed = extractHttpPathFromLiteral(urlLit);
+      if (parsed) {
+        const httpMethod = inferMethodFromName(method) ?? "HTTP";
+        nodes.push({ kind: "http_call", line: lineNo, target: `${httpMethod} ${parsed.path}` });
+      }
+    }
+  }
+
+  if (receiver && JAVA_PUBLISH_METHOD_RX.test(method) && isMessagingReceiver(receiver, diFields)) {
+    const topic = argLits[0] ?? rawArgsText.split(",")[0]?.trim().replace(/^new\s+/, "").replace(/\(.*$/, "") ?? method;
+    const topicSurf = findSurfaceOnLine(surfaceIdx, relFile, lineNo, ["topic"]);
+    nodes.push({
+      kind: "publish",
+      line: lineNo,
+      target: topic,
+      ...(topicSurf ? { surface_id: topicSurf.surface_id } : {}),
+    });
+  }
+
+  // Static SQL literal detection (JdbcTemplate, EntityManager, JOOQ, raw SQL)
+  let emittedSql = false;
+  for (const lit of argLits) {
+    if (!lit) continue;
+    const sqlRefs = extractSqlTableRefs(lit);
+    for (const ref of sqlRefs) {
+      nodes.push({ kind: ref.op, line: lineNo, target: ref.table });
+      emittedSql = true;
+    }
+  }
+
+  if (!emittedSql && receiver && isRepoOrDbReceiver(receiver, diFields)) {
+    const typeName = diFields[receiver] ?? receiver;
+    if (JAVA_DB_WRITE_METHOD_RX.test(method)) {
+      nodes.push({ kind: "db_write", line: lineNo, target: `${typeName}.${method}` });
+    } else if (JAVA_DB_READ_METHOD_RX.test(method)) {
+      nodes.push({ kind: "db_read", line: lineNo, target: `${typeName}.${method}` });
+    }
+  }
+
+  if (JAVA_KEYWORDS.has(method) || JAVA_STDLIB_METHODS.has(method)) return;
+  if (receiver && JAVA_IGNORED_RECEIVERS.has(receiver)) return;
+  const toName = receiver ? `${receiver}.${method}` : method;
+  edges.push({
+    from_symbol: symId,
+    to_name: toName,
+    file: relFile,
+    line: lineNo,
+    ...(argLits.some((a) => a !== null) ? { arg_literals: argLits } : {}),
+  });
+  nodes.push({ kind: "call", line: lineNo, target: toName });
+}
+
+function walkJavaOrKotlinAstNodes(
+  node: Parser.SyntaxNode,
+  isKotlin: boolean,
+  relFile: string,
+  symId: string,
+  diFields: Record<string, string>,
+  surfaceIdx: FileSurfaceIndex,
+  edges: CallGraphEdge[],
+  depth: number,
+): CallGraphLogicNode[] {
+  if (depth > 12) return [];
+  const out: CallGraphLogicNode[] = [];
+
+  for (const child of node.namedChildren) {
+    const t = child.type;
+    const lineNo = nodeStartLine(child);
+
+    if (t === "if_statement" || t === "if_expression") {
+      const condNode = child.childForFieldName("condition") ?? child.namedChildren[0];
+      const condText = condNode ? condNode.text.replace(/^\(|\)$/g, "").replace(/\s+/g, " ").slice(0, 80) : "condition";
+      const consequence = child.childForFieldName("consequence") ?? child.namedChildren[1];
+      const alternative = child.childForFieldName("alternative") ?? child.namedChildren[2];
+      const thenNodes = consequence
+        ? walkJavaOrKotlinAstNodes(consequence, isKotlin, relFile, symId, diFields, surfaceIdx, edges, depth + 1)
+        : [];
+      const elseNodes = alternative
+        ? walkJavaOrKotlinAstNodes(alternative, isKotlin, relFile, symId, diFields, surfaceIdx, edges, depth + 1)
+        : [];
+      if (thenNodes.length > 0 || elseNodes.length > 0) {
+        out.push({
+          kind: "if",
+          line: lineNo,
+          condition: condText,
+          ...(thenNodes.length > 0 ? { then: thenNodes } : {}),
+          ...(elseNodes.length > 0 ? { else: elseNodes } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (t === "try_statement" || t === "try_with_resources_statement" || t === "try_expression") {
+      const tryBody = child.childForFieldName("body") ?? child.namedChildren.find((c) => c.type === "block" || c.type === "statements");
+      const tryNodes = tryBody
+        ? walkJavaOrKotlinAstNodes(tryBody, isKotlin, relFile, symId, diFields, surfaceIdx, edges, depth + 1)
+        : [];
+      const catchClauses = child.namedChildren.filter((c) => c.type === "catch_clause" || c.type === "catch_block");
+      const catchNodes: CallGraphLogicNode[] = [];
+      const catchTypes: string[] = [];
+      for (const cc of catchClauses) {
+        const catchTypeNode = cc.namedChildren.find(
+          (c) => c.type === "catch_formal_parameter" || c.type === "user_type" || c.type === "type_identifier",
+        );
+        if (catchTypeNode) {
+          const typeMatch = catchTypeNode.text.match(/\b([A-Z][A-Za-z0-9_]*Exception|[A-Z][A-Za-z0-9_]*Error|Throwable)\b/);
+          if (typeMatch) catchTypes.push(typeMatch[1]!);
+        }
+        const ccBody = cc.childForFieldName("body") ?? cc.namedChildren.find((c) => c.type === "block" || c.type === "statements");
+        if (ccBody) {
+          catchNodes.push(
+            ...walkJavaOrKotlinAstNodes(ccBody, isKotlin, relFile, symId, diFields, surfaceIdx, edges, depth + 1),
+          );
+        }
+      }
+      if (tryNodes.length > 0 || catchNodes.length > 0) {
+        out.push({
+          kind: "try",
+          line: lineNo,
+          ...(catchTypes.length > 0 ? { condition: `catch(${catchTypes.join(" | ")})` } : {}),
+          ...(tryNodes.length > 0 ? { then: tryNodes } : {}),
+          ...(catchNodes.length > 0 ? { else: catchNodes } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (t === "for_statement" || t === "enhanced_for_statement" || t === "for_statement" || t === "for_expression" || t === "while_statement") {
+      const body = child.childForFieldName("body") ?? child.namedChildren[child.namedChildCount - 1];
+      const cond = child.childForFieldName("condition") ?? child.childForFieldName("value") ?? child.namedChildren[0];
+      const bodyNodes = body
+        ? walkJavaOrKotlinAstNodes(body, isKotlin, relFile, symId, diFields, surfaceIdx, edges, depth + 1)
+        : [];
+      if (bodyNodes.length > 0) {
+        out.push({
+          kind: "each",
+          line: lineNo,
+          condition: (cond?.text ?? "loop").replace(/\s+/g, " ").slice(0, 80),
+          then: bodyNodes,
+        });
+      }
+      continue;
+    }
+
+    if (t === "throw_statement" || t === "throw_expression") {
+      const mEx = child.text.match(/\b(?:new\s+)?([A-Z][A-Za-z0-9_]*)/);
+      out.push({ kind: "throw", line: lineNo, condition: mEx ? mEx[1]! : "error" });
+      continue;
+    }
+
+    // Java method invocation
+    if (!isKotlin && t === "method_invocation") {
+      const nameNode = child.childForFieldName("name");
+      const objNode = child.childForFieldName("object");
+      const argsNode = child.childForFieldName("arguments");
+      const method = nameNode?.text;
+      let receiver: string | undefined;
+      if (objNode) {
+        if (objNode.type === "identifier") receiver = objNode.text;
+        else if (objNode.type === "field_access") {
+          const field = objNode.childForFieldName("field");
+          receiver = field?.text ?? objNode.text;
+        } else if (objNode.type === "this") {
+          receiver = "this";
+        } else {
+          // Chained call: recurse into object expression first
+          out.push(...walkJavaOrKotlinAstNodes(objNode, isKotlin, relFile, symId, diFields, surfaceIdx, edges, depth + 1));
+          const mTail = objNode.text.match(/([a-zA-Z_][a-zA-Z0-9_]*)$/);
+          receiver = mTail?.[1];
+        }
+      }
+      if (method) {
+        const argLits = extractAstStringArgs(argsNode);
+        recordJavaOrKotlinCall(
+          receiver,
+          method,
+          argLits,
+          argsNode?.text.slice(1, -1) ?? "",
+          lineNo,
+          relFile,
+          symId,
+          diFields,
+          surfaceIdx,
+          edges,
+          out,
+        );
+      }
+      if (argsNode) {
+        out.push(...walkJavaOrKotlinAstNodes(argsNode, isKotlin, relFile, symId, diFields, surfaceIdx, edges, depth + 1));
+      }
+      continue;
+    }
+
+    // Kotlin call_expression
+    if (isKotlin && t === "call_expression") {
+      const callee = child.namedChildren[0];
+      const suffix = child.namedChildren.find((c) => c.type === "call_suffix");
+      const valueArgs = suffix?.namedChildren.find((c) => c.type === "value_arguments");
+      let receiver: string | undefined;
+      let method: string | undefined;
+      if (callee?.type === "navigation_expression") {
+        const navChildren = callee.namedChildren;
+        const left = navChildren[0];
+        const right = navChildren[navChildren.length - 1];
+        if (left?.type === "simple_identifier") receiver = left.text;
+        else if (left?.type === "this_expression") receiver = "this";
+        else if (left) {
+          out.push(...walkJavaOrKotlinAstNodes(left, isKotlin, relFile, symId, diFields, surfaceIdx, edges, depth + 1));
+        }
+        method = right?.text.replace(/^\./, "");
+      } else if (callee?.type === "simple_identifier") {
+        method = callee.text;
+      }
+      if (method) {
+        const argLits = extractAstStringArgs(valueArgs);
+        recordJavaOrKotlinCall(
+          receiver,
+          method,
+          argLits,
+          valueArgs?.text.slice(1, -1) ?? "",
+          lineNo,
+          relFile,
+          symId,
+          diFields,
+          surfaceIdx,
+          edges,
+          out,
+        );
+      }
+      if (valueArgs) {
+        out.push(...walkJavaOrKotlinAstNodes(valueArgs, isKotlin, relFile, symId, diFields, surfaceIdx, edges, depth + 1));
+      }
+      continue;
+    }
+
+    // Skip nested class declarations when walking a method body
+    if (t === "class_declaration" || t === "object_declaration" || t === "record_declaration") continue;
+
+    if (child.namedChildCount > 0) {
+      out.push(...walkJavaOrKotlinAstNodes(child, isKotlin, relFile, symId, diFields, surfaceIdx, edges, depth + 1));
+    }
+  }
+
+  return out;
+}
+
+function extractJavaOrKotlinFromTree(
+  tree: Parser.Tree,
+  relFile: string,
+  pkgRoot: string,
+  surfaceIdx: FileSurfaceIndex,
+): FileExtractionResult {
+  const isKotlin = relFile.endsWith(".kt");
+  const symbols: CallGraphSymbol[] = [];
+  const edges: CallGraphEdge[] = [];
+  const wrappers: HttpWrapperDef[] = [];
+  const logic: Record<string, CallGraphLogicNode[]> = {};
+
+  function visitClass(classNode: Parser.SyntaxNode): void {
+    if (classNode.type === "interface_declaration") return;
+    const isInterfaceText = isKotlin && /^\s*(?:[a-z]+\s+)*interface\b/.test(classNode.text);
+    if (isInterfaceText) return;
+
+    const nameNode =
+      classNode.childForFieldName("name") ??
+      classNode.namedChildren.find((c) => c.type === "type_identifier" || c.type === "identifier");
+    if (!nameNode) return;
+    const className = nameNode.text;
+
+    const impls: string[] = [];
+    if (isKotlin) {
+      for (const child of classNode.namedChildren) {
+        if (child.type === "delegation_specifier") {
+          const base = stripGeneric(child.text.replace(/\(.*$/, ""));
+          if (/^[A-Z][A-Za-z0-9_]*$/.test(base)) impls.push(base);
+        }
+      }
+    } else {
+      const superNode = classNode.childForFieldName("superclass");
+      const ifacesNode = classNode.childForFieldName("interfaces");
+      for (const src of [superNode, ifacesNode]) {
+        if (!src) continue;
+        for (const match of src.text.matchAll(/\b([A-Z][A-Za-z0-9_]*)\b/g)) {
+          if (match[1] !== className) impls.push(match[1]!);
+        }
+      }
+    }
+
+    const modifiers = classNode.namedChildren.find((c) => c.type === "modifiers");
+    const isPrivate = modifiers ? /\bprivate\b/.test(modifiers.text) : false;
+
+    symbols.push({
+      id: `${relFile}::${className}`,
+      name: className,
+      kind: "class",
+      file: relFile,
+      lines: [nodeStartLine(classNode), nodeEndLine(classNode)],
+      package_root: pkgRoot,
+      exported: !isPrivate,
+      ...(impls.length > 0 ? { implements: impls } : {}),
+    });
+
+    const diFields: Record<string, string> = {};
+    // Kotlin primary_constructor / Java record formal_parameters
+    const primaryCtor = classNode.namedChildren.find((c) => c.type === "primary_constructor" || c.type === "formal_parameters");
+    if (primaryCtor) {
+      for (const param of primaryCtor.namedChildren) {
+        if (isKotlin && param.type === "class_parameter") {
+          const pName = param.namedChildren.find((c) => c.type === "simple_identifier")?.text;
+          const pType = param.namedChildren.find((c) => c.type === "user_type" || c.type === "nullable_type")?.text;
+          if (pName && pType) diFields[pName] = stripGeneric(pType);
+        } else if (!isKotlin && param.type === "formal_parameter") {
+          const pType = param.childForFieldName("type")?.text;
+          const pName = param.childForFieldName("name")?.text;
+          if (pName && pType && /^[A-Z]/.test(pType)) diFields[pName] = stripGeneric(pType);
+        }
+      }
+    }
+
+    const bodyNode =
+      classNode.childForFieldName("body") ??
+      classNode.namedChildren.find((c) => c.type === "class_body" || c.type === "record_body");
+    if (!bodyNode) return;
+
+    // Pass 1: collect field declarations for DI
+    for (const member of bodyNode.namedChildren) {
+      if (!isKotlin && member.type === "field_declaration") {
+        const fType = member.childForFieldName("type")?.text;
+        const decl = member.namedChildren.find((c) => c.type === "variable_declarator");
+        const fName = decl?.childForFieldName("name")?.text;
+        if (fName && fType && /^[A-Z]/.test(fType)) diFields[fName] = stripGeneric(fType);
+      } else if (isKotlin && member.type === "property_declaration") {
+        const varDecl = member.namedChildren.find((c) => c.type === "variable_declaration");
+        const fName = varDecl?.namedChildren.find((c) => c.type === "simple_identifier")?.text;
+        const fType = varDecl?.namedChildren.find((c) => c.type === "user_type" || c.type === "nullable_type")?.text;
+        if (fName && fType) diFields[fName] = stripGeneric(fType);
+      }
+    }
+
+    // Pass 2: methods / functions
+    for (const member of bodyNode.namedChildren) {
+      if (!isKotlin && member.type === "method_declaration") {
+        const mName = member.childForFieldName("name")?.text;
+        const mBody = member.childForFieldName("body");
+        if (!mName || !mBody || JAVA_KEYWORDS.has(mName)) continue;
+        const mMods = member.namedChildren.find((c) => c.type === "modifiers");
+        const hasTransactional = mMods ? /@Transactional\b/.test(mMods.text) : false;
+        const symId = `${relFile}::${className}.${mName}`;
+        symbols.push({
+          id: symId,
+          name: mName,
+          kind: "method",
+          parent_class: className,
+          file: relFile,
+          lines: [nodeStartLine(member), nodeEndLine(member)],
+          package_root: pkgRoot,
+          exported: !(mMods && /\bprivate\b/.test(mMods.text)),
+          ...(Object.keys(diFields).length > 0 ? { di_fields: diFields } : {}),
+        });
+        const bodyNodes = walkJavaOrKotlinAstNodes(mBody, false, relFile, symId, diFields, surfaceIdx, edges, 0);
+        if (bodyNodes.length > 0) {
+          logic[symId] = hasTransactional
+            ? [{ kind: "transaction", line: nodeStartLine(member), then: bodyNodes }]
+            : bodyNodes;
+        }
+      } else if (isKotlin && member.type === "function_declaration") {
+        const mName = member.namedChildren.find((c) => c.type === "simple_identifier")?.text;
+        const mBody = member.namedChildren.find((c) => c.type === "function_body");
+        if (!mName || !mBody || JAVA_KEYWORDS.has(mName)) continue;
+        const mMods = member.namedChildren.find((c) => c.type === "modifiers");
+        const hasTransactional = mMods ? /@Transactional\b/.test(mMods.text) : false;
+        const symId = `${relFile}::${className}.${mName}`;
+        symbols.push({
+          id: symId,
+          name: mName,
+          kind: "method",
+          parent_class: className,
+          file: relFile,
+          lines: [nodeStartLine(member), nodeEndLine(member)],
+          package_root: pkgRoot,
+          exported: !(mMods && /\bprivate\b/.test(mMods.text)),
+          ...(Object.keys(diFields).length > 0 ? { di_fields: diFields } : {}),
+        });
+        // Handles both block bodies `{ ... }` and expression bodies `= repo.save(id)`
+        const bodyNodes = walkJavaOrKotlinAstNodes(mBody, true, relFile, symId, diFields, surfaceIdx, edges, 0);
+        if (bodyNodes.length > 0) {
+          logic[symId] = hasTransactional
+            ? [{ kind: "transaction", line: nodeStartLine(member), then: bodyNodes }]
+            : bodyNodes;
+        }
+      } else if (member.type === "class_declaration" || member.type === "record_declaration" || member.type === "object_declaration") {
+        visitClass(member);
+      }
+    }
+  }
+
+  for (const top of tree.rootNode.namedChildren) {
+    if (top.type === "class_declaration" || top.type === "record_declaration" || top.type === "object_declaration") {
+      visitClass(top);
+    } else if (isKotlin && top.type === "function_declaration") {
+      // Top-level Kotlin function
+      const fnName = top.namedChildren.find((c) => c.type === "simple_identifier")?.text;
+      const fnBody = top.namedChildren.find((c) => c.type === "function_body");
+      if (!fnName || !fnBody) continue;
+      const symId = `${relFile}::${fnName}`;
+      symbols.push({
+        id: symId,
+        name: fnName,
+        kind: "function",
+        file: relFile,
+        lines: [nodeStartLine(top), nodeEndLine(top)],
+        package_root: pkgRoot,
+        exported: !/\bprivate\b/.test(top.namedChildren.find((c) => c.type === "modifiers")?.text ?? ""),
+      });
+      const bodyNodes = walkJavaOrKotlinAstNodes(fnBody, true, relFile, symId, {}, surfaceIdx, edges, 0);
+      if (bodyNodes.length > 0) logic[symId] = bodyNodes;
+    }
+  }
+
+  return { symbols, edges, wrappers, logic };
+}
+
 export const javaCallGraphExtractor: LanguageCallGraphExtractor = {
   id: "java-kotlin",
   extensions: new Set([".java", ".kt"]),
   extract(ctx: FileExtractionContext): FileExtractionResult {
+    if (ctx.tree) {
+      return extractJavaOrKotlinFromTree(ctx.tree, ctx.relFile, ctx.pkgRoot, ctx.surfaceIdx);
+    }
     return extractJavaOrKotlinFile(ctx.relFile, ctx.content, ctx.pkgRoot, ctx.surfaceIdx);
   },
 };

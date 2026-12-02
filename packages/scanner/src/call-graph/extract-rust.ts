@@ -1,9 +1,16 @@
+import type Parser from "web-tree-sitter";
 import type {
   CallGraphEdge,
   CallGraphLogicNode,
   CallGraphSymbol,
   HttpWrapperDef,
 } from "@groundwork/schema";
+import {
+  extractSqlTableRefs,
+  nodeEndLine,
+  nodeStartLine,
+  unquoteAstString,
+} from "../tree-sitter.js";
 import {
   extractHttpPathFromLiteral,
   extractLiteralCallArgs,
@@ -187,10 +194,252 @@ function extractRustFile(
   return { symbols, edges, wrappers, logic };
 }
 
+const RUST_DB_READ_METHODS = new Set(["fetch_one", "fetch_all", "fetch_optional", "load", "first", "find"]);
+const RUST_DB_WRITE_METHODS = new Set(["execute", "insert_into", "update", "delete", "save"]);
+const RUST_HTTP_METHODS = new Set(["get", "post", "put", "patch", "delete", "send"]);
+const RUST_IGNORED_RECVS = new Set(["Ok", "Err", "Some", "Vec", "String", "Box", "Arc", "Option", "Result"]);
+
+function extractRustAstStringArgs(argList: Parser.SyntaxNode | null | undefined): (string | null)[] {
+  if (!argList) return [];
+  const out: (string | null)[] = [];
+  for (const child of argList.namedChildren) {
+    if (child.type === "string_literal" || child.type === "raw_string_literal") {
+      out.push(unquoteAstString(child.text));
+    } else {
+      out.push(null);
+    }
+  }
+  return out;
+}
+
+function walkRustAstNodes(
+  node: Parser.SyntaxNode,
+  relFile: string,
+  symId: string,
+  surfaceIdx: FileSurfaceIndex,
+  edges: CallGraphEdge[],
+  depth: number,
+): CallGraphLogicNode[] {
+  if (depth > 12) return [];
+  const out: CallGraphLogicNode[] = [];
+
+  for (const child of node.namedChildren) {
+    const t = child.type;
+    const lineNo = nodeStartLine(child);
+
+    if (t === "if_expression") {
+      const cond = child.childForFieldName("condition");
+      const consequence = child.childForFieldName("consequence");
+      const alternative = child.childForFieldName("alternative");
+      const thenNodes = consequence
+        ? walkRustAstNodes(consequence, relFile, symId, surfaceIdx, edges, depth + 1)
+        : [];
+      const elseNodes = alternative
+        ? walkRustAstNodes(alternative, relFile, symId, surfaceIdx, edges, depth + 1)
+        : [];
+      if (thenNodes.length > 0 || elseNodes.length > 0) {
+        out.push({
+          kind: "if",
+          line: lineNo,
+          condition: (cond?.text ?? "condition").replace(/\s+/g, " ").slice(0, 80),
+          ...(thenNodes.length > 0 ? { then: thenNodes } : {}),
+          ...(elseNodes.length > 0 ? { else: elseNodes } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (t === "for_expression" || t === "while_expression") {
+      const body = child.childForFieldName("body");
+      const cond = child.childForFieldName("value") ?? child.childForFieldName("condition");
+      const bodyNodes = body
+        ? walkRustAstNodes(body, relFile, symId, surfaceIdx, edges, depth + 1)
+        : [];
+      if (bodyNodes.length > 0) {
+        out.push({
+          kind: "each",
+          line: lineNo,
+          condition: (cond?.text ?? "loop").replace(/\s+/g, " ").slice(0, 80),
+          then: bodyNodes,
+        });
+      }
+      continue;
+    }
+
+    if (t === "macro_invocation") {
+      const macroName = child.childForFieldName("macro")?.text ?? "";
+      if (/sqlx::query|query(?:_as|_scalar)?/.test(macroName)) {
+        const sqlRefs = extractSqlTableRefs(child.text);
+        if (sqlRefs.length > 0) {
+          for (const ref of sqlRefs) out.push({ kind: ref.op, line: lineNo, target: ref.table });
+        } else {
+          out.push({ kind: "db_read", line: lineNo, target: "sqlx.query" });
+        }
+      }
+      continue;
+    }
+
+    if (t === "call_expression") {
+      const fnNode = child.childForFieldName("function");
+      const argsNode = child.childForFieldName("arguments");
+      const argLits = extractRustAstStringArgs(argsNode);
+
+      let receiver: string | undefined;
+      let method: string | undefined;
+      if (fnNode?.type === "field_expression") {
+        const val = fnNode.childForFieldName("value");
+        const field = fnNode.childForFieldName("field");
+        method = field?.text;
+        if (val?.type === "identifier" || val?.type === "self") {
+          receiver = val.text === "self" ? "this" : val.text;
+        } else if (val?.type === "field_expression") {
+          receiver = val.childForFieldName("field")?.text;
+        } else if (val) {
+          out.push(...walkRustAstNodes(val, relFile, symId, surfaceIdx, edges, depth + 1));
+        }
+      } else if (fnNode?.type === "scoped_identifier") {
+        receiver = fnNode.childForFieldName("path")?.text;
+        method = fnNode.childForFieldName("name")?.text;
+      } else if (fnNode?.type === "identifier") {
+        method = fnNode.text;
+      }
+
+      if (method) {
+        const outSurf = findSurfaceOnLine(surfaceIdx, relFile, lineNo, ["outbound_call"]);
+        if (outSurf) {
+          const httpMethod = String(outSurf.details?.method ?? "HTTP");
+          const urlPath = String(outSurf.details?.path ?? outSurf.details?.url ?? "");
+          if (!out.some((n) => n.kind === "http_call" && n.line === lineNo && n.surface_id === outSurf.surface_id)) {
+            out.push({ kind: "http_call", line: lineNo, target: `${httpMethod} ${urlPath}`.trim(), surface_id: outSurf.surface_id });
+          }
+        } else if (receiver && /(?:client|reqwest|http)/i.test(receiver) && RUST_HTTP_METHODS.has(method)) {
+          const urlLit = argLits.find((a) => a && (a.startsWith("/") || a.startsWith("http")));
+          if (urlLit) {
+            const parsed = extractHttpPathFromLiteral(urlLit);
+            if (parsed) {
+              const httpMethod = inferMethodFromName(method) ?? "HTTP";
+              out.push({ kind: "http_call", line: lineNo, target: `${httpMethod} ${parsed.path}` });
+            }
+          }
+        }
+
+        // Static SQL literals (e.g. sqlx::query("DELETE FROM orders ..."))
+        let emittedSql = false;
+        for (const lit of argLits) {
+          if (!lit) continue;
+          for (const ref of extractSqlTableRefs(lit)) {
+            out.push({ kind: ref.op, line: lineNo, target: ref.table });
+            emittedSql = true;
+          }
+        }
+
+        if (!emittedSql) {
+          if (receiver === "sqlx" && /^query/.test(method)) {
+            out.push({ kind: "db_read", line: lineNo, target: "sqlx.query" });
+          } else if (receiver && /(?:db|pool|conn|tx|repo|diesel)/i.test(receiver)) {
+            if (RUST_DB_WRITE_METHODS.has(method)) {
+              out.push({ kind: "db_write", line: lineNo, target: `${receiver}.${method}` });
+            } else if (RUST_DB_READ_METHODS.has(method)) {
+              out.push({ kind: "db_read", line: lineNo, target: `${receiver}.${method}` });
+            }
+          }
+        }
+
+        if (!RUST_KEYWORDS.has(method) && !RUST_STDLIB_METHODS.has(method) && !(receiver && RUST_IGNORED_RECVS.has(receiver))) {
+          const toName = receiver ? `${receiver}.${method}` : method;
+          edges.push({
+            from_symbol: symId,
+            to_name: toName,
+            file: relFile,
+            line: lineNo,
+            ...(argLits.some((a) => a !== null) ? { arg_literals: argLits } : {}),
+          });
+          out.push({ kind: "call", line: lineNo, target: toName });
+        }
+      }
+
+      if (argsNode) {
+        out.push(...walkRustAstNodes(argsNode, relFile, symId, surfaceIdx, edges, depth + 1));
+      }
+      continue;
+    }
+
+    if (child.namedChildCount > 0) {
+      out.push(...walkRustAstNodes(child, relFile, symId, surfaceIdx, edges, depth + 1));
+    }
+  }
+
+  return out;
+}
+
+function extractRustFromTree(
+  tree: Parser.Tree,
+  relFile: string,
+  pkgRoot: string,
+  surfaceIdx: FileSurfaceIndex,
+): FileExtractionResult {
+  const symbols: CallGraphSymbol[] = [];
+  const edges: CallGraphEdge[] = [];
+  const wrappers: HttpWrapperDef[] = [];
+  const logic: Record<string, CallGraphLogicNode[]> = {};
+
+  for (const top of tree.rootNode.namedChildren) {
+    if (top.type === "impl_item") {
+      const typeNode = top.childForFieldName("type");
+      const typeName = typeNode?.text.replace(/<.*$/, "").trim();
+      const body = top.childForFieldName("body");
+      if (!typeName || !body) continue;
+
+      for (const item of body.namedChildren) {
+        if (item.type !== "function_item") continue;
+        const fnName = item.childForFieldName("name")?.text;
+        const fnBody = item.childForFieldName("body");
+        if (!fnName || !fnBody) continue;
+        const symId = `${relFile}::${typeName}.${fnName}`;
+        const isPub = item.namedChildren.some((c) => c.type === "visibility_modifier");
+        symbols.push({
+          id: symId,
+          name: fnName,
+          kind: "method",
+          parent_class: typeName,
+          file: relFile,
+          lines: [nodeStartLine(item), nodeEndLine(item)],
+          package_root: pkgRoot,
+          exported: isPub,
+        });
+        const bodyNodes = walkRustAstNodes(fnBody, relFile, symId, surfaceIdx, edges, 0);
+        if (bodyNodes.length > 0) logic[symId] = bodyNodes;
+      }
+    } else if (top.type === "function_item") {
+      const fnName = top.childForFieldName("name")?.text;
+      const fnBody = top.childForFieldName("body");
+      if (!fnName || !fnBody) continue;
+      const symId = `${relFile}::${fnName}`;
+      const isPub = top.namedChildren.some((c) => c.type === "visibility_modifier");
+      symbols.push({
+        id: symId,
+        name: fnName,
+        kind: "function",
+        file: relFile,
+        lines: [nodeStartLine(top), nodeEndLine(top)],
+        package_root: pkgRoot,
+        exported: isPub,
+      });
+      const bodyNodes = walkRustAstNodes(fnBody, relFile, symId, surfaceIdx, edges, 0);
+      if (bodyNodes.length > 0) logic[symId] = bodyNodes;
+    }
+  }
+
+  return { symbols, edges, wrappers, logic };
+}
+
 export const rustCallGraphExtractor: LanguageCallGraphExtractor = {
   id: "rust",
   extensions: new Set([".rs"]),
   extract(ctx: FileExtractionContext): FileExtractionResult {
+    if (ctx.tree) {
+      return extractRustFromTree(ctx.tree, ctx.relFile, ctx.pkgRoot, ctx.surfaceIdx);
+    }
     return extractRustFile(ctx.relFile, ctx.content, ctx.pkgRoot, ctx.surfaceIdx);
   },
 };

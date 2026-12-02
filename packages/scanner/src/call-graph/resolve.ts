@@ -21,6 +21,27 @@ export interface ResolveCallGraphInput {
   readonly wrappers: HttpWrapperDef[];
   readonly logicBySymbol: Record<string, CallGraphLogicNode[]>;
   readonly importsByFile: ReadonlyMap<string, FileImports>;
+  readonly diRegistrations?: ReadonlyMap<string, readonly string[]>;
+}
+
+function pickBestCandidate(
+  candidates: readonly CallGraphSymbol[] | undefined,
+  fromSym: CallGraphSymbol | undefined,
+): CallGraphSymbol | undefined {
+  if (!candidates || candidates.length === 0) return undefined;
+  const filtered = fromSym ? candidates.filter((s) => s.id !== fromSym.id) : candidates;
+  if (filtered.length === 0) return undefined;
+  if (filtered.length === 1) return filtered[0];
+  if (fromSym) {
+    // 1. Prefer same file
+    const sameFile = filtered.find((s) => s.file === fromSym.file);
+    if (sameFile) return sameFile;
+    // 2. Prefer same package root
+    const samePkg = filtered.filter((s) => s.package_root === fromSym.package_root);
+    if (samePkg.length === 1) return samePkg[0];
+    if (samePkg.length > 1) return samePkg[0];
+  }
+  return filtered[0];
 }
 
 /**
@@ -29,8 +50,18 @@ export interface ResolveCallGraphInput {
  * Pass 4 (logic tree enrichment & pruning).
  */
 export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildResult {
-  const { repoName, commit, scannedAt, packageRoots, symbols, rawEdges, wrappers, logicBySymbol, importsByFile } =
-    input;
+  const {
+    repoName,
+    commit,
+    scannedAt,
+    packageRoots,
+    symbols,
+    rawEdges,
+    wrappers,
+    logicBySymbol,
+    importsByFile,
+    diRegistrations,
+  } = input;
 
   // Build symbol lookup indexes for cross-file & DI resolution
   const symById = new Map<string, CallGraphSymbol>();
@@ -114,20 +145,30 @@ export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildRe
       // DI / struct field lookup (e.g. `_priceClient` -> `IPriceClient` -> `PriceClient.GetPriceAsync`)
       const diType = fromSym?.di_fields?.[receiverPart];
       if (diType) {
-        const directMethod = methodsByClassAndName.get(`${diType}|${methodPart}`)?.[0];
+        const directMethod = pickBestCandidate(methodsByClassAndName.get(`${diType}|${methodPart}`), fromSym);
         if (directMethod) return { ...edge, to_symbol: directMethod.id, resolved_via: "member" as const };
 
-        const impls = implClassesByInterface.get(diType) ?? [];
-        for (const implClass of impls) {
-          const implMethod = methodsByClassAndName.get(`${implClass}|${methodPart}`)?.[0];
+        // Prefer explicit DI container registrations (e.g. AddScoped<IFoo, Foo>) before interface-implements fallback
+        const registeredImpls = diRegistrations?.get(diType) ?? [];
+        for (const implClass of registeredImpls) {
+          const implMethod = pickBestCandidate(methodsByClassAndName.get(`${implClass}|${methodPart}`), fromSym);
           if (implMethod) return { ...edge, to_symbol: implMethod.id, resolved_via: "di_interface" as const };
         }
+
+        const impls = implClassesByInterface.get(diType) ?? [];
+        const candidateMethods: CallGraphSymbol[] = [];
+        for (const implClass of impls) {
+          const ms = methodsByClassAndName.get(`${implClass}|${methodPart}`);
+          if (ms) candidateMethods.push(...ms);
+        }
+        const bestImpl = pickBestCandidate(candidateMethods, fromSym);
+        if (bestImpl) return { ...edge, to_symbol: bestImpl.id, resolved_via: "di_interface" as const };
       }
 
       // Direct static or class-qualified call (e.g. `BatchableRetentionDateUpdate.execute`, `Helper.Run()`)
       const directClassMethod =
-        methodsByClassAndName.get(`${receiverPart}|${methodPart}`)?.[0] ??
-        methodsByClassAndName.get(`${receiverPart.toLowerCase()}|${methodPart.toLowerCase()}`)?.[0];
+        pickBestCandidate(methodsByClassAndName.get(`${receiverPart}|${methodPart}`), fromSym) ??
+        pickBestCandidate(methodsByClassAndName.get(`${receiverPart.toLowerCase()}|${methodPart.toLowerCase()}`), fromSym);
       if (directClassMethod && directClassMethod.id !== edge.from_symbol) {
         return { ...edge, to_symbol: directClassMethod.id, resolved_via: "member" as const };
       }
@@ -157,6 +198,8 @@ export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildRe
   const wrapperBySymbol = new Map(wrappers.map((w) => [w.symbol_id, w]));
   const propagatedOutbounds: SurfaceRecord[] = [];
   const resolvedWrapperFiles = new Set<string>();
+  const resolvedWrapperSpans: Array<{ readonly file: string; readonly startLine: number; readonly endLine: number }> = [];
+  const seenWrapperSpan = new Set<string>();
   const propagatedByFileLine = new Map<string, { method: string; path: string; surface_id: string }>();
   const seenPropKey = new Set<string>();
 
@@ -178,6 +221,11 @@ export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildRe
     seenPropKey.add(dedupeKey);
 
     resolvedWrapperFiles.add(wrapper.file);
+    const wSym = symById.get(wrapper.symbol_id);
+    if (wSym && !seenWrapperSpan.has(wrapper.symbol_id)) {
+      seenWrapperSpan.add(wrapper.symbol_id);
+      resolvedWrapperSpans.push({ file: wrapper.file, startLine: wSym.lines[0], endLine: wSym.lines[1] });
+    }
     propagatedByFileLine.set(`${edge.file}|${edge.line}`, { method, path: parsed.path, surface_id: surfaceId });
     propagatedOutbounds.push({
       surface_id: surfaceId,
@@ -283,5 +331,5 @@ export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildRe
     logic_by_symbol: cleanJson,
   };
 
-  return { callGraph, propagatedOutbounds, resolvedWrapperFiles };
+  return { callGraph, propagatedOutbounds, resolvedWrapperFiles, resolvedWrapperSpans };
 }

@@ -128,7 +128,7 @@ function resolveSpaceFromArgs(args: string[], positionalWs?: string) {
   return { workspace: found, spaceDir, space: loadSpace(spaceDir) };
 }
 
-function main(): void {
+async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const cmd = args[0];
   const asJson = hasFlag(args, "--json");
@@ -151,7 +151,7 @@ function main(): void {
       const repoPath = args[1];
       if (!repoPath) throw new Error("Missing <repo-path>");
       const outDir = getFlag(args, "--out");
-      const result = scanRepository(repoPath, { outDir });
+      const result = await scanRepository(repoPath, { outDir });
       if (asJson) {
         console.log(JSON.stringify(result, null, 2));
         return;
@@ -289,7 +289,7 @@ function main(): void {
         const sync = hasFlag(args, "--sync");
         const force = hasFlag(args, "--force");
         const repoFilter = getFlag(args, "--repo");
-        const res = refreshWorkspaceRepos(space, {
+        const res = await refreshWorkspaceRepos(space, {
           fetch,
           pull,
           sync,
