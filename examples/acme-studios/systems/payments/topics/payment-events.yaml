@@ -1,0 +1,12 @@
+id: payment-events
+name: Payment Events
+tech: Kafka
+owner: service:payments-api
+summary: Emits payment authorization, capture, and settlement events.
+messages:
+  - id: payment-captured
+    name: PaymentCaptured
+    summary: Emitted when Stripe confirms fund capture.
+    fields:
+      - { name: order_id, type: uuid, required: true }
+      - { name: amount_cents, type: integer, required: true }

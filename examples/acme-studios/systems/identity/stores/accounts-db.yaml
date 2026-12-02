@@ -1,0 +1,16 @@
+id: accounts-db
+name: Accounts & Trade Firms DB
+form: database
+tech: PostgreSQL 16
+owner: service:accounts-api
+summary: Stores customer profiles, verified trade architectural firms, and pricing tier entitlements.
+data_classes: [pii]
+records:
+  - id: account-record
+    kind: record
+    table: accounts
+    fields:
+      - { name: id, type: uuid, db_type: uuid, required: true }
+      - { name: email, type: string, db_type: text, required: true }
+      - { name: account_type, type: string, db_type: text, required: true }
+      - { name: trade_tier, type: string, db_type: text, required: false }

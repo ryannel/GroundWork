@@ -1,0 +1,9 @@
+id: storefront-web
+name: Storefront Web App
+kind: app
+tech: Next.js 15 / React 19
+home: storefront-web
+depth: full
+does: "Public e-commerce storefront for browsing modular collections, inspirations, and launching the 3D configurator."
+cites:
+  - storefront-web:src/index.ts#L1-40

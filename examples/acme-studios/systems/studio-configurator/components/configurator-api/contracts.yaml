@@ -1,0 +1,28 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /v1
+    entries:
+      - id: save-design
+        method: POST
+        path: /designs
+        summary: Validate a 3D studio configuration, calculate BOM & price, and persist a shareable design ID.
+        request: schema:configurator-api/save-design-request
+        response: schema:configurator-api/save-design-response
+      - id: get-design
+        method: GET
+        path: /designs/{id}
+        summary: Retrieve a saved studio configuration and its pinned BOM snapshot.
+schemas:
+  - id: save-design-request
+    kind: dto
+    fields:
+      - { id: market-code, name: marketCode, type: string, required: true }
+      - { id: modules, name: modules, type: array, required: true }
+  - id: save-design-response
+    kind: dto
+    fields:
+      - { id: design-id, name: designId, type: string, required: true }
+      - { id: total-cents, name: totalCents, type: integer, required: true }
+      - { id: lead-time-days, name: leadTimeDays, type: integer, required: true }

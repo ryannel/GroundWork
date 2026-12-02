@@ -1,0 +1,7 @@
+schema_version: 1
+id: review:mixed-cart-split-fulfillment/note-002
+target_id: schema:fulfillment-db/fulfillment-order-record#f-shipment-group-id
+author: "Marcus V."
+created_at: "2026-12-01T15:05:00Z"
+status: resolved
+body: "Confirmed we will backfill existing single-group orders with shipment_group_id = order_id during the zero-downtime migration."

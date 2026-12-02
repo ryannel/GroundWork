@@ -1,0 +1,10 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /v1
+    entries:
+      - id: create-booking
+        method: POST
+        path: /bookings
+        summary: Book a design consultation linked to an optional saved 3D design.

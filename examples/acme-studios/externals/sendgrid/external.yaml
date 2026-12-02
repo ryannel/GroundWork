@@ -1,0 +1,4 @@
+id: sendgrid
+name: SendGrid
+organisation: organisation:sendgrid
+summary: Transactional email delivery for order confirmations, build milestones, and booking reminders.

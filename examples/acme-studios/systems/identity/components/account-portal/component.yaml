@@ -1,0 +1,9 @@
+id: account-portal
+name: Customer & Trade Portal
+kind: app
+tech: React 19 / TypeScript
+home: accounts-platform
+depth: full
+does: "Self-service portal for managing saved 3D builds, active orders, delivery schedules, and trade team members."
+cites:
+  - accounts-platform:src/index.ts#L1-40

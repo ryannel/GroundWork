@@ -62,7 +62,7 @@ function readRequestBody(req: http.IncomingMessage): Promise<string> {
   });
 }
 
-function serializeSpace(groundworkRoot: string, wsId: string, projectId?: string) {
+export function serializeSpace(groundworkRoot: string, wsId: string, projectId?: string) {
   const workspaces = discoverWorkspaces(groundworkRoot);
   const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
   if (!ws) throw new Error(`Workspace not found: ${wsId}`);

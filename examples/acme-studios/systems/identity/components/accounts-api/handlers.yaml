@@ -1,0 +1,14 @@
+handlers:
+  - id: get-profile
+    trigger: endpoint:accounts-api/get-profile
+    status: verified
+    summary: Validates token with Okta CIAM and loads account record.
+    steps:
+      - id: verify-jwt
+        say: Introspect token via Okta CIAM
+        call: endpoint:okta-ciam/introspect-token
+      - id: load-account
+        say: Read account profile
+        read: schema:accounts-db/account-record
+      - id: respond
+        return: 200

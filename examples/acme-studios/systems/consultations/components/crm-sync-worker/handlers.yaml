@@ -1,0 +1,12 @@
+handlers:
+  - id: sync-booking
+    trigger: subscription:crm-sync-worker/on-consultation-booked
+    status: verified
+    summary: Upserts lead and creates sales opportunity in Salesforce.
+    steps:
+      - id: upsert-sf-lead
+        say: Upsert Salesforce Lead
+        call: endpoint:salesforce-crm/upsert-lead
+      - id: create-sf-opp
+        say: Create Salesforce Opportunity
+        call: endpoint:salesforce-crm/create-opportunity

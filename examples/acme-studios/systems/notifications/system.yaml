@@ -1,0 +1,8 @@
+id: notifications
+name: Transactional Notifications
+domain: domain:platform-identity
+team: team:platform
+mapped: true
+summary: Event-driven email and SMS notifications for order confirmation, dispatch milestones, and consultation reminders.
+homes:
+  - repo: notification-dispatcher

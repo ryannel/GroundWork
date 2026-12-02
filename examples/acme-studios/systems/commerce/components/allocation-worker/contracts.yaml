@@ -1,0 +1,5 @@
+subscriptions:
+  - id: on-order-cancelled
+    topic: topic:order-events
+    message: message:order-events/order-cancelled
+    summary: Releases held warehouse stock when an order is cancelled.

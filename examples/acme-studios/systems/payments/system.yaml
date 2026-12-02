@@ -1,0 +1,8 @@
+id: payments
+name: Payments Platform
+domain: domain:payments-financing
+team: team:payments
+mapped: true
+summary: Payment intent orchestration, Stripe integration, capture on dispatch, and settlement reconciliation.
+homes:
+  - repo: payments-api

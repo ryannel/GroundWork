@@ -1,0 +1,9 @@
+id: configurator-api
+name: Configurator API
+kind: service
+tech: Rust / Axum
+home: studio-configurator-api
+depth: full
+does: "Validates parametric studio designs, orchestrates BOM & pricing calculation, persists saved builds, and queues renders."
+cites:
+  - studio-configurator-api:src/main.rs#L1-55

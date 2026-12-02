@@ -17,7 +17,8 @@
     "dev": "node scripts/dev.mjs",
     "dev:api": "tsx watch packages/cli/src/index.ts serve",
     "dev:ui": "npm --workspace @groundwork/ui run dev",
-    "serve": "npm --workspace @groundwork/ui run build && tsx packages/cli/src/index.ts serve"
+    "serve": "npm --workspace @groundwork/ui run build && tsx packages/cli/src/index.ts serve",
+    "build:site": "node scripts/build-static-site.mjs"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

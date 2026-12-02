@@ -1,0 +1,12 @@
+id: financing-events
+name: Financing Events
+tech: Kafka
+owner: service:financing-api
+summary: Publishes credit approval, expiry, and disbursement events.
+messages:
+  - id: financing-approved
+    name: FinancingApproved
+    summary: Emitted when Klarna Trade confirms credit approval.
+    fields:
+      - { name: order_id, type: uuid, required: true }
+      - { name: contract_id, type: uuid, required: true }

@@ -1,0 +1,14 @@
+handlers:
+  - id: add-cart-item
+    trigger: endpoint:storefront-bff/add-cart-item
+    status: verified
+    summary: Resolves caller profile and forwards item addition to Cart API.
+    steps:
+      - id: check-account
+        say: Resolve customer or trade tier
+        call: endpoint:accounts-api/get-profile
+      - id: forward-cart
+        say: Add item to Cart API
+        call: endpoint:cart-api/add-item
+      - id: respond
+        return: 200

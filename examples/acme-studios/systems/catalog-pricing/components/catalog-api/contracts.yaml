@@ -1,0 +1,14 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /v1
+    entries:
+      - id: list-skus
+        method: GET
+        path: /skus
+        summary: Query active SKUs by market, category, or fulfillment type.
+      - id: update-sku
+        method: PUT
+        path: /skus/{skuCode}
+        summary: Update SKU specifications or regional availability.

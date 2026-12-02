@@ -1,0 +1,12 @@
+screens:
+  - id: summary
+    name: Checkout Summary
+    route: /checkout/summary
+    summary: Final order review displaying line items, delivery dates, payment or financing selection, and order submission.
+    regions:
+      - { id: delivery-groups, name: Delivery & Fulfillment Schedule }
+      - { id: order-totals, name: Totals & Tax Breakdown }
+    interactions:
+      - id: submit-order
+        label: Place Order
+        calls: endpoint:orders-api/create-order

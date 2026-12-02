@@ -1,0 +1,14 @@
+handlers:
+  - id: price-items
+    trigger: endpoint:pricing-engine/price-items
+    status: verified
+    summary: Loads regional price book, applies active promotions, and returns line-item totals.
+    steps:
+      - id: load-prices
+        say: Read regional price book entries
+        read: schema:catalog-db/price-book-record
+      - id: eval-promos
+        say: Evaluate eligible campaign and bundle discounts
+        call: endpoint:promotions-api/evaluate-offers
+      - id: respond
+        return: 200

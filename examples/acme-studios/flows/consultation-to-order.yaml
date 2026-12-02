@@ -1,0 +1,8 @@
+id: consultation-to-order
+name: Showroom Consultation to CRM Pipeline
+summary: Customer attaches a saved 3D build to a design consultation, syncing the opportunity into Salesforce CRM.
+actor: actor:customer
+steps:
+  - { id: book-ui, label: Customer selects showroom slot with saved design, ref: screen:booking-web/book-session }
+  - { id: save-booking, label: Consultations API checks POS quotes and emits ConsultationBooked, ref: handler:consultations-api/create-booking }
+  - { id: sync-crm, label: CRM Sync Worker upserts Lead and Opportunity in Salesforce, ref: handler:crm-sync-worker/sync-booking }

@@ -1,0 +1,9 @@
+id: pricing-engine
+name: Pricing Engine
+kind: service
+tech: Rust / Tonic
+home: pricing-engine
+depth: full
+does: "Computes multi-currency totals, VAT/tax rules, trade-tier discounts, and bundle savings."
+cites:
+  - pricing-engine:src/server.rs#L1-60

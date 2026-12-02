@@ -434,8 +434,8 @@ export function FlowWalkthrough({
     ];
 
     let topCounter = 1;
-    const visit = (list: readonly HandlerStep[], depth: number, parentNum?: string) => {
-      let subIdx = 0;
+    const visit = (list: readonly HandlerStep[], depth: number, parentNum?: string, startSubIdx = 0): number => {
+      let subIdx = startSubIdx;
       for (const st of list) {
         let numLabel: string;
         if (depth === 0) {
@@ -462,8 +462,9 @@ export function FlowWalkthrough({
             diffKind,
             branchCondition: st.if,
           });
-          if (st.then) visit(st.then, depth + 1, numLabel);
-          if (st.else) visit(st.else, depth + 1, numLabel);
+          let branchSubIdx = 0;
+          if (st.then) branchSubIdx = visit(st.then, depth + 1, numLabel, branchSubIdx);
+          if (st.else) visit(st.else, depth + 1, numLabel, branchSubIdx);
           continue;
         }
 
@@ -520,6 +521,7 @@ export function FlowWalkthrough({
 
         if (st.steps) visit(st.steps, depth + 1, numLabel);
       }
+      return subIdx;
     };
 
     visit(handler.steps, 0);

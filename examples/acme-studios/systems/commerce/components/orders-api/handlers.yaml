@@ -1,0 +1,51 @@
+procedures:
+  - id: validate-cart
+    summary: Loads cart from Cart API and verifies regional prices are fresh.
+    steps:
+      - id: fetch-cart
+        say: Load active cart
+        call: endpoint:cart-api/get-cart
+      - id: verify-price
+        say: Re-verify authoritative totals
+        call: endpoint:pricing-engine/price-items
+
+handlers:
+  - id: create-order
+    trigger: endpoint:orders-api/create-order
+    status: verified
+    summary: Validates cart, places warehouse hold, authorizes payment or trade financing, persists order, and emits OrderCreated.
+    steps:
+      - id: validate
+        say: Validate cart and authoritative pricing
+        run: procedure:orders-api/validate-cart
+      - id: has-stock-items
+        if: cart includes ready-to-ship warehouse SKUs
+        then:
+          - id: reserve-warehouse
+            say: Reserve ready-to-ship stock in Regional ERP
+            call: endpoint:regional-erp/reserve-warehouse-stock
+      - id: payment-branch
+        if: paymentMode is trade_financing
+        then:
+          - id: auth-financing
+            say: Authorize trade credit session
+            call: endpoint:financing-api/authorize-order
+        else:
+          - id: auth-payment
+            say: Authorize card/wallet payment
+            call: endpoint:payments-api/authorize-payment
+      - id: save-order
+        say: Persist order and line items
+        write: schema:orders-db/order-record
+      - id: publish-created
+        say: Emit OrderCreated event
+        publish: message:order-events/order-created
+      - id: respond
+        return: 201
+    failures:
+      - id: stock-conflict
+        when: Regional ERP returns 409 insufficient stock
+        return: 409
+      - id: payment-declined
+        when: Payment or financing authorization fails
+        return: 402

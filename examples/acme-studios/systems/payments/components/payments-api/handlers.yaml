@@ -1,0 +1,14 @@
+handlers:
+  - id: authorize-payment
+    trigger: endpoint:payments-api/authorize-payment
+    status: verified
+    summary: Calls Stripe PaymentIntents API and records ledger entry.
+    steps:
+      - id: call-stripe
+        say: Create Stripe payment intent
+        call: endpoint:stripe/create-payment-intent
+      - id: record-ledger
+        say: Persist transaction in Payments Ledger
+        write: schema:payments-db/payment-record
+      - id: respond
+        return: 201

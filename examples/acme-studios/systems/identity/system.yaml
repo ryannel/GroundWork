@@ -1,0 +1,8 @@
+id: identity
+name: Identity & Accounts
+domain: domain:platform-identity
+team: team:platform
+mapped: true
+summary: Customer and trade-architect profiles, firm memberships, saved designs portal, and Okta CIAM integration.
+homes:
+  - repo: accounts-platform

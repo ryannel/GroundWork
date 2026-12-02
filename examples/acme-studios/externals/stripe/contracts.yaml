@@ -1,0 +1,17 @@
+interfaces:
+  - id: rest-api
+    kind: rest
+    known_from: vendor-doc
+    entries:
+      - id: create-payment-intent
+        method: POST
+        path: /v1/payment_intents
+        summary: Create and authorize a payment intent for checkout.
+      - id: capture-payment
+        method: POST
+        path: /v1/payment_intents/{id}/capture
+        summary: Capture authorized funds when shipment dispatches.
+      - id: refund-payment
+        method: POST
+        path: /v1/refunds
+        summary: Issue a full or partial refund.

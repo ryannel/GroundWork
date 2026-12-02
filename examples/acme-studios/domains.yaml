@@ -1,0 +1,57 @@
+schema_version: 1
+domains:
+  - id: configurator
+    name: 3D Studio Configurator
+    aka: ["Parametric Builder", "BOM"]
+    summary: Interactive 3D modular studio configuration, structural rules, bill-of-materials calculation, and photorealistic renders.
+  - id: catalog-pricing
+    name: Catalog, Pricing & Offers
+    aka: ["Merchandising", "Promotions"]
+    summary: Regional SKU catalog, finish matrices, trade discount tiers, and promotional bundle rules.
+  - id: commerce
+    name: Commerce & Checkout
+    aka: ["OMS", "Cart & Orders"]
+    summary: Storefront discovery, mixed-cart management (ready-to-ship + custom builds), stock allocation, and order orchestration.
+  - id: payments-financing
+    name: Payments & Trade Financing
+    aka: ["Checkout Payments", "Installments"]
+    summary: Card and wallet payment capture, reconciliation, and B2B/consumer installment financing.
+  - id: consultations-crm
+    name: Consultations & Lead Capture
+    aka: ["Showroom Bookings", "Leads"]
+    summary: Design consultation scheduling, multi-market lead forms, and CRM pipeline synchronization.
+  - id: fulfillment
+    name: Fulfillment & Installation
+    aka: ["Logistics", "White-Glove Delivery"]
+    summary: Warehouse stock reservation, factory build-order dispatch, freight carrier booking, and on-site installation scheduling.
+  - id: platform-identity
+    name: Identity, Federation & Edge
+    aka: ["Platform", "Supergraph"]
+    summary: Customer and trade accounts, federated GraphQL edge gateway, and transactional notifications.
+
+glossary:
+  - term: Studio Build
+    definition: A custom-configured modular workspace or acoustic suite manufactured to order from a validated Bill of Materials.
+    aka: ["Made-to-Order Build", "Custom Suite"]
+    refers_to: system:studio-configurator
+    system_id: system:studio-configurator
+  - term: Bill of Materials (BOM)
+    definition: Deterministic list of panels, frames, fasteners, acoustic tiles, and power modules derived from a 3D configuration.
+    refers_to: service:bom-calculator
+    system_id: system:studio-configurator
+  - term: Mixed Cart
+    definition: A shopping cart containing both ready-to-ship catalog items and made-to-order custom studio builds.
+    refers_to: system:commerce
+    system_id: system:commerce
+  - term: Shipment Group
+    definition: A fulfillment subdivision of an order grouping items that ship together (e.g. parcel warehouse stock vs. scheduled freight build).
+    refers_to: store:orders-db
+    system_id: system:commerce
+  - term: Warehouse Hold
+    definition: Temporary 48-hour inventory reservation placed in Regional ERP during checkout and financing approval.
+    refers_to: system:regional-erp
+    system_id: system:regional-erp
+  - term: Trade Account
+    definition: Verified architectural studio or commercial buyer eligible for tiered trade pricing and net-30 financing.
+    refers_to: system:identity
+    system_id: system:identity

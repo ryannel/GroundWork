@@ -158,6 +158,7 @@ export function getStoreTables(
       type: typeof f.type === "string" ? f.type : JSON.stringify(f.type),
       required: f.required,
       primaryKey: f.name === "id",
+      references: (f as { references?: string }).references,
       diffKind: diffByEntity?.get(`${rec.id}#${f.id}`),
     }));
 

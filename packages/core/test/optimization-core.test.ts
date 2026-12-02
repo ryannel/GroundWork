@@ -28,7 +28,7 @@ import {
   routeKeyToOutboundKey,
 } from "@groundwork/schema";
 
-const EXAMPLE_ACME = path.resolve(import.meta.dirname, "../../../examples/acme-org");
+const EXAMPLE_ACME = path.resolve(import.meta.dirname, "./fixtures/acme-org");
 
 describe("SurfaceKey canonicalization", () => {
   it("normalizes path params, trailing slashes, and version segments consistently", () => {

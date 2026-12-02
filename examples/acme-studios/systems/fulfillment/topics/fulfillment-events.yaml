@@ -1,0 +1,12 @@
+id: fulfillment-events
+name: Fulfillment & Delivery Events
+tech: Kafka
+owner: service:fulfillment-router
+summary: Emits dispatch, freight booking, and installation scheduled events.
+messages:
+  - id: shipment-dispatched
+    name: ShipmentDispatched
+    summary: Emitted when a warehouse parcel or custom studio freight consignment ships.
+    fields:
+      - { name: order_id, type: uuid, required: true }
+      - { name: consignment_id, type: string, required: true }

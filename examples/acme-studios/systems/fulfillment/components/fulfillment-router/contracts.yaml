@@ -1,0 +1,15 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /v1
+    entries:
+      - id: get-fulfillment-status
+        method: GET
+        path: /fulfillments/{orderId}
+        summary: Return fulfillment state, freight tracking, and installation appointment for an order.
+subscriptions:
+  - id: on-order-created
+    topic: topic:order-events
+    message: message:order-events/order-created
+    summary: Initiates warehouse pick or factory build routing for new orders.

@@ -1,0 +1,9 @@
+screens:
+  - id: book-session
+    name: Book Studio Consultation
+    route: /consultations/book
+    summary: Showroom selector, time-slot picker, and saved 3D design attachment.
+    interactions:
+      - id: confirm-booking
+        label: Confirm Consultation
+        calls: endpoint:consultations-api/create-booking

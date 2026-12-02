@@ -1,0 +1,9 @@
+id: notification-dispatcher
+name: Notification Dispatcher
+kind: worker
+tech: Go
+home: notification-dispatcher
+depth: full
+does: "Subscribes to order, fulfillment, and consultation events and dispatches localized transactional emails via SendGrid."
+cites:
+  - notification-dispatcher:cmd/dispatcher/main.go#L1-50

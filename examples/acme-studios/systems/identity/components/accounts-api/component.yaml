@@ -1,0 +1,9 @@
+id: accounts-api
+name: Accounts API
+kind: service
+tech: Go / Chi
+home: accounts-platform
+depth: full
+does: "Verifies Okta JWTs, manages customer and trade firm profiles, and resolves trade discount tiers."
+cites:
+  - accounts-platform:cmd/accounts/main.go#L1-48

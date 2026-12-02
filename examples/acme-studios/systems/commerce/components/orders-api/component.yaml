@@ -1,0 +1,9 @@
+id: orders-api
+name: Orders API
+kind: service
+tech: TypeScript / Fastify
+home: orders-api
+depth: full
+does: "Orchestrates checkout submission: validates carts, reserves warehouse stock, authorizes payment or financing, persists orders, and emits OrderCreated."
+cites:
+  - orders-api:src/server.ts#L1-52

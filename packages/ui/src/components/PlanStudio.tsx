@@ -1,4 +1,5 @@
 import ELK from "elkjs/lib/elk.bundled.js";
+import { buildPrototypeUrl, IS_STATIC_DEMO } from "../api";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -418,6 +419,18 @@ export function PlanStudio({
     if (!reviewBody.trim()) return;
     setSavingReview(true);
     try {
+      if (IS_STATIC_DEMO) {
+        plan.reviews.push({
+          id: `review:${plan.slug}/demo-${Date.now()}`,
+          target_id: reviewTarget,
+          author: "Demo Reviewer (local)",
+          created_at: new Date().toISOString(),
+          status: "open",
+          body: reviewBody.trim(),
+        });
+        setReviewBody("");
+        return;
+      }
       await fetch("/api/reviews", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -439,7 +452,7 @@ export function PlanStudio({
 
   const firstScreen = plan.design?.screens[0];
   const protoUrl = firstScreen
-    ? `/api/prototype?workspace=${encodeURIComponent(space.workspace.id)}${space.project_id ? `&project=${encodeURIComponent(space.project_id)}` : ""}&plan=${encodeURIComponent(plan.slug)}&file=${encodeURIComponent(firstScreen.prototype)}&xray=${xray ? "1" : "0"}&state=${encodeURIComponent(activeState)}`
+    ? buildPrototypeUrl(space.workspace.id, space.project_id, plan.slug, firstScreen.prototype, xray, activeState)
     : null;
 
   return (
@@ -695,6 +708,7 @@ export function PlanStudio({
                     <form onSubmit={handleSubmitReview} style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 10 }}>
                       <input
                         className="select mono"
+                        style={{ maxWidth: "100%", width: "100%" }}
                         value={reviewTarget}
                         onChange={(e) => setReviewTarget(e.target.value)}
                         placeholder="Target canonical ID (e.g. handler:orders-api/create-order#save-hold-expiry)"
@@ -778,11 +792,23 @@ export function PlanStudio({
                         <button
                           key={st.id}
                           className={`icon-btn ${activeState === st.id ? "active" : ""}`}
-                          style={{ width: "100%", justifyContent: "space-between", gap: 10, marginBottom: 4, border: "1px solid var(--border)", textAlign: "left" }}
+                          style={{
+                            width: "100%",
+                            height: "auto",
+                            minHeight: 32,
+                            padding: "6px 10px",
+                            justifyContent: "space-between",
+                            alignItems: "flex-start",
+                            gap: 10,
+                            marginBottom: 4,
+                            border: "1px solid var(--border)",
+                            textAlign: "left",
+                            whiteSpace: "normal",
+                          }}
                           onClick={() => setActiveState(st.id)}
                         >
                           <span className="mono" style={{ whiteSpace: "nowrap", flexShrink: 0 }}>{st.id}</span>
-                          <span style={{ fontSize: 11, textAlign: "right" }}>{st.label}</span>
+                          <span style={{ fontSize: 11, textAlign: "right", lineHeight: 1.35, minWidth: 0 }}>{st.label}</span>
                         </button>
                       ))}
                     </div>

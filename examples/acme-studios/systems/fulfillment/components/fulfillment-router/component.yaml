@@ -1,0 +1,9 @@
+id: fulfillment-router
+name: Fulfillment Router
+kind: service
+tech: Go / Chi
+home: fulfillment-router
+depth: full
+does: "Consumes OrderCreated events, submits factory build orders to Regional ERP, books DHL Freight, and triggers installer scheduling."
+cites:
+  - fulfillment-router:cmd/router/main.go#L1-60

@@ -1,0 +1,32 @@
+schema_version: 1
+milestones:
+  - id: milestone:mixed-cart-split-fulfillment/m1-orders-partition
+    name: M1 · Partition Orders & Expose Shipment Groups
+    due: "2027-01-20"
+  - id: milestone:mixed-cart-split-fulfillment/m2-fulfillment-ui
+    name: M2 · Independent Fulfillment Routing & Checkout UI
+    due: "2027-02-10"
+work_items:
+  - id: work-item:mixed-cart-split-fulfillment/orders-schema-groups
+    title: Add shipment_group_id to order_lines and partition logic in Orders API
+    milestone: milestone:mixed-cart-split-fulfillment/m1-orders-partition
+    team: team:commerce
+    target: { repo: orders-api }
+    implements: [change:mixed-cart-split-fulfillment/partition-order-groups]
+    verified_by: [test:mixed-cart-split-fulfillment/orders-partition-unit]
+  - id: work-item:mixed-cart-split-fulfillment/fulfillment-group-routing
+    title: Update Fulfillment Router to route parcel and build shipment groups independently
+    milestone: milestone:mixed-cart-split-fulfillment/m2-fulfillment-ui
+    team: team:fulfillment
+    target: { repo: fulfillment-router }
+    depends_on: [work-item:mixed-cart-split-fulfillment/orders-schema-groups]
+    implements: [change:mixed-cart-split-fulfillment/route-per-group]
+    verified_by: [test:mixed-cart-split-fulfillment/fulfillment-split-integration]
+  - id: work-item:mixed-cart-split-fulfillment/checkout-split-ui
+    title: Render split shipment schedule cards on Checkout Summary screen
+    milestone: milestone:mixed-cart-split-fulfillment/m2-fulfillment-ui
+    team: team:commerce
+    target: { repo: checkout-web }
+    depends_on: [work-item:mixed-cart-split-fulfillment/orders-schema-groups]
+    implements: [change:mixed-cart-split-fulfillment/partition-order-groups]
+    verified_by: [test:mixed-cart-split-fulfillment/checkout-split-e2e]

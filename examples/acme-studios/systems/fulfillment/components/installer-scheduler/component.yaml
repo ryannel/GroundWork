@@ -1,0 +1,9 @@
+id: installer-scheduler
+name: Installer Scheduler
+kind: service
+tech: TypeScript / Fastify
+home: installer-scheduler
+depth: full
+does: "Matches regional white-glove installation crews with freight delivery dates and customer site readiness."
+cites:
+  - installer-scheduler:src/server.ts#L1-38

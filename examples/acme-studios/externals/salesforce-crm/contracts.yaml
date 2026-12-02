@@ -1,0 +1,13 @@
+interfaces:
+  - id: rest-api
+    kind: rest
+    known_from: vendor-doc
+    entries:
+      - id: upsert-lead
+        method: POST
+        path: /services/data/v60.0/sobjects/Lead
+        summary: Upsert consultation or trade inquiry lead.
+      - id: create-opportunity
+        method: POST
+        path: /services/data/v60.0/sobjects/Opportunity
+        summary: Create studio build sales opportunity linked to saved design.

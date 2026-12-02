@@ -1,0 +1,9 @@
+handlers:
+  - id: send-order-confirmation
+    trigger: subscription:notification-dispatcher/on-order-created
+    status: verified
+    summary: Renders localized order confirmation and dispatches via SendGrid.
+    steps:
+      - id: send-mail
+        say: Send confirmation email via SendGrid
+        call: endpoint:sendgrid/send-email

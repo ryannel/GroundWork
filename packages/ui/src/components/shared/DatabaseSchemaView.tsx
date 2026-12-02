@@ -750,7 +750,7 @@ export function DatabaseSchemaView({
                           border: isSel ? "2px solid var(--accent)" : "1.5px solid var(--border-strong)",
                           borderRadius: 10,
                           overflow: "hidden",
-                          opacity: dimmed ? 0.22 : 1,
+                          opacity: dimmed ? 0.55 : 1,
                           boxShadow: isSel ? "0 0 0 4px rgba(99,102,241,0.2)" : "var(--shadow-sm)",
                           cursor: "pointer",
                           display: "flex",

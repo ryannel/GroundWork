@@ -1,0 +1,9 @@
+id: configurator-web
+name: Configurator Web App
+kind: app
+tech: React 19 / Three.js / WebGL
+home: studio-configurator-web
+depth: full
+does: "Renders interactive 3D studio layouts, material swatches, live pricing, and exports saved designs into cart or consultations."
+cites:
+  - studio-configurator-web:src/index.ts#L1-40

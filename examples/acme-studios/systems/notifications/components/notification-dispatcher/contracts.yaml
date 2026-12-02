@@ -1,0 +1,9 @@
+subscriptions:
+  - id: on-order-created
+    topic: topic:order-events
+    message: message:order-events/order-created
+    summary: Sends localized order confirmation email.
+  - id: on-shipment-dispatched
+    topic: topic:fulfillment-events
+    message: message:fulfillment-events/shipment-dispatched
+    summary: Sends freight tracking and installation date email.

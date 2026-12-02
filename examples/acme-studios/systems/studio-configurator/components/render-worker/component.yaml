@@ -1,0 +1,9 @@
+id: render-worker
+name: Photoreal Render Worker
+kind: worker
+tech: Python / Blender Headless
+home: studio-render-worker
+depth: full
+does: "Generates studio-lit PNG/WebP previews and spec-sheet elevation drawings for saved designs."
+cites:
+  - studio-render-worker:worker/main.py#L1-42

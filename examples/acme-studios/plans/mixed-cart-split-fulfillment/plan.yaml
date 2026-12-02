@@ -1,0 +1,47 @@
+schema_version: 1
+id: plan:mixed-cart-split-fulfillment
+title: Split fulfillment schedules for mixed ready-to-ship and custom studio carts
+status: ready
+date: "2026-12-01"
+problem:
+  summary: Partition mixed orders into independent Shipment Groups so ready-to-ship warehouse items dispatch immediately while made-to-order studio builds enter the factory queue.
+  why: Currently, adding a single custom acoustic booth delays an entire order of in-stock desks and chairs by 4–6 weeks, causing 18% checkout abandonment on mixed carts.
+  non_goals:
+    - Changing factory BOM manufacturing lead-time calculations.
+    - Splitting a single custom studio build across multiple freight deliveries.
+pillars:
+  architecture:
+    file: ./architecture/changes.yaml
+  design:
+    applicable: true
+    file: ./design/design.yaml
+  execution:
+    file: ./execution/execution.yaml
+    progress: ./execution/progress.yaml
+  proof:
+    file: ./proof/proof.yaml
+signoffs:
+  architecture: { by: "Ryan N.", at: "2026-12-01" }
+  design: { by: "Elena K.", at: "2026-12-01" }
+  execution: { by: "Marcus V.", at: "2026-12-01" }
+  proof: { by: "Priya D.", at: "2026-12-01" }
+questions:
+  - id: question:mixed-cart-split-fulfillment/partial-capture
+    text: Should Stripe capture funds per shipment group or once for the full order?
+    owner: team:payments
+    status: answered
+    answer: Authorize full amount at checkout; capture in two increments as each shipment group dispatches.
+  - id: question:mixed-cart-split-fulfillment/install-sync
+    text: Does the white-glove installer need to wait for ready-to-ship items?
+    owner: team:fulfillment
+    status: answered
+    answer: No — ready-to-ship items ship via standard parcel; installer scheduling attaches strictly to the custom-build shipment group.
+decisions:
+  - id: decision:mixed-cart-split-fulfillment/group-id-on-lines
+    title: Persist shipment_group_id directly on order_lines rather than inferring at dispatch
+    status: accepted
+    reversibility: two-way
+  - id: decision:mixed-cart-split-fulfillment/single-order-id
+    title: Keep one customer-facing Order ID with 1..N Shipment Groups
+    status: accepted
+    reversibility: one-way

@@ -1,0 +1,5 @@
+id: showroom-pos
+name: Showroom POS Terminal
+domain: domain:consultations-crm
+mapped: false
+summary: Third-party retail showroom POS system holding in-person walk-in quotes (unmapped stub).

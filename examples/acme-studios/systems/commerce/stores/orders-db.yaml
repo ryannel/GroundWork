@@ -1,0 +1,33 @@
+id: orders-db
+name: Orders Database
+form: database
+tech: PostgreSQL 16
+owner: service:orders-api
+summary: Transactional system of record for confirmed studio orders, line items, and payment/financing references.
+data_classes: [pii, financial]
+retention:
+  period: P7Y
+  basis: Statutory commercial accounting retention
+  mechanism: archive
+records:
+  - id: order-record
+    kind: record
+    table: orders
+    data_classes: [pii, financial]
+    fields:
+      - { id: order-id, name: id, type: uuid, db_type: uuid, required: true }
+      - { id: account-id, name: account_id, type: uuid, db_type: uuid, required: false }
+      - { id: market-code, name: market_code, type: string, db_type: text, required: true }
+      - { id: status, name: status, type: string, db_type: text, required: true }
+      - { id: total-cents, name: total_cents, type: integer, db_type: bigint, required: true }
+      - { id: payment-mode, name: payment_mode, type: string, db_type: text, required: true }
+  - id: order-line-record
+    kind: record
+    table: order_lines
+    fields:
+      - { id: line-id, name: id, type: uuid, db_type: uuid, required: true }
+      - { id: order-ref, name: order_id, type: uuid, db_type: uuid, required: true, references: "orders(id)" }
+      - { id: sku-code, name: sku_code, type: string, db_type: text, required: true }
+      - { id: design-id, name: design_id, type: uuid, db_type: uuid, required: false }
+      - { id: fulfillment-kind, name: fulfillment_kind, type: string, db_type: text, required: true }
+      - { id: quantity, name: quantity, type: integer, db_type: int4, required: true }

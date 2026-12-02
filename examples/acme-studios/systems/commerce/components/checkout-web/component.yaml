@@ -1,0 +1,9 @@
+id: checkout-web
+name: Checkout Web App
+kind: app
+tech: React 19 / TypeScript
+home: checkout-web
+depth: full
+does: "Multi-step checkout handling delivery windows, payment vs. trade financing selection, and order confirmation."
+cites:
+  - checkout-web:src/index.ts#L1-40

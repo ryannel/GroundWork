@@ -1,0 +1,23 @@
+id: catalog-db
+name: Catalog & Pricing Database
+form: database
+tech: PostgreSQL 16
+owner: service:catalog-api
+summary: Authoritative catalog of ready-to-ship furniture SKUs, modular build components, and regional price books.
+records:
+  - id: sku-record
+    kind: record
+    table: skus
+    fields:
+      - { name: sku_code, type: string, db_type: text, required: true }
+      - { name: category, type: string, db_type: text, required: true }
+      - { name: fulfillment_type, type: string, db_type: text, required: true }
+      - { name: active, type: boolean, db_type: bool, required: true }
+  - id: price-book-record
+    kind: record
+    table: regional_prices
+    fields:
+      - { name: id, type: uuid, db_type: uuid, required: true }
+      - { name: sku_code, type: string, db_type: text, required: true, references: "skus(sku_code)" }
+      - { name: market_code, type: string, db_type: text, required: true }
+      - { name: unit_cents, type: integer, db_type: bigint, required: true }

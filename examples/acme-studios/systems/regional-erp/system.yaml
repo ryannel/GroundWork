@@ -1,0 +1,6 @@
+id: regional-erp
+name: Regional Manufacturing ERP
+domain: domain:fulfillment
+team: team:erp-partner
+mapped: false
+summary: Legacy regional warehouse inventory and factory production ERP owned by operations partner (unmapped stub).

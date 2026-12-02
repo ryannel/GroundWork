@@ -1,0 +1,13 @@
+id: bom-cache
+name: BOM Rule Cache
+form: cache
+tech: Redis 7
+owner: service:bom-calculator
+summary: Low-latency cache for deterministic BOM expansions and finish compatibility matrices.
+records:
+  - id: bom-cache-entry
+    kind: record
+    table: bom_entries
+    fields:
+      - { name: hash_key, type: string, required: true }
+      - { name: parts_json, type: json, required: true }

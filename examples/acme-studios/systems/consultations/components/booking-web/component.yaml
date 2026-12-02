@@ -1,0 +1,9 @@
+id: booking-web
+name: Consultation Booking App
+kind: app
+tech: React 19 / TypeScript
+home: consultations-web
+depth: full
+does: "Allows customers and trade architects to book showroom or virtual design sessions with their saved 3D build attached."
+cites:
+  - consultations-web:src/index.ts#L1-40

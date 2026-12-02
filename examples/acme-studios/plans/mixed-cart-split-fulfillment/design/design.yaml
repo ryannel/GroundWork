@@ -1,0 +1,19 @@
+schema_version: 1
+design_system: extend
+screens:
+  - screen: screen:checkout-web/summary
+    prototype: ./prototypes/checkout-split-shipment.html
+    fidelity: high
+    viewports: [mobile-390, desktop-1280]
+    states:
+      - { id: default, label: "Mixed cart — 2 shipment groups" }
+      - { id: loading, label: "Reserving warehouse stock & build slot..." }
+      - { id: error-409, label: "Warehouse item sold out — fallback to single build delivery" }
+    a11y:
+      live_regions: ["#split-schedule-banner (polite)"]
+    bindings:
+      - selector: "[data-gw-region='delivery-groups']"
+        region: screen:checkout-web/summary#delivery-groups
+        reads: [schema:orders-api/create-order-response#shipment-groups]
+      - selector: "[data-gw-action='submit-order']"
+        calls: endpoint:orders-api/create-order

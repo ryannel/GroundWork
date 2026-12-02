@@ -1,0 +1,9 @@
+screens:
+  - id: product-detail
+    name: Product Detail Page
+    route: /products/:slug
+    summary: Displays modular furniture specs, finishes, regional stock availability, and Add to Cart action.
+    interactions:
+      - id: add-to-cart
+        label: Add to Cart
+        calls: endpoint:storefront-bff/add-cart-item

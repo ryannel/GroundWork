@@ -1,0 +1,9 @@
+id: bom-calculator
+name: BOM Calculator
+kind: service
+tech: Go / Chi
+home: studio-bom-calculator
+depth: full
+does: "Resolves structural constraints, fasteners, acoustic tolerances, and factory lead times from a 3D module graph."
+cites:
+  - studio-bom-calculator:cmd/server/main.go#L1-48

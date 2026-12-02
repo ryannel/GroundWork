@@ -1,0 +1,17 @@
+id: consultations-db
+name: Consultations Database
+form: database
+tech: PostgreSQL 16
+owner: service:consultations-api
+summary: Stores studio consultation bookings, consultant availability, and linked 3D design IDs.
+data_classes: [pii]
+records:
+  - id: booking-record
+    kind: record
+    table: consultation_bookings
+    fields:
+      - { name: id, type: uuid, db_type: uuid, required: true }
+      - { name: customer_email, type: string, db_type: text, required: true }
+      - { name: showroom_code, type: string, db_type: text, required: true }
+      - { name: design_id, type: uuid, db_type: uuid, required: false }
+      - { name: slot_start, type: datetime, db_type: timestamptz, required: true }

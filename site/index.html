@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
+  <title>Groundwork — Map large systems, plan changes with agents, ship with humans in control</title>
+  <meta name="description" content="Local-first framework to scan large collections of codebases, map relationships, and create, vet, and execute AI-generated architectural plans at scale." />
+  <link rel="stylesheet" href="./styles.css" />
+  <script>
+    (function() {
+      try {
+        var pref = localStorage.getItem("gw-theme") || "system";
+        var dark = pref === "dark" || (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.documentElement.style.colorScheme = dark ? "dark" : "light";
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="./">
+        <svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+          <defs>
+            <linearGradient id="gw-logo-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#4f46e5" />
+              <stop offset="100%" stop-color="#0d9488" />
+            </linearGradient>
+          </defs>
+          <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#gw-logo-bg)" />
+          <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1" />
+          <path d="M21.8 11.2 A7.5 7.5 0 1 0 23.5 16 L16.8 16" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <span>Groundwork</span>
+      </a>
+      <nav class="nav">
+        <a href="#workflow">How it works</a>
+        <a href="#principles">Principles</a>
+        <a href="#quickstart">Quick start</a>
+        <a href="./demo/#/w/workspace%3Aacme-studios" class="nav-demo">Live Demo</a>
+        <a href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">GitHub</a>
+        <button id="theme-toggle" class="theme-btn" type="button" aria-label="Toggle color theme">Theme</button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="eyebrow-row">
+          <span class="badge indigo">Local-first</span>
+          <span class="badge teal">Open Source · MIT</span>
+          <span class="badge">Brownfield &amp; Greenfield</span>
+        </div>
+        <h1>Map large codebases.<br />Plan changes with agents.<br />Keep humans in control.</h1>
+        <p class="lead">
+          <strong>Groundwork</strong> lets engineers use AI for software engineering at a level of ambition
+          that wasn't possible before. Code scanning, an interactive UI and structured planning help you
+          explore, understand and change enterprise-scale systems with confidence.
+        </p>
+
+        <div class="cta-row">
+          <a class="btn primary" href="./demo/#/w/workspace%3Aacme-studios">
+            Explore Live Demo · Acme Studios →
+          </a>
+          <a class="btn secondary" href="./demo/#/w/workspace%3Aacme-studios/plans/mixed-cart-split-fulfillment">
+            Walk a 4-Pillar Plan
+          </a>
+          <a class="btn ghost" href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">
+            View on GitHub
+          </a>
+        </div>
+
+        <div class="demo-card">
+          <div class="demo-card-head">
+            <div>
+              <span class="badge indigo">Interactive Demo · Zero Install</span>
+              <h2>Acme Studios — Enterprise Workspace</h2>
+              <p>A realistic, anonymised multi-domain commerce &amp; 3D studio-build platform running right in your browser with the real Groundwork UI.</p>
+            </div>
+            <a class="btn primary small" href="./demo/#/w/workspace%3Aacme-studios">Open Full UI ↗</a>
+          </div>
+
+          <div class="stats-grid">
+            <div class="stat"><strong>7</strong><span>Domains</span></div>
+            <div class="stat"><strong>12</strong><span>Systems (2 stubs)</span></div>
+            <div class="stat"><strong>23</strong><span>Components</span></div>
+            <div class="stat"><strong>11</strong><span>Data Stores</span></div>
+            <div class="stat"><strong>6</strong><span>Event Topics</span></div>
+            <div class="stat"><strong>6</strong><span>External Partners</span></div>
+          </div>
+
+          <div class="jump-grid">
+            <a class="jump-item" href="./demo/#/w/workspace%3Aacme-studios">
+              <span class="jump-title">Interactive System Map →</span>
+              <span class="jump-desc">Pan, zoom, expand systems, and isolate 1-hop blast radius across 7 domains.</span>
+            </a>
+            <a class="jump-item" href="./demo/#/w/workspace%3Aacme-studios/plans/mixed-cart-split-fulfillment">
+              <span class="jump-title">4-Pillar Plan Studio →</span>
+              <span class="jump-desc">Inspect surgical diffs, walkable Architecture Flows, dependency DAGs, and Proof tests.</span>
+            </a>
+            <a class="jump-item" href="./demo/#/w/workspace%3Aacme-studios/plans/mixed-cart-split-fulfillment?tab=design">
+              <span class="jump-title">Design Prototype + X-Ray →</span>
+              <span class="jump-desc">Toggle Architecture X-Ray and UI states on a sandboxed Checkout Summary prototype.</span>
+            </a>
+            <a class="jump-item" href="./demo/#/w/workspace%3Aacme-studios/flows">
+              <span class="jump-title">Cross-System Flows →</span>
+              <span class="jump-desc">Trace 3D configuration, trade financing, and showroom consultation journeys end to end.</span>
+            </a>
+            <a class="jump-item" href="./demo/#/w/workspace%3Aacme-studios/gaps">
+              <span class="jump-title">Explicit Gaps &amp; Boundaries →</span>
+              <span class="jump-desc">Surface unmapped partner ERPs and unowned legacy databases without hiding unknowns.</span>
+            </a>
+            <a class="jump-item" href="./demo/#/w/workspace%3Aacme-studios/entity/store%3Aorders-db?tab=schema&dbview=er">
+              <span class="jump-title">Schema &amp; ER Diagrams →</span>
+              <span class="jump-desc">Explore database tables, foreign keys, retention rules, and Proposed vs. As-Is diffs.</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="workflow" class="section">
+      <div class="container">
+        <p class="eyebrow">How it works</p>
+        <h2>From sprawling repositories to reviewed production changes</h2>
+        <div class="steps-grid">
+          <article class="step">
+            <span class="step-num">01</span>
+            <h3>Scan &amp; Map</h3>
+            <p>Pin Git commits across 1 to 100+ repos. Extract Go, TypeScript, Python, Rust, OpenAPI, AsyncAPI, and SQL DDL surfaces with per-fact code citations and 3-axis completeness tracking.</p>
+          </article>
+          <article class="step">
+            <span class="step-num">02</span>
+            <h3>Explore</h3>
+            <p>Navigate orthogonal ELK system maps, 3-pane API references, database ER diagrams, and cross-system flows — seeing both what is mapped and what remains unknown.</p>
+          </article>
+          <article class="step">
+            <span class="step-num">03</span>
+            <h3>Plan across 4 Pillars</h3>
+            <p>Draft brownfield surgical ops or greenfield system additions across <strong>Architecture</strong>, <strong>Design</strong> (sandboxed HTML prototypes + X-Ray), <strong>Execution</strong> (work-item DAGs), and <strong>Proof</strong> (Given/When/Then).</p>
+          </article>
+          <article class="step">
+            <span class="step-num">04</span>
+            <h3>Vet &amp; Ship</h3>
+            <p>Humans inspect blast radius, leave file-backed review annotations for agents, sign off maturity gates, and reconcile landed changes against fresh scans.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="principles" class="section alt">
+      <div class="container">
+        <p class="eyebrow">Core Principles</p>
+        <h2>Designed for real engineering organisations</h2>
+        <div class="principles-grid">
+          <div class="principle">
+            <h3>One fact, one home</h3>
+            <p>Every component, contract, handler, store, and topic is declared once. Call edges, callers, producers, consumers, and gaps are derived on read — never duplicated.</p>
+          </div>
+          <div class="principle">
+            <h3>Code-cited with rot detection</h3>
+            <p>Facts anchor to pinned commits and content hashes so rescans distinguish <code>unchanged</code>, <code>moved</code> (auto-fixed), and <code>changed</code> (needs re-read) per fact.</p>
+          </div>
+          <div class="principle">
+            <h3>Unknowns stay explicit</h3>
+            <p>Unmapped partner systems, unowned databases, and unresolved calls are typed, counted gaps — never guessed or silently papered over.</p>
+          </div>
+          <div class="principle">
+            <h3>Brownfield &amp; greenfield</h3>
+            <p>Model new greenfield systems alongside surgical tree-aware edits to existing handlers, schemas, and contracts using the exact same workspace schema.</p>
+          </div>
+          <div class="principle">
+            <h3>Fractal spaces</h3>
+            <p>The same schema scales from a solo side-project to a 100-repository enterprise organisation — stored in plain Git repositories for normal PR review.</p>
+          </div>
+          <div class="principle">
+            <h3>Bi-directional human–agent UI</h3>
+            <p>Reviewers pin one-file-per-note annotations directly onto handlers, schemas, or prototype elements so agents can address feedback cleanly in the next pass.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="quickstart" class="section">
+      <div class="container">
+        <p class="eyebrow">Quick Start</p>
+        <h2>Run locally in under a minute</h2>
+        <p class="section-lead">Requires Node.js 24+. Everything runs locally — no cloud account, no external database, and your workspaces live in your own Git repos.</p>
+        <pre class="code-block"><code>git clone https://github.com/ryannel/GroundWork.git
+cd GroundWork
+npm install
+npm run serve   # opens http://localhost:3456 with the bundled Acme Studios workspace</code></pre>
+
+        <div class="cli-grid">
+          <div class="cli-card">
+            <h3>Scan a repository</h3>
+            <pre><code>npm run groundwork -- scan /path/to/repo \
+  --out &lt;space&gt;/evidence/&lt;repo-name&gt;</code></pre>
+          </div>
+          <div class="cli-card">
+            <h3>Check completeness &amp; gates</h3>
+            <pre><code>npm run groundwork -- map completeness --workspace workspace:acme-studios
+npm run groundwork -- plan check mixed-cart-split-fulfillment \
+  --workspace workspace:acme-studios --gate ready</code></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>Built by <a href="https://ryannel.dev">Ryan Nel</a> · MIT License</span>
+      <div class="footer-links">
+        <a href="./demo/#/w/workspace%3Aacme-studios">Live Demo</a>
+        <a href="https://github.com/ryannel/GroundWork/blob/main/docs/architecture.md">Architecture Spec</a>
+        <a href="https://github.com/ryannel/GroundWork">GitHub</a>
+        <a href="https://staycurrent.dev">staycurrent.dev</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    (function() {
+      var btn = document.getElementById("theme-toggle");
+      if (!btn) return;
+      function current() {
+        return document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+      }
+      function updateLabel() {
+        btn.textContent = current() === "dark" ? "Light" : "Dark";
+      }
+      updateLabel();
+      btn.addEventListener("click", function() {
+        var next = current() === "dark" ? "light" : "dark";
+        document.documentElement.dataset.theme = next;
+        document.documentElement.style.colorScheme = next;
+        try { localStorage.setItem("gw-theme", next); } catch (e) {}
+        updateLabel();
+      });
+    })();
+  </script>
+</body>
+</html>

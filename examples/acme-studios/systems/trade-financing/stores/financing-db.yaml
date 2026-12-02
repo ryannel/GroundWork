@@ -1,0 +1,17 @@
+id: financing-db
+name: Financing Contracts DB
+form: database
+tech: PostgreSQL 16
+owner: service:financing-api
+summary: Tracks financing quotes, credit authorizations, and contract lifecycle states.
+data_classes: [pii, financial]
+records:
+  - id: financing-contract
+    kind: record
+    table: financing_contracts
+    fields:
+      - { name: id, type: uuid, db_type: uuid, required: true }
+      - { name: order_id, type: uuid, db_type: uuid, required: true }
+      - { name: provider_ref, type: string, db_type: text, required: true }
+      - { name: term_months, type: integer, db_type: int4, required: true }
+      - { name: status, type: string, db_type: text, required: true }

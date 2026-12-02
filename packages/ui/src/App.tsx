@@ -9,10 +9,12 @@ import { PlanStudio } from "./components/PlanStudio";
 import { SystemMapCanvas } from "./components/SystemMapCanvas";
 import { ThemeToggle } from "./components/shared/ThemeToggle";
 import { WorkspaceLanding } from "./components/WorkspaceLanding";
+import { fetchSpace, fetchWorkspaces, IS_STATIC_DEMO } from "./api";
 import { LinkContext } from "./LinkContext";
 import {
   buildHref,
   getCurrentHref,
+  getCurrentRoute,
   isModifiedClick,
   parseRoute,
   pushRawHref,
@@ -23,9 +25,7 @@ import {
 import type { SpacePayload, WorkspaceSummary } from "./types";
 
 export function App() {
-  const [route, setRoute] = useState<AppRoute>(() =>
-    parseRoute(window.location.pathname, window.location.search),
-  );
+  const [route, setRoute] = useState<AppRoute>(() => getCurrentRoute());
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [space, setSpace] = useState<SpacePayload | null>(null);
   const [expandedSystems, setExpandedSystems] = useState<Set<string>>(new Set());
@@ -35,13 +35,15 @@ export function App() {
   const activeProject = route.kind === "landing" ? undefined : route.project;
   const selectedMapId = route.kind === "map" ? route.select ?? null : null;
 
-  // Listen to native Browser Back / Forward!
+  // Listen to native Browser Back / Forward (and hashchange in static demo mode)
   useEffect(() => {
-    const onPopState = () => {
-      setRoute(parseRoute(window.location.pathname, window.location.search));
+    const onNav = () => setRoute(getCurrentRoute());
+    window.addEventListener("popstate", onNav);
+    if (IS_STATIC_DEMO) window.addEventListener("hashchange", onNav);
+    return () => {
+      window.removeEventListener("popstate", onNav);
+      if (IS_STATIC_DEMO) window.removeEventListener("hashchange", onNav);
     };
-    window.addEventListener("popstate", onPopState);
-    return () => window.removeEventListener("popstate", onPopState);
   }, []);
 
   const navigate = useCallback((next: AppRoute, replace = false) => {
@@ -51,21 +53,19 @@ export function App() {
 
   const navigateRaw = useCallback((href: string, replace = false) => {
     pushRawHref(href, replace);
-    const u = new URL(href, window.location.origin);
+    const raw = href.replace(/^#/, "");
+    const u = new URL(raw, window.location.origin);
     setRoute(parseRoute(u.pathname, u.search));
   }, []);
 
   const loadWorkspaces = useCallback(async () => {
-    const res = await fetch("/api/workspaces");
-    const data = (await res.json()) as { workspaces: WorkspaceSummary[] };
+    const data = await fetchWorkspaces();
     setWorkspaces(data.workspaces);
   }, []);
 
   const loadActiveSpace = useCallback(async (wsId: string, projectId?: string, resetExpand = false) => {
     if (!wsId) return;
-    const url = `/api/space?workspace=${encodeURIComponent(wsId)}${projectId ? `&project=${encodeURIComponent(projectId)}` : ""}`;
-    const res = await fetch(url);
-    const data = (await res.json()) as SpacePayload;
+    const data = await fetchSpace(wsId, projectId);
     setSpace(data);
     setExpandedSystems((prev) => {
       if (!resetExpand && prev.size > 0) return prev;
@@ -94,6 +94,7 @@ export function App() {
   }, [activeWs, activeProject, loadActiveSpace]);
 
   useEffect(() => {
+    if (IS_STATIC_DEMO) return;
     const ev = new EventSource("/api/events");
     ev.onmessage = (msg) => {
       try {
@@ -302,7 +303,7 @@ export function App() {
         <header className="topbar">
           <div className="topbar-left">
             <a
-              href="/"
+              href={buildHref({ kind: "landing" })}
               className="brand"
               style={{ textDecoration: "none", color: "inherit" }}
               onClick={(e) => {

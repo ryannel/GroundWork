@@ -1,0 +1,13 @@
+interfaces:
+  - id: erp-rest
+    kind: rest
+    known_from: consumer-observed
+    entries:
+      - id: reserve-warehouse-stock
+        method: POST
+        path: /erp/v2/stock/reservations
+        summary: Place a 48-hour hold on ready-to-ship regional warehouse stock.
+      - id: submit-build-order
+        method: POST
+        path: /erp/v2/manufacturing/orders
+        summary: Queue a custom studio BOM for regional factory production.

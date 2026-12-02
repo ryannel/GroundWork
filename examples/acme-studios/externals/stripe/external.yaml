@@ -1,0 +1,4 @@
+id: stripe
+name: Stripe
+organisation: organisation:stripe
+summary: Card, Apple Pay, SEPA, and webhook-backed payment intent processing.

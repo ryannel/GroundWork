@@ -1,0 +1,9 @@
+id: consultations-api
+name: Consultations API
+kind: service
+tech: TypeScript / Fastify
+home: consultations-api
+depth: full
+does: "Manages consultant calendars, booking creation, and showroom quote lookups."
+cites:
+  - consultations-api:src/server.ts#L1-42

@@ -1,0 +1,9 @@
+interfaces:
+  - id: pos-rest
+    kind: rest
+    known_from: consumer-observed
+    entries:
+      - id: lookup-quote
+        method: GET
+        path: /pos/v1/quotes/lookup
+        summary: Look up an existing in-showroom quote by customer email.

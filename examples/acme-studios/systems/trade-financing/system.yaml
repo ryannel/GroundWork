@@ -1,0 +1,8 @@
+id: trade-financing
+name: Trade & Installment Financing
+domain: domain:payments-financing
+team: team:payments
+mapped: true
+summary: Consumer installment plans and B2B architectural studio net-30 financing backed by Klarna Trade Finance.
+homes:
+  - repo: financing-api

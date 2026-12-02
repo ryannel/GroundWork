@@ -1,0 +1,17 @@
+id: payments-db
+name: Payments Ledger DB
+form: database
+tech: PostgreSQL 16
+owner: service:payments-api
+summary: Immutable payment intent, capture, and refund ledger.
+data_classes: [financial]
+records:
+  - id: payment-record
+    kind: record
+    table: payment_transactions
+    fields:
+      - { name: id, type: uuid, db_type: uuid, required: true }
+      - { name: order_id, type: uuid, db_type: uuid, required: true }
+      - { name: stripe_intent_id, type: string, db_type: text, required: true }
+      - { name: amount_cents, type: integer, db_type: bigint, required: true }
+      - { name: status, type: string, db_type: text, required: true }

@@ -1,0 +1,14 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /v1
+    entries:
+      - id: get-cart
+        method: GET
+        path: /carts/{cartId}
+        summary: Retrieve a cart with live priced line items.
+      - id: add-item
+        method: POST
+        path: /carts/{cartId}/items
+        summary: Add a catalog SKU or saved 3D design ID to the cart.

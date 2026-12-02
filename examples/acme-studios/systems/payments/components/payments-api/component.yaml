@@ -1,0 +1,9 @@
+id: payments-api
+name: Payments API
+kind: service
+tech: Go / Chi
+home: payments-api
+depth: full
+does: "Handles payment authorization, deferred capture upon shipment dispatch, and refunds via Stripe."
+cites:
+  - payments-api:cmd/payments/main.go#L1-55

@@ -1,0 +1,10 @@
+id: consultations
+name: Consultations & Lead Capture
+domain: domain:consultations-crm
+team: team:consultations
+mapped: true
+summary: Showroom and virtual studio consultation booking, lead capture forms, and Salesforce CRM sync.
+homes:
+  - repo: consultations-web
+  - repo: consultations-api
+  - repo: crm-sync-worker

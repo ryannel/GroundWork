@@ -1,0 +1,9 @@
+id: crm-sync-worker
+name: CRM Sync Worker
+kind: worker
+tech: Go
+home: crm-sync-worker
+depth: full
+does: "Consumes lead and consultation events and upserts Leads and Opportunities into Salesforce CRM."
+cites:
+  - crm-sync-worker:cmd/sync/main.go#L1-45

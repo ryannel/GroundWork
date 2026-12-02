@@ -1,0 +1,21 @@
+handlers:
+  - id: route-order
+    trigger: subscription:fulfillment-router/on-order-created
+    status: verified
+    summary: Submits build order to Regional ERP, books freight with DHL, schedules installer, and persists fulfillment record.
+    steps:
+      - id: submit-build
+        say: Submit manufacturing build order to Regional ERP
+        call: endpoint:regional-erp/submit-build-order
+      - id: book-freight
+        say: Book palletized consignment with DHL Freight
+        call: endpoint:dhl-freight/book-consignment
+      - id: schedule-install
+        say: Reserve white-glove installer window
+        call: endpoint:installer-scheduler/book-slot
+      - id: persist-fulfillment
+        say: Persist fulfillment record
+        write: schema:fulfillment-db/fulfillment-order-record
+      - id: emit-dispatched
+        say: Emit ShipmentDispatched event
+        publish: message:fulfillment-events/shipment-dispatched

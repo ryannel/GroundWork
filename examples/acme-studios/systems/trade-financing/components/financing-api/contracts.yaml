@@ -1,0 +1,14 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /v1
+    entries:
+      - id: create-quote
+        method: POST
+        path: /financing/quotes
+        summary: Generate installment or net-30 terms for a cart total.
+      - id: authorize-order
+        method: POST
+        path: /financing/authorize
+        summary: Lock approved financing contract against a confirmed order.

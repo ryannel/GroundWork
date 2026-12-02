@@ -18,7 +18,7 @@ npm install
 npm run serve
 ```
 
-Then open **http://localhost:3456** (plain `http://`) to explore the bundled workspaces (`acme-org` enterprise org with a full 4-pillar plan, and `personal` multi-project workspace).
+Then open **http://localhost:3456** (plain `http://`) to explore the bundled **Acme Studios** enterprise workspace (`examples/acme-studios`, with 7 domains, 12 systems, and a full 4-pillar plan).
 
 ### Connect an Existing Workspace Repo
 
@@ -47,7 +47,7 @@ npm run dev
 | `packages/core` | Incremental file-cached space loader, derived `SpaceIndex`, 3-axis completeness engine, orientation synthesis, copy-on-write plan overlay engine, cross-pillar maturity gates, and atomic ID rename (`moveId`). |
 | `packages/cli` | `groundwork` CLI (`workspace`, `scan`, `map`, `plan`, `id`, `serve`) and local HTTP/SSE server powering the UI, sandboxed `/api/prototype` with Architecture X-Ray, and `/api/reviews`. |
 | `packages/ui` | React 19 + Vite 6 + TypeScript web app: Workspace Library, Interactive System Map (`elkjs`), 4-Pillar Plan Studio, Service/Database/Queue views, ER diagrams, and Light/Dark/System themes. |
-| `examples/` | Bundled validated workspaces (`acme-org` and `personal`). |
+| `examples/` | Bundled validated enterprise showcase workspace (`acme-studios`). |
 | `docs/architecture.md` | Full architecture and schema specification. |
 
 ## Useful Commands
@@ -62,6 +62,6 @@ npm run groundwork -- scan /path/to/repo --out <space>/evidence/<repo-name>
 
 # Inspect workspaces, completeness, and plans
 npm run groundwork -- workspace list
-npm run groundwork -- map completeness examples/acme-org
-npm run groundwork -- plan check examples/acme-org/plans/stock-reservation --gate ready
+npm run groundwork -- map completeness --workspace workspace:acme-studios
+npm run groundwork -- plan check mixed-cart-split-fulfillment --workspace workspace:acme-studios --gate ready
 ```

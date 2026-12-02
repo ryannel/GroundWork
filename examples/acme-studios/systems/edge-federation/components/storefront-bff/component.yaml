@@ -1,0 +1,9 @@
+id: storefront-bff
+name: Storefront BFF & Supergraph
+kind: service
+tech: Rust / Apollo Router + TypeScript
+home: graphql-supergraph
+depth: full
+does: "Aggregates Catalog, Pricing, Cart, and Account APIs into a single low-latency edge surface for web apps."
+cites:
+  - graphql-supergraph:router/supergraph.yaml#L1-40

@@ -1,3 +1,5 @@
+import { IS_STATIC_DEMO } from "./api";
+
 export interface EntityNavOptions {
   readonly tab?: string;
   readonly endpoint?: string;
@@ -57,7 +59,8 @@ function wsPrefix(ws: string, project?: string): string {
 }
 
 export function buildHref(route: AppRoute): string {
-  if (route.kind === "landing") return "/";
+  const wrap = (raw: string) => (IS_STATIC_DEMO ? `#${raw}` : raw);
+  if (route.kind === "landing") return wrap("/");
 
   const prefix = wsPrefix(route.ws, route.project);
   const qs = new URLSearchParams();
@@ -66,11 +69,11 @@ export function buildHref(route: AppRoute): string {
     if (route.focus) qs.set("focus", route.focus);
     if (route.select) qs.set("select", route.select);
     const q = qs.toString();
-    return q ? `${prefix}?${q}` : prefix;
+    return wrap(q ? `${prefix}?${q}` : prefix);
   }
 
-  if (route.kind === "flows") return `${prefix}/flows`;
-  if (route.kind === "gaps") return `${prefix}/gaps`;
+  if (route.kind === "flows") return wrap(`${prefix}/flows`);
+  if (route.kind === "gaps") return wrap(`${prefix}/gaps`);
 
   if (route.kind === "plans") {
     const path = route.plan ? `${prefix}/plans/${encodeURIComponent(route.plan)}` : `${prefix}/plans`;
@@ -79,7 +82,7 @@ export function buildHref(route: AppRoute): string {
     if (route.step !== undefined && route.step >= 0) qs.set("step", String(route.step));
     if (route.mode && route.mode !== "architecture") qs.set("mode", route.mode);
     const q = qs.toString();
-    return q ? `${path}?${q}` : path;
+    return wrap(q ? `${path}?${q}` : path);
   }
 
   // entity
@@ -93,7 +96,7 @@ export function buildHref(route: AppRoute): string {
   if (route.state && route.state !== "proposed") qs.set("state", route.state);
   if (route.returnTo) qs.set("returnTo", route.returnTo);
   const q = qs.toString();
-  return q ? `${path}?${q}` : path;
+  return wrap(q ? `${path}?${q}` : path);
 }
 
 export function parseRoute(pathname: string, search: string): AppRoute {
@@ -181,13 +184,31 @@ export function parseRoute(pathname: string, search: string): AppRoute {
 }
 
 export function getCurrentHref(): string {
+  if (IS_STATIC_DEMO) {
+    const h = window.location.hash.replace(/^#/, "");
+    return h.startsWith("/") ? h : "/";
+  }
   return `${window.location.pathname}${window.location.search}`;
+}
+
+export function getCurrentRoute(): AppRoute {
+  const href = getCurrentHref();
+  const u = new URL(href, window.location.origin);
+  return parseRoute(u.pathname, u.search);
 }
 
 export function pushRoute(route: AppRoute, replace = false): void {
   const href = buildHref(route);
-  const current = getCurrentHref();
-  if (href === current) return;
+  const raw = href.replace(/^#/, "");
+  if (raw === getCurrentHref()) return;
+  if (IS_STATIC_DEMO) {
+    if (replace) {
+      window.history.replaceState(null, "", `#${raw}`);
+    } else {
+      window.history.pushState(null, "", `#${raw}`);
+    }
+    return;
+  }
   if (replace) {
     window.history.replaceState(null, "", href);
   } else {
@@ -196,11 +217,13 @@ export function pushRoute(route: AppRoute, replace = false): void {
 }
 
 export function pushRawHref(href: string, replace = false): void {
-  if (href === getCurrentHref()) return;
+  const raw = href.replace(/^#/, "");
+  if (raw === getCurrentHref()) return;
+  const target = IS_STATIC_DEMO ? `#${raw}` : raw;
   if (replace) {
-    window.history.replaceState(null, "", href);
+    window.history.replaceState(null, "", target);
   } else {
-    window.history.pushState(null, "", href);
+    window.history.pushState(null, "", target);
   }
 }
 

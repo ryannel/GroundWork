@@ -1,0 +1,8 @@
+id: edge-federation
+name: Edge Gateway & Federation
+domain: domain:platform-identity
+team: team:platform
+mapped: true
+summary: Federated GraphQL supergraph and Storefront BFF unifying catalog, pricing, configurator, cart, and account reads.
+homes:
+  - repo: graphql-supergraph

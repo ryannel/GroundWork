@@ -1,0 +1,11 @@
+id: studio-configurator
+name: 3D Studio Configurator
+domain: domain:configurator
+team: team:configurator
+mapped: true
+summary: Interactive 3D parametric builder for modular studio suites, structural validation, BOM generation, and photorealistic renders.
+homes:
+  - repo: studio-configurator-web
+  - repo: studio-configurator-api
+  - repo: studio-bom-calculator
+  - repo: studio-render-worker

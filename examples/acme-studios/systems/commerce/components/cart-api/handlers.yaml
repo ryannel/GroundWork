@@ -1,0 +1,14 @@
+handlers:
+  - id: add-item
+    trigger: endpoint:cart-api/add-item
+    status: verified
+    summary: Validates SKU or design, recalculates totals via Pricing Engine, and saves cart in Redis.
+    steps:
+      - id: fetch-price
+        say: Reprice cart line items
+        call: endpoint:pricing-engine/price-items
+      - id: save-cart
+        say: Persist updated cart snapshot
+        write: schema:cart-redis/cart-record
+      - id: respond
+        return: 200

@@ -1,0 +1,81 @@
+schema_version: 1
+id: workspace:acme-studios
+name: Acme Studios
+description: Global modular architectural furniture and custom studio-build commerce platform spanning 3D configuration, regional pricing, mixed-cart checkout, trade financing, consultation booking, and freight fulfillment.
+repos:
+  studio-configurator-web: { path: ../studio-configurator-web, remote: acme-studios/studio-configurator-web, default_branch: main }
+  studio-configurator-api: { path: ../studio-configurator-api, remote: acme-studios/studio-configurator-api, default_branch: main }
+  studio-bom-calculator: { path: ../studio-bom-calculator, remote: acme-studios/studio-bom-calculator, default_branch: main }
+  studio-render-worker: { path: ../studio-render-worker, remote: acme-studios/studio-render-worker, default_branch: main }
+  catalog-api: { path: ../catalog-api, remote: acme-studios/catalog-api, default_branch: main }
+  pricing-engine: { path: ../pricing-engine, remote: acme-studios/pricing-engine, default_branch: main }
+  promotions-api: { path: ../promotions-api, remote: acme-studios/promotions-api, default_branch: main }
+  storefront-web: { path: ../storefront-web, remote: acme-studios/storefront-web, default_branch: main }
+  checkout-web: { path: ../checkout-web, remote: acme-studios/checkout-web, default_branch: main }
+  cart-api: { path: ../cart-api, remote: acme-studios/cart-api, default_branch: main }
+  orders-api: { path: ../orders-api, remote: acme-studios/orders-api, default_branch: main }
+  allocation-worker: { path: ../allocation-worker, remote: acme-studios/allocation-worker, default_branch: main }
+  payments-api: { path: ../payments-api, remote: acme-studios/payments-api, default_branch: main }
+  financing-api: { path: ../financing-api, remote: acme-studios/financing-api, default_branch: main }
+  consultations-web: { path: ../consultations-web, remote: acme-studios/consultations-web, default_branch: main }
+  consultations-api: { path: ../consultations-api, remote: acme-studios/consultations-api, default_branch: main }
+  crm-sync-worker: { path: ../crm-sync-worker, remote: acme-studios/crm-sync-worker, default_branch: main }
+  fulfillment-router: { path: ../fulfillment-router, remote: acme-studios/fulfillment-router, default_branch: main }
+  installer-scheduler: { path: ../installer-scheduler, remote: acme-studios/installer-scheduler, default_branch: main }
+  accounts-platform: { path: ../accounts-platform, remote: acme-studios/accounts-platform, default_branch: main }
+  graphql-supergraph: { path: ../graphql-supergraph, remote: acme-studios/graphql-supergraph, default_branch: main }
+  notification-dispatcher: { path: ../notification-dispatcher, remote: acme-studios/notification-dispatcher, default_branch: main }
+teams:
+  - id: team:configurator
+    name: 3D Configurator
+    channel: "#configurator-eng"
+  - id: team:catalog-pricing
+    name: Catalog & Pricing
+    channel: "#catalog-pricing"
+  - id: team:commerce
+    name: Commerce & Checkout
+    channel: "#commerce-eng"
+  - id: team:payments
+    name: Payments & Financing
+    channel: "#payments-eng"
+  - id: team:consultations
+    name: Consultations & CRM
+    channel: "#studio-consultations"
+  - id: team:fulfillment
+    name: Fulfillment & Logistics
+    channel: "#fulfillment-ops"
+  - id: team:platform
+    name: Identity & Edge Platform
+    channel: "#platform-edge"
+  - id: team:erp-partner
+    name: Regional ERP Operations
+    organisation: organisation:nordic-erp
+    contacts:
+      - { name: "Maja S.", role: tech }
+actors:
+  - id: actor:customer
+    name: Home Customer
+    summary: Browses ready-to-ship modular furniture, configures custom studio builds in 3D, and completes checkout.
+    customer: true
+    uses: [app:storefront-web, app:configurator-web, app:checkout-web, app:booking-web, app:account-portal]
+  - id: actor:trade-architect
+    name: Trade Architect
+    summary: Commercial interior designer specifying multi-room modular builds with trade pricing and net-30 financing.
+    customer: true
+    uses: [app:configurator-web, app:checkout-web, app:account-portal]
+  - id: actor:consultant
+    name: Studio Consultant
+    summary: Runs design consultations in showrooms or online and converts saved 3D configurations into quotes.
+    uses: [app:booking-web]
+  - id: actor:ops-coordinator
+    name: Fulfillment Coordinator
+    summary: Coordinates freight bookings and white-glove installation crews across regional depots.
+    uses: [service:fulfillment-router]
+organisations:
+  - { id: organisation:stripe, name: Stripe, categories: [payments] }
+  - { id: organisation:klarna-trade, name: Klarna Trade Finance, categories: [financing] }
+  - { id: organisation:okta, name: Okta CIAM, categories: [identity] }
+  - { id: organisation:dhl-freight, name: DHL Freight, categories: [logistics] }
+  - { id: organisation:salesforce, name: Salesforce CRM, categories: [crm] }
+  - { id: organisation:sendgrid, name: SendGrid, categories: [messaging] }
+  - { id: organisation:nordic-erp, name: Regional Manufacturing ERP, categories: [erp] }

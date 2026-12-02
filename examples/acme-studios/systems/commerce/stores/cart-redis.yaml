@@ -1,0 +1,14 @@
+id: cart-redis
+name: Cart Session Store
+form: cache
+tech: Redis 7 Cluster
+owner: service:cart-api
+summary: Stores active shopping carts mixing ready-to-ship SKUs and saved 3D studio design IDs.
+records:
+  - id: cart-record
+    kind: record
+    table: carts
+    fields:
+      - { name: cart_id, type: uuid, required: true }
+      - { name: market_code, type: string, required: true }
+      - { name: line_items_json, type: json, required: true }

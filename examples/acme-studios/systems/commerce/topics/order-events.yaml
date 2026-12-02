@@ -1,0 +1,19 @@
+id: order-events
+name: Order Lifecycle Events
+tech: Kafka
+owner: service:orders-api
+summary: Authoritative order events consumed by fulfillment, notifications, and CRM.
+messages:
+  - id: order-created
+    name: OrderCreated
+    summary: Emitted after payment or financing authorization succeeds and order rows commit.
+    fields:
+      - { name: order_id, type: uuid, required: true }
+      - { name: market_code, type: string, required: true }
+      - { name: total_cents, type: integer, required: true }
+  - id: order-cancelled
+    name: OrderCancelled
+    summary: Emitted when an order is cancelled prior to factory cut-off.
+    fields:
+      - { name: order_id, type: uuid, required: true }
+      - { name: reason, type: string, required: true }

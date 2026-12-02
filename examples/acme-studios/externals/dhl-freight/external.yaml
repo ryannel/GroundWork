@@ -1,0 +1,4 @@
+id: dhl-freight
+name: DHL Freight
+organisation: organisation:dhl-freight
+summary: Palletized regional freight quotes, consignment booking, and tracking webhooks.

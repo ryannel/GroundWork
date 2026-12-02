@@ -1,0 +1,20 @@
+handlers:
+  - id: save-design
+    trigger: endpoint:configurator-api/save-design
+    status: verified
+    summary: Expands BOM, prices parts for market, persists design snapshot, and queues render preview.
+    steps:
+      - id: expand-bom
+        say: Compute deterministic Bill of Materials
+        call: endpoint:bom-calculator/calculate-bom
+      - id: price-bom
+        say: Resolve market & trade pricing for BOM parts
+        call: endpoint:pricing-engine/price-items
+      - id: persist-design
+        say: Save design and BOM snapshot
+        write: schema:designs-db/design-record
+      - id: queue-render
+        say: Trigger high-res render preview
+        call: endpoint:render-worker/enqueue-render
+      - id: respond
+        return: 201

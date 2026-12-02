@@ -1,0 +1,13 @@
+interfaces:
+  - id: rest-api
+    kind: rest
+    known_from: vendor-doc
+    entries:
+      - id: quote-freight
+        method: POST
+        path: /v1/quotes
+        summary: Calculate palletized freight cost and lead time.
+      - id: book-consignment
+        method: POST
+        path: /v1/consignments
+        summary: Book freight pickup from regional depot.

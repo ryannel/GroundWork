@@ -1,0 +1,10 @@
+id: catalog-pricing
+name: Catalog, Pricing & Offers
+domain: domain:catalog-pricing
+team: team:catalog-pricing
+mapped: true
+summary: Regional SKU catalog, material finishes, multi-currency pricing, trade tier rules, and promotional bundles.
+homes:
+  - repo: catalog-api
+  - repo: pricing-engine
+  - repo: promotions-api

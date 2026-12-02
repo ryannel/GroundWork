@@ -1,0 +1,9 @@
+id: financing-api
+name: Financing API
+kind: service
+tech: TypeScript / Fastify
+home: financing-api
+depth: full
+does: "Creates installment or net-30 financing sessions and locks approved credit terms against orders."
+cites:
+  - financing-api:src/server.ts#L1-44

@@ -1,0 +1,8 @@
+id: trade-financing-approval
+name: Trade Architect Net-30 Financing Checkout
+summary: Verified architectural studio places a multi-room order using Klarna Trade net-30 financing instead of card capture.
+actor: actor:trade-architect
+steps:
+  - { id: verify-tier, label: Edge BFF resolves trade firm tier via Accounts API, ref: handler:storefront-bff/add-cart-item }
+  - { id: auth-credit, label: Orders API branches into Financing API for credit authorization, ref: handler:orders-api/create-order#auth-financing }
+  - { id: lock-klarna, label: Financing API locks credit contract and emits FinancingApproved, ref: handler:financing-api/authorize-order }

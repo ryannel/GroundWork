@@ -1,0 +1,6 @@
+id: legacy-showroom-reporting-db
+name: Legacy Showroom Reporting DB
+form: database
+tech: SQL Server 2019
+owner: unknown
+summary: Read-only BI mirror fed by legacy showroom ETL jobs; no confirmed owning engineering team.

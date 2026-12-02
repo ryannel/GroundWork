@@ -1,0 +1,13 @@
+interfaces:
+  - id: rest-api
+    kind: rest
+    known_from: vendor-doc
+    entries:
+      - id: introspect-token
+        method: POST
+        path: /oauth2/v1/introspect
+        summary: Validate customer or trade JWT claims.
+      - id: sync-org-membership
+        method: POST
+        path: /api/v1/groups/{id}/users
+        summary: Assign trade architect to firm organisation group.

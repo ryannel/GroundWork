@@ -1,0 +1,14 @@
+interfaces:
+  - id: rest-v1
+    kind: rest
+    known_from: implementation
+    base_path: /v1
+    entries:
+      - id: authorize-payment
+        method: POST
+        path: /payments/authorize
+        summary: Create and authorize a Stripe payment intent for an order.
+      - id: capture-payment
+        method: POST
+        path: /payments/{id}/capture
+        summary: Capture an authorized payment when goods dispatch.

@@ -1,0 +1,10 @@
+id: configure-and-checkout
+name: Configure 3D Studio & Complete Checkout
+summary: End-to-end journey from 3D parametric configuration and BOM pricing through mixed-cart checkout, payment authorization, and fulfillment routing.
+actor: actor:customer
+steps:
+  - { id: build-3d, label: Customer configures modular studio in 3D, ref: screen:configurator-web/studio-canvas }
+  - { id: save-bom, label: Configurator API computes BOM and market price, ref: handler:configurator-api/save-design }
+  - { id: review-checkout, label: Customer reviews Checkout Summary, ref: screen:checkout-web/summary }
+  - { id: create-order, label: Orders API reserves stock, authorizes payment, and emits OrderCreated, ref: handler:orders-api/create-order }
+  - { id: route-fulfillment, label: Fulfillment Router submits build order, books freight, and schedules installer, ref: handler:fulfillment-router/route-order }

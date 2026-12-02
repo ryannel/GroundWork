@@ -1,0 +1,36 @@
+schema_version: 1
+relies_on:
+  - endpoint:regional-erp/reserve-warehouse-stock
+  - endpoint:regional-erp/submit-build-order
+changes:
+  - id: change:mixed-cart-split-fulfillment/partition-order-groups
+    title: Partition mixed carts into Shipment Groups during order creation
+    requires:
+      - id: requirement:mixed-cart-split-fulfillment/group-assignment
+        text: Orders API assigns every order line to either an immediate warehouse parcel group or a scheduled custom-build freight group.
+      - id: requirement:mixed-cart-split-fulfillment/expose-groups-api
+        text: POST /v1/orders response includes the computed shipmentGroups array with estimated dispatch dates.
+    ops:
+      - add: field
+        into: schema:orders-db/order-line-record
+        value: { id: shipment-group-id, name: shipment_group_id, type: uuid, required: true }
+      - add: field
+        into: schema:orders-api/create-order-response
+        value: { id: shipment-groups, name: shipmentGroups, type: array, required: true }
+      - insert_step:
+          into: handler:orders-api/create-order
+          after: handler:orders-api/create-order#has-stock-items
+          value:
+            id: assign-shipment-groups
+            say: Partition order lines into immediate parcel vs. custom-build freight shipment groups
+            write: schema:orders-db/order-line-record#shipment-group-id
+            to: store:orders-db
+  - id: change:mixed-cart-split-fulfillment/route-per-group
+    title: Route each Shipment Group independently in Fulfillment Router
+    requires:
+      - id: requirement:mixed-cart-split-fulfillment/independent-dispatch
+        text: Fulfillment Router dispatches warehouse parcel groups without waiting for factory build completion.
+    ops:
+      - add: field
+        into: schema:fulfillment-db/fulfillment-order-record
+        value: { id: f-shipment-group-id, name: shipment_group_id, type: uuid, required: true }

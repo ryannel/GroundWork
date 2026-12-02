@@ -1,0 +1,38 @@
+schema_version: 1
+tests:
+  - id: test:mixed-cart-split-fulfillment/orders-partition-unit
+    level: service
+    name: POST /v1/orders splits ready-to-ship and custom build lines into two Shipment Groups
+    env: ci
+    proves:
+      - change:mixed-cart-split-fulfillment/partition-order-groups
+      - requirement:mixed-cart-split-fulfillment/group-assignment
+      - requirement:mixed-cart-split-fulfillment/expose-groups-api
+    given: A mixed cart containing 2 in-stock desks and 1 saved 3D acoustic booth design
+    when: POST /v1/orders is called
+    then:
+      - Response returns 201 with 2 distinct shipmentGroups
+      - Every order_lines row persists a non-null shipment_group_id
+  - id: test:mixed-cart-split-fulfillment/fulfillment-split-integration
+    level: integration
+    name: Fulfillment Router dispatches parcel group immediately without blocking on factory queue
+    env: staging
+    proves:
+      - change:mixed-cart-split-fulfillment/route-per-group
+      - requirement:mixed-cart-split-fulfillment/independent-dispatch
+    given: An OrderCreated event with 1 parcel group and 1 custom-build group
+    when: Fulfillment Router consumes the event
+    then:
+      - Parcel group enters warehouse pick immediately
+      - Custom-build group queues manufacturing order and books installer slot
+  - id: test:mixed-cart-split-fulfillment/checkout-split-e2e
+    level: e2e
+    name: Checkout Summary displays both delivery timelines and handles 409 stock conflict gracefully
+    env: staging
+    proves:
+      - change:mixed-cart-split-fulfillment/partition-order-groups
+    given: A customer with a mixed cart on /checkout/summary
+    when: Summary renders and user submits order
+    then:
+      - Both shipment cards render with accurate lead times
+      - Order confirmation links to per-shipment tracking

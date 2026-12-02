@@ -1,0 +1,9 @@
+id: promotions-api
+name: Promotions & Offers API
+kind: service
+tech: TypeScript / Fastify
+home: promotions-api
+depth: full
+does: "Evaluates voucher codes, seasonal campaigns, and trade-volume bundle rules."
+cites:
+  - promotions-api:src/app.ts#L1-40

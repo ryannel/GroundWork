@@ -1,0 +1,12 @@
+id: commerce
+name: Commerce & Checkout
+domain: domain:commerce
+team: team:commerce
+mapped: true
+summary: Customer storefront, mixed-cart management, checkout web app, order orchestration, and stock allocation.
+homes:
+  - repo: storefront-web
+  - repo: checkout-web
+  - repo: cart-api
+  - repo: orders-api
+  - repo: allocation-worker

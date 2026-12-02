@@ -1,0 +1,12 @@
+id: lead-events
+name: Lead & Consultation Events
+tech: Kafka
+owner: service:consultations-api
+summary: Streams consultation bookings and trade inquiries to CRM sync and notifications.
+messages:
+  - id: consultation-booked
+    name: ConsultationBooked
+    summary: Emitted when a customer or architect books a design consultation.
+    fields:
+      - { name: booking_id, type: uuid, required: true }
+      - { name: showroom_code, type: string, required: true }

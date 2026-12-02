@@ -1,0 +1,17 @@
+handlers:
+  - id: calculate-bom
+    trigger: endpoint:bom-calculator/calculate-bom
+    status: verified
+    summary: Checks BOM Redis cache, expands structural parts against catalog SKUs, and caches result.
+    steps:
+      - id: check-cache
+        say: Look up cached BOM by config hash
+        read: schema:bom-cache/bom-cache-entry
+      - id: verify-skus
+        say: Verify part availability in Catalog API
+        call: endpoint:catalog-api/list-skus
+      - id: write-cache
+        say: Cache computed BOM
+        write: schema:bom-cache/bom-cache-entry
+      - id: respond
+        return: 200

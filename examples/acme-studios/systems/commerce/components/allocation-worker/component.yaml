@@ -1,0 +1,9 @@
+id: allocation-worker
+name: Stock Allocation Worker
+kind: worker
+tech: Go
+home: allocation-worker
+depth: full
+does: "Reconciles expiring 48-hour warehouse holds and releases uncaptured reservations back to Regional ERP."
+cites:
+  - allocation-worker:cmd/worker/main.go#L1-40

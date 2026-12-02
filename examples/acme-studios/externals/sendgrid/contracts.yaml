@@ -1,0 +1,9 @@
+interfaces:
+  - id: rest-api
+    kind: rest
+    known_from: vendor-doc
+    entries:
+      - id: send-email
+        method: POST
+        path: /v3/mail/send
+        summary: Dispatch templated transactional email.

@@ -1,0 +1,17 @@
+handlers:
+  - id: authorize-order
+    trigger: endpoint:financing-api/authorize-order
+    status: verified
+    summary: Authorizes credit with Klarna Trade, persists contract, and emits FinancingApproved.
+    steps:
+      - id: call-klarna
+        say: Authorize credit with Klarna Trade Finance
+        call: endpoint:klarna-trade/authorize-credit
+      - id: save-contract
+        say: Save financing contract
+        write: schema:financing-db/financing-contract
+      - id: emit-approved
+        say: Publish FinancingApproved event
+        publish: message:financing-events/financing-approved
+      - id: respond
+        return: 201

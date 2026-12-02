@@ -1,0 +1,14 @@
+handlers:
+  - id: update-sku
+    trigger: endpoint:catalog-api/update-sku
+    status: verified
+    summary: Updates SKU record and publishes SkuUpdated event.
+    steps:
+      - id: save-sku
+        say: Persist SKU changes
+        write: schema:catalog-db/sku-record
+      - id: emit-update
+        say: Publish SkuUpdated event
+        publish: message:catalog-updates/sku-updated
+      - id: respond
+        return: 200

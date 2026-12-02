@@ -1,0 +1,17 @@
+handlers:
+  - id: create-booking
+    trigger: endpoint:consultations-api/create-booking
+    status: verified
+    summary: Checks showroom quote context, stores booking, and publishes ConsultationBooked.
+    steps:
+      - id: lookup-pos
+        say: Check existing showroom quote in POS
+        call: endpoint:showroom-pos/lookup-quote
+      - id: save-booking
+        say: Persist consultation booking
+        write: schema:consultations-db/booking-record
+      - id: emit-booked
+        say: Emit ConsultationBooked event
+        publish: message:lead-events/consultation-booked
+      - id: respond
+        return: 201

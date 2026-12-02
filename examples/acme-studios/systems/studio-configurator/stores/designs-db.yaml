@@ -1,0 +1,25 @@
+id: designs-db
+name: Saved Designs Database
+form: database
+tech: PostgreSQL 16
+owner: service:configurator-api
+summary: Stores customer and trade 3D studio configurations, structural versions, and generated BOM snapshots.
+records:
+  - id: design-record
+    kind: record
+    table: studio_designs
+    fields:
+      - { name: id, type: uuid, db_type: uuid, required: true }
+      - { name: account_id, type: uuid, db_type: uuid, required: false }
+      - { name: market_code, type: string, db_type: text, required: true }
+      - { name: spec_json, type: json, db_type: jsonb, required: true }
+      - { name: total_cents, type: integer, db_type: bigint, required: true }
+      - { name: created_at, type: datetime, db_type: timestamptz, required: true }
+  - id: bom-snapshot-record
+    kind: record
+    table: bom_snapshots
+    fields:
+      - { name: id, type: uuid, db_type: uuid, required: true }
+      - { name: design_id, type: uuid, db_type: uuid, required: true, references: "studio_designs(id)" }
+      - { name: part_count, type: integer, db_type: int4, required: true }
+      - { name: lead_time_days, type: integer, db_type: int4, required: true }

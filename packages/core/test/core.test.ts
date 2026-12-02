@@ -57,7 +57,7 @@ describe("packages/core", () => {
   });
 
   it("loads acme-org cleanly, derives edges & explicit gaps, and applies surgical plan ops copy-on-write", () => {
-    const acmeDir = path.join(REPO_ROOT, "examples/acme-org");
+    const acmeDir = path.join(REPO_ROOT, "packages/core/test/fixtures/acme-org");
     const cache = new IncrementalFileCache();
     const space = loadSpace(acmeDir, cache);
     expect(space.problems).toEqual([]);
@@ -98,7 +98,7 @@ describe("packages/core", () => {
   });
 
   it("evaluates all 6 maturity gates, 3-tier drift lock, reconciliation, and triage globs", () => {
-    const space = loadSpace(path.join(REPO_ROOT, "examples/acme-org"));
+    const space = loadSpace(path.join(REPO_ROOT, "packages/core/test/fixtures/acme-org"));
     const plan = space.plans.find((p) => p.id === "plan:stock-reservation")!;
 
     // Passes --gate ready cleanly
@@ -147,7 +147,7 @@ describe("packages/core", () => {
   it("atomically rewrites IDs across YAML and HTML prototypes with moveId", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-move-id-"));
     try {
-      fs.cpSync(path.join(REPO_ROOT, "examples/acme-org"), tmp, { recursive: true });
+      fs.cpSync(path.join(REPO_ROOT, "packages/core/test/fixtures/acme-org"), tmp, { recursive: true });
       const dry = moveId(tmp, "endpoint:orders-api/create-order", "endpoint:orders-api/submit-order", { dryRun: true });
       expect(dry.total_replacements).toBeGreaterThanOrEqual(3);
       expect(dry.files_changed.some((f) => f.file.endsWith("checkout-summary.html"))).toBe(true);
@@ -210,7 +210,7 @@ describe("packages/core", () => {
   });
 
   it("errors on unmodeled outbound calls instead of emitting observed edges, and clears via call step or non-deferred triage", () => {
-    const baseSpace = loadSpace(path.join(REPO_ROOT, "examples/acme-org"));
+    const baseSpace = loadSpace(path.join(REPO_ROOT, "packages/core/test/fixtures/acme-org"));
     const ordersSys = baseSpace.systems.find((s) => s.id === "system:orders")!;
     const ordersComp = ordersSys.components.find((c) => c.id === "service:orders-api")!;
     const makeSpace = (opts: { modelCall?: boolean; triageDisposition?: "dead_code" | "deferred" }) => {

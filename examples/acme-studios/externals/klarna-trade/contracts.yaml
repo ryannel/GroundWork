@@ -1,0 +1,13 @@
+interfaces:
+  - id: rest-api
+    kind: rest
+    known_from: vendor-doc
+    entries:
+      - id: create-financing-session
+        method: POST
+        path: /v2/sessions
+        summary: Create an interactive financing quote session.
+      - id: authorize-credit
+        method: POST
+        path: /v2/authorizations
+        summary: Lock approved credit terms against an order ID.

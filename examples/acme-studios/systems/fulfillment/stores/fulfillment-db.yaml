@@ -1,0 +1,16 @@
+id: fulfillment-db
+name: Fulfillment & Dispatch DB
+form: database
+tech: PostgreSQL 16
+owner: service:fulfillment-router
+summary: Tracks fulfillment orders, factory build queues, freight consignments, and installation appointments.
+records:
+  - id: fulfillment-order-record
+    kind: record
+    table: fulfillment_orders
+    fields:
+      - { id: f-id, name: id, type: uuid, db_type: uuid, required: true }
+      - { id: f-order-id, name: order_id, type: uuid, db_type: uuid, required: true }
+      - { id: f-channel, name: channel, type: string, db_type: text, required: true }
+      - { id: f-status, name: status, type: string, db_type: text, required: true }
+      - { id: f-consignment, name: freight_consignment_id, type: string, db_type: text, required: false }
