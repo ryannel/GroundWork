@@ -680,7 +680,7 @@ export function scaffoldComponentHandlers(
         if (parsed && typeof parsed === "object") contractsDoc = { ...parsed };
       }
       if (newRestEntries.length > 0 || newWsEntries.length > 0) {
-        const ifaces = Array.isArray(contractsDoc.interfaces)
+        const ifaces: Array<Record<string, unknown> & { entries: EndpointDef[] }> = Array.isArray(contractsDoc.interfaces)
           ? (contractsDoc.interfaces as Array<Record<string, unknown>>).map((i) => ({
               ...i,
               entries: Array.isArray(i.entries) ? [...(i.entries as EndpointDef[])] : [],
@@ -692,7 +692,7 @@ export function scaffoldComponentHandlers(
             restIface = { id: "rest-v1", kind: "rest", known_from: "implementation", entries: [] };
             ifaces.push(restIface);
           }
-          (restIface.entries as EndpointDef[]).push(...newRestEntries);
+          restIface.entries.push(...newRestEntries);
         }
         if (newWsEntries.length > 0) {
           let wsIface = ifaces.find((i) => i.kind === "websocket");
@@ -700,7 +700,7 @@ export function scaffoldComponentHandlers(
             wsIface = { id: "ws", kind: "websocket", known_from: "implementation", entries: [] };
             ifaces.push(wsIface);
           }
-          (wsIface.entries as EndpointDef[]).push(...newWsEntries);
+          wsIface.entries.push(...newWsEntries);
         }
         contractsDoc.interfaces = ifaces;
       }

@@ -872,7 +872,7 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
           d.client_kind === "nswag-client"
         ) {
           const hintTokens = [
-            typeof d.host === "string" ? d.host.split(".")[0] : "",
+            typeof d.host === "string" ? (d.host.split(".")[0] ?? "") : "",
             typeof d.section === "string" ? d.section : "",
             typeof d.subgraph === "string" ? d.subgraph : "",
             typeof d.client_class === "string" ? d.client_class : "",
@@ -1037,7 +1037,6 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
           });
         } else if (
           compDepth === "full" &&
-          comp.component.kind !== "module" &&
           sys.system.mapped !== false &&
           d.client_kind !== "openapi-client-spec"
         ) {

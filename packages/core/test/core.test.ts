@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   applyPlan,
   buildIndex,
@@ -27,30 +27,33 @@ import {
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 
 describe("packages/core", () => {
-  it("discovers acme-org (single-space) and personal (multi-project with wordloop-platform & thrum)", () => {
-    const workspaces = discoverWorkspaces(REPO_ROOT);
-    const ids = workspaces.map((w) => w.id);
-    expect(ids).toContain("workspace:acme-org");
-    expect(ids).toContain("workspace:personal");
+  it("discovers single-space and multi-project workspaces and resolves their projects", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "gw-workspaces-"));
+    vi.stubEnv("GROUNDWORK_WORKSPACES", "");
+    try {
+      const singleDir = path.join(root, "examples", "single");
+      const multiDir = path.join(root, "workspaces", "multi");
+      const projectDir = path.join(multiDir, "projects", "first");
+      fs.mkdirSync(singleDir, { recursive: true });
+      fs.mkdirSync(projectDir, { recursive: true });
+      fs.writeFileSync(path.join(singleDir, "workspace.yaml"), "schema_version: 1\nid: workspace:single\nname: Single\n");
+      fs.writeFileSync(path.join(multiDir, "workspace.yaml"), "schema_version: 1\nid: workspace:multi\nname: Multi\nprojects: [project:first, project:second]\n");
+      fs.writeFileSync(path.join(projectDir, "project.yaml"), "schema_version: 1\n");
 
-    const personal = workspaces.find((w) => w.id === "workspace:personal")!;
-    expect(personal.mode).toBe("multi-project");
-    expect(personal.projects).toEqual(["project:wordloop-platform", "project:thrum"]);
-
-    const wlDir = resolveSpaceDir(personal, "project:wordloop-platform");
-    const thrumDir = resolveSpaceDir(personal, "project:thrum");
-    const wlSpace = loadSpace(wlDir);
-    const thrumSpace = loadSpace(thrumDir);
-
-    expect(wlSpace.problems).toEqual([]);
-    expect(thrumSpace.problems).toEqual([]);
-    // WordLoop tracks nested git submodules as distinct repos
-    expect(wlSpace.config.repos?.["wordloop-core"]).toBeDefined();
-    expect(wlSpace.config.repos?.["wordloop-ml"]).toBeDefined();
-    // Thrum maps Rust crates as module-boundary components with real depends edges
-    const thrumIdx = buildIndex(thrumSpace);
-    expect(thrumIdx.edges.some((e) => e.kind === "depends")).toBe(true);
-    expect(thrumIdx.get("module:thrum-render")).toBeDefined();
+      const workspaces = discoverWorkspaces(root, new IncrementalFileCache());
+      const single = workspaces.find((w) => w.id === "workspace:single")!;
+      const multi = workspaces.find((w) => w.id === "workspace:multi")!;
+      expect(single.mode).toBe("single-space");
+      expect(resolveSpaceDir(single)).toBe(singleDir);
+      expect(multi.mode).toBe("multi-project");
+      expect(multi.projects).toEqual(["project:first", "project:second"]);
+      expect(resolveSpaceDir(multi, "project:first")).toBe(projectDir);
+      expect(() => resolveSpaceDir(multi)).toThrow("pass --project");
+      expect(() => resolveSpaceDir(multi, "project:second")).toThrow("not found");
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it("loads acme-org cleanly, derives edges & explicit gaps, and applies surgical plan ops copy-on-write", () => {
@@ -269,6 +272,7 @@ describe("packages/core", () => {
         ],
         evidence: {
           "orders-repo": {
+            repo_key: "orders-repo",
             repository: {
               schema_version: 1 as const,
               repo_name: "orders-repo",
@@ -276,11 +280,28 @@ describe("packages/core", () => {
               branch: "main",
               dirty: false,
               scanned_at: "2026-01-01T00:00:00Z",
-              package_roots: [{ path: ".", language: "typescript" as const, frameworks: [] }],
-              capabilities: {},
+              scanner_version: "test",
+              package_roots: [{
+                path: ".",
+                name: "orders",
+                language: "typescript" as const,
+                manifest: "package.json",
+                frameworks: [],
+                capabilities: {
+                  interfaces: "supported" as const,
+                  stores: "supported" as const,
+                  messages_published: "supported" as const,
+                  messages_consumed: "supported" as const,
+                  jobs: "supported" as const,
+                  screens: "supported" as const,
+                  outbound_calls: "supported" as const,
+                },
+                key_dependencies: [],
+              }],
             },
             inventory: {
               schema_version: 1 as const,
+              repo_name: "orders-repo",
               scanned_at: "2026-01-01T00:00:00Z",
               commit: "abc",
               surfaces: [
@@ -290,13 +311,14 @@ describe("packages/core", () => {
                   facet: "outbound_calls" as const,
                   package_root: ".",
                   denominator: "source_heuristic" as const,
+                  extractor: "test",
                   file: "src/client.ts",
-                  line: 10,
+                  lines: [10, 10] as const,
                   details: { method: "POST", path: "/v1/charge" },
                 },
               ],
               cross_checks: [],
-              summary: { total_surfaces: 1, by_kind: { outbound_call: 1 }, by_facet: { outbound_calls: 1 } },
+              summary: { total_surfaces: 1, by_kind: { outbound_call: 1 }, by_denominator: { declarative_spec: 0, source_heuristic: 1, infra_manifest: 0 }, by_package: { ".": 1 } },
             },
           },
         },
