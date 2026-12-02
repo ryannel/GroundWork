@@ -343,11 +343,62 @@ function extractAsyncApiSurfaces(
     JSON.stringify(doc.servers ?? {}).toLowerCase().includes("ws");
 
   const surfaces: SurfaceRecord[] = [];
+  const emittedChannels = new Set<string>();
+
+  // AsyncAPI v3: operations map references channels via { $ref: "#/channels/<name>" } and action: "send" | "receive"
+  const operations = doc.operations;
+  if (operations && typeof operations === "object") {
+    for (const [opName, opObj] of Object.entries(operations as Record<string, unknown>)) {
+      const op = (opObj && typeof opObj === "object" ? opObj : {}) as Record<string, unknown>;
+      const action = typeof op.action === "string" ? op.action.toLowerCase() : "";
+      const chRef = op.channel && typeof op.channel === "object" ? (op.channel as Record<string, unknown>).$ref : undefined;
+      let channelName = opName;
+      if (typeof chRef === "string" && chRef.startsWith("#/channels/")) {
+        const key = decodeURIComponent(chRef.slice("#/channels/".length));
+        const chDef = (channels as Record<string, unknown>)[key] as Record<string, unknown> | undefined;
+        channelName = (typeof chDef?.address === "string" && chDef.address) ? chDef.address : key;
+      }
+      if (action === "send") {
+        const id = `topic:${channelName}`;
+        if (!emittedChannels.has(id)) {
+          emittedChannels.add(id);
+          surfaces.push({
+            surface_id: id,
+            kind: "topic",
+            facet: "messages_published",
+            package_root: pkgRoot,
+            denominator: "declarative_spec",
+            extractor,
+            file: relFile,
+            details: { channel: channelName, operation: opName },
+          });
+        }
+      } else if (action === "receive") {
+        const id = `subscription:${channelName}`;
+        if (!emittedChannels.has(id)) {
+          emittedChannels.add(id);
+          surfaces.push({
+            surface_id: id,
+            kind: "subscription",
+            facet: "messages_consumed",
+            package_root: pkgRoot,
+            denominator: "declarative_spec",
+            extractor,
+            file: relFile,
+            details: { channel: channelName, operation: opName },
+          });
+        }
+      }
+    }
+    if (surfaces.length > 0) return surfaces;
+  }
+
   for (const [channelName, chObj] of Object.entries(channels as Record<string, unknown>)) {
     const ch = (chObj && typeof chObj === "object" ? chObj : {}) as Record<string, unknown>;
+    const resolvedChannel = (typeof ch.address === "string" && ch.address) ? ch.address : channelName;
     if (isWs) {
       surfaces.push({
-        surface_id: `ws:${channelName}`,
+        surface_id: `ws:${resolvedChannel}`,
         kind: "ws_channel",
         facet: "interfaces",
         package_root: pkgRoot,
@@ -355,7 +406,7 @@ function extractAsyncApiSurfaces(
         extractor,
         file: relFile,
         details: {
-          channel: channelName,
+          channel: resolvedChannel,
           has_publish: Boolean(ch.publish),
           has_subscribe: Boolean(ch.subscribe),
         },
@@ -363,26 +414,26 @@ function extractAsyncApiSurfaces(
     } else {
       if (ch.publish || (!ch.publish && !ch.subscribe)) {
         surfaces.push({
-          surface_id: `topic:${channelName}`,
+          surface_id: `topic:${resolvedChannel}`,
           kind: "topic",
           facet: "messages_published",
           package_root: pkgRoot,
           denominator: "declarative_spec",
           extractor,
           file: relFile,
-          details: { channel: channelName },
+          details: { channel: resolvedChannel },
         });
       }
       if (ch.subscribe) {
         surfaces.push({
-          surface_id: `subscription:${channelName}`,
+          surface_id: `subscription:${resolvedChannel}`,
           kind: "subscription",
           facet: "messages_consumed",
           package_root: pkgRoot,
           denominator: "declarative_spec",
           extractor,
           file: relFile,
-          details: { channel: channelName },
+          details: { channel: resolvedChannel },
         });
       }
     }
@@ -545,9 +596,12 @@ function extractDotNetAppSettingsSurfaces(
     for (const [k, v] of Object.entries(obj)) {
       const lk = k.toLowerCase();
       if (typeof v === "string" && v.trim().length > 0) {
-        if (/(?:^|_)(?:topic|topicname|queuename|queue|destination|channel)$/i.test(k) || /topicname/i.test(k)) {
+        if (
+          (/(?:topic|topicname|queuename|queue|destination|channel)$/i.test(k) || /topicname/i.test(k)) &&
+          !/connection|endpoint|namespace|url|uri|key|secret|prefix|suffix/i.test(k)
+        ) {
           if (role === "consumer") emitSub(v, extractor, parentKey);
-          else if (role === "producer") emitTopic(v, extractor);
+          else emitTopic(v, extractor);
         }
       } else if (v && typeof v === "object" && !Array.isArray(v)) {
         const nextRole =
@@ -669,7 +723,7 @@ function extractDotNetAppSettingsSurfaces(
       continue;
     }
     const obj = sectionVal as Record<string, unknown>;
-    const rawUrl = obj.BaseUrl ?? obj.BaseURL ?? obj.ServiceUrl ?? obj.ApiUrl ?? obj.Url ?? obj.Endpoint;
+    const rawUrl = obj.BaseUrl ?? obj.BaseURL ?? obj.ServiceUrl ?? obj.ApiUrl ?? obj.Url ?? obj.Endpoint ?? obj.OAuth2Url ?? obj.TokenUrl;
     if (typeof rawUrl !== "string") continue;
     const trimmed = rawUrl.trim();
     if (!/^https?:\/\/[a-z0-9.-]+/i.test(trimmed)) continue;
@@ -715,13 +769,26 @@ function parseJavaProperties(absFile: string): Record<string, unknown> | undefin
     return undefined;
   }
   const root: Record<string, unknown> = {};
+  // Join Java `.properties` backslash continuation lines
+  const logicalLines: string[] = [];
+  let buf = "";
   for (const rawLine of raw.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#") || line.startsWith("!")) continue;
-    const eqIdx = line.search(/[=:]/);
-    if (eqIdx <= 0) continue;
-    const key = line.slice(0, eqIdx).trim();
-    const val = line.slice(eqIdx + 1).trim();
+    const trimmed = buf ? rawLine.trimStart() : rawLine.trim();
+    if (!buf && (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("!"))) continue;
+    if (trimmed.endsWith("\\") && !trimmed.endsWith("\\\\")) {
+      buf += trimmed.slice(0, -1);
+    } else {
+      logicalLines.push(buf + trimmed);
+      buf = "";
+    }
+  }
+  if (buf) logicalLines.push(buf);
+
+  for (const line of logicalLines) {
+    const sepMatch = line.match(/^([^=:\s]+)\s*(?:[=:]|\s)\s*(.*)$/);
+    if (!sepMatch) continue;
+    const key = sepMatch[1]!.trim();
+    const val = sepMatch[2]!.trim();
     if (!key || !val) continue;
     const parts = key.split(".");
     let cur = root;
@@ -877,6 +944,168 @@ function extractSpringApplicationConfigSurfaces(
   return surfaces;
 }
 
+export interface SalesforceNamedCredentialInfo {
+  readonly name: string;
+  readonly url: string;
+  readonly host: string;
+  readonly basePath: string;
+  readonly label?: string;
+  readonly disabled?: boolean;
+}
+
+export function parseSalesforceNamedCredentialXml(
+  credName: string,
+  xml: string,
+): SalesforceNamedCredentialInfo | undefined {
+  const disabled = /<calloutStatus>\s*Disabled\s*<\/calloutStatus>/i.test(xml);
+  const label = xml.match(/<label>\s*([^<]+?)\s*<\/label>/i)?.[1]?.trim();
+
+  // Legacy NamedCredential: <endpoint>https://...</endpoint>
+  let rawUrl = xml.match(/<endpoint>\s*([^<]+?)\s*<\/endpoint>/i)?.[1]?.trim();
+
+  // Modern NamedCredential (API 56+): <namedCredentialParameters> block with <parameterType>Url</parameterType>
+  if (!rawUrl) {
+    const paramBlocks = xml.match(/<namedCredentialParameters>[\s\S]*?<\/namedCredentialParameters>/gi) ?? [];
+    for (const block of paramBlocks) {
+      if (/<parameterType>\s*Url\s*<\/parameterType>/i.test(block)) {
+        const val = block.match(/<parameterValue>\s*([^<]+?)\s*<\/parameterValue>/i)?.[1]?.trim();
+        if (val) {
+          rawUrl = val;
+          break;
+        }
+      }
+    }
+  }
+
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return undefined;
+  try {
+    const u = new URL(rawUrl);
+    const h = u.hostname.toLowerCase();
+    if (h === "localhost" || h === "127.0.0.1" || h === "0.0.0.0" || h.includes("example.")) {
+      return undefined;
+    }
+    return {
+      name: credName,
+      url: rawUrl,
+      host: u.host,
+      basePath: u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "") : "/",
+      ...(label ? { label } : {}),
+      ...(disabled ? { disabled: true } : {}),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export function indexSalesforceNamedCredentials(
+  allFiles: readonly string[],
+): Map<string, SalesforceNamedCredentialInfo> {
+  const map = new Map<string, SalesforceNamedCredentialInfo>();
+  for (const absFile of allFiles) {
+    const base = path.basename(absFile);
+    if (!base.toLowerCase().endsWith(".namedcredential-meta.xml")) continue;
+    const credName = base.slice(0, -".namedCredential-meta.xml".length);
+    try {
+      const xml = fs.readFileSync(absFile, "utf8");
+      const info = parseSalesforceNamedCredentialXml(credName, xml);
+      if (info && !info.disabled) {
+        map.set(credName.toLowerCase(), info);
+      }
+    } catch {
+      // ignore unreadable xml
+    }
+  }
+  return map;
+}
+
+function extractSalesforceNamedCredentialSurface(
+  absFile: string,
+  relFile: string,
+  pkgRoot: string,
+): SurfaceRecord[] {
+  const base = path.basename(absFile);
+  const credName = base.slice(0, -".namedCredential-meta.xml".length);
+  let xml: string;
+  try {
+    xml = fs.readFileSync(absFile, "utf8");
+  } catch {
+    return [];
+  }
+  const info = parseSalesforceNamedCredentialXml(credName, xml);
+  if (!info || info.disabled) return [];
+  return [
+    {
+      surface_id: `outbound:HTTP:${info.host}${info.basePath}`,
+      kind: "outbound_call",
+      facet: "outbound_calls",
+      package_root: pkgRoot,
+      denominator: "declarative_spec",
+      extractor: "salesforce-named-credential",
+      file: relFile,
+      symbol: credName,
+      details: {
+        method: "HTTP",
+        path: info.basePath,
+        url: info.url,
+        host: info.host,
+        named_credential: credName,
+        ...(info.label ? { label: info.label } : {}),
+        client_kind: "salesforce-named-credential",
+      },
+    },
+  ];
+}
+
+function extractSalesforceRemoteSiteSurface(
+  absFile: string,
+  relFile: string,
+  pkgRoot: string,
+): SurfaceRecord[] {
+  const base = path.basename(absFile);
+  const siteName = base.slice(0, -".remoteSite-meta.xml".length);
+  let xml: string;
+  try {
+    xml = fs.readFileSync(absFile, "utf8");
+  } catch {
+    return [];
+  }
+  if (/<isActive>\s*false\s*<\/isActive>/i.test(xml)) return [];
+  const rawUrl = xml.match(/<url>\s*([^<]+?)\s*<\/url>/i)?.[1]?.trim();
+  if (!rawUrl || !/^https?:\/\//i.test(rawUrl)) return [];
+  const desc = xml.match(/<description>\s*([^<]+?)\s*<\/description>/i)?.[1]?.trim();
+  try {
+    const u = new URL(rawUrl);
+    const h = u.hostname.toLowerCase();
+    if (h === "localhost" || h === "127.0.0.1" || h === "0.0.0.0" || h.includes("example.")) {
+      return [];
+    }
+    const urlPath = u.pathname && u.pathname !== "/" ? u.pathname.replace(/\/+$/, "") : "/";
+    return [
+      {
+        surface_id: `outbound:HTTP:${u.host}${urlPath}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "declarative_spec",
+        extractor: "salesforce-remote-site",
+        file: relFile,
+        symbol: siteName,
+        details: {
+          method: "HTTP",
+          path: urlPath,
+          url: rawUrl,
+          host: u.host,
+          remote_site: siteName,
+          ...(desc ? { description: desc } : {}),
+          client_kind: "salesforce-remote-site",
+        },
+      },
+    ];
+  } catch {
+    return [];
+  }
+}
+
 export function extractDeclarativeSurfaces(
   repoDir: string,
   allFiles: readonly string[],
@@ -922,7 +1151,46 @@ export function extractDeclarativeSurfaces(
       continue;
     }
 
-    if (base === "appsettings.json" && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+    if (base.endsWith(".namedcredential-meta.xml")) {
+      surfaces.push(...extractSalesforceNamedCredentialSurface(absFile, relFile, pkgRoot));
+      continue;
+    }
+
+    if (base.endsWith(".remotesite-meta.xml")) {
+      surfaces.push(...extractSalesforceRemoteSiteSurface(absFile, relFile, pkgRoot));
+      continue;
+    }
+
+    if (base === "sfdx-project.json" && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+      const doc = parseStructuredDoc(absFile);
+      const apiVersion = typeof doc?.sourceApiVersion === "string" && doc.sourceApiVersion.trim()
+        ? doc.sourceApiVersion.trim()
+        : "60.0";
+      const sfPlatformRoutes: Array<{ method: string; path: string; summary: string }> = [
+        { method: "POST", path: "/services/data/v{version}/composite", summary: "Salesforce Composite REST API" },
+        { method: "GET", path: "/services/data/v{version}/query", summary: "Salesforce SOQL Query REST API" },
+        { method: "POST", path: "/services/data/v{version}/sobjects/{sobject}", summary: "Salesforce SObject create REST API" },
+        { method: "GET", path: "/services/data/v{version}/sobjects/{sobject}/{id}", summary: "Salesforce SObject read REST API" },
+        { method: "PATCH", path: "/services/data/v{version}/sobjects/{sobject}/{id}", summary: "Salesforce SObject update REST API" },
+        { method: "DELETE", path: "/services/data/v{version}/sobjects/{sobject}/{id}", summary: "Salesforce SObject delete REST API" },
+        { method: "POST", path: "/services/oauth2/token", summary: "Salesforce OAuth 2.0 token endpoint" },
+      ];
+      for (const r of sfPlatformRoutes) {
+        surfaces.push({
+          surface_id: `route:${r.method}:${r.path}`,
+          kind: "route",
+          facet: "interfaces",
+          package_root: pkgRoot,
+          denominator: "declarative_spec",
+          extractor: "salesforce-platform-api",
+          file: relFile,
+          details: { method: r.method, path: r.path, source_api_version: apiVersion, summary: r.summary },
+        });
+      }
+      continue;
+    }
+
+    if (/^appsettings(?:\.(?:prod|production))?\.json$/i.test(base) && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
       const doc = parseStructuredDoc(absFile);
       if (doc) {
         surfaces.push(...extractDotNetAppSettingsSurfaces(doc, relFile, pkgRoot));

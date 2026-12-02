@@ -32,6 +32,8 @@ const SOURCE_EXTS = new Set([
   ".h",
   ".hpp",
   ".swift",
+  ".cls",
+  ".trigger",
 ]);
 
 const ASSET_EXTS = new Set([".wgsl", ".glsl", ".hlsl", ".sql", ".proto", ".graphql", ".gql"]);
@@ -43,6 +45,13 @@ const SKIP_TOP_NAMES = new Set([
   "build",
   "out",
   ".next",
+  "_next",
+  ".nuxt",
+  ".svelte-kit",
+  ".yarn",
+  ".turbo",
+  ".cache",
+  ".pnpm-store",
   "vendor",
   "__pycache__",
   "coverage",
@@ -77,24 +86,36 @@ function toPosix(p: string): string {
   return p.split(path.sep).join("/");
 }
 
-function countLinesFast(filePath: string): number {
+function countLinesFromContent(content: string): number {
+  if (!content) return 0;
+  let lines = 1;
+  for (let i = 0; i < content.length; i++) {
+    if (content.charCodeAt(i) === 10) lines++;
+  }
+  return lines;
+}
+
+function countLinesFast(filePath: string, readFile?: (p: string) => string | undefined): number {
   try {
+    if (readFile) {
+      const cached = readFile(filePath);
+      if (cached !== undefined) return countLinesFromContent(cached);
+    }
     const stat = fs.statSync(filePath);
     if (stat.size > 2_000_000) return Math.round(stat.size / 40);
     const content = fs.readFileSync(filePath, "utf8");
-    if (!content) return 0;
-    let lines = 1;
-    for (let i = 0; i < content.length; i++) {
-      if (content.charCodeAt(i) === 10) lines++;
-    }
-    return lines;
+    return countLinesFromContent(content);
   } catch {
     return 0;
   }
 }
 
-function readHead(filePath: string, maxBytes = 4096): string {
+function readHead(filePath: string, maxBytes = 4096, readFile?: (p: string) => string | undefined): string {
   try {
+    if (readFile) {
+      const cached = readFile(filePath);
+      if (cached !== undefined) return cached.slice(0, maxBytes);
+    }
     const fd = fs.openSync(filePath, "r");
     try {
       const buf = Buffer.alloc(maxBytes);
@@ -527,7 +548,11 @@ export function groupTechStack(pkg: PackageRoot): TechStackGroup[] {
     });
 }
 
-function detectFlags(pkgDir: string, pkgFiles: readonly string[]): string[] {
+function detectFlags(
+  pkgDir: string,
+  pkgFiles: readonly string[],
+  readFile?: (p: string) => string | undefined,
+): string[] {
   const found = new Set<string>();
   const sourceFiles = pkgFiles
     .filter((f) => SOURCE_EXTS.has(path.extname(f).toLowerCase()) && !f.endsWith("_test.go") && !f.includes(".test."))
@@ -535,7 +560,7 @@ function detectFlags(pkgDir: string, pkgFiles: readonly string[]): string[] {
 
   for (const rel of sourceFiles) {
     if (found.size >= 15) break;
-    const content = readHead(path.join(pkgDir, rel), 8192);
+    const content = readHead(path.join(pkgDir, rel), 8192, readFile);
     if (!content) continue;
 
     for (const m of content.matchAll(/#\[cfg\(feature\s*=\s*"([^"]+)"\)\]/g)) {
@@ -570,6 +595,7 @@ function buildModulesForPackage(
   pkgDir: string,
   pkg: PackageRoot,
   pkgFiles: readonly string[],
+  locByRel: ReadonlyMap<string, number>,
 ): StructureModuleEntry[] {
   const acc = new Map<string, ModuleAccum>();
   const rustVis = pkg.language === "rust" ? parseRustLibVisibility(path.join(pkgDir, "src/lib.rs")).byName : new Map();
@@ -655,7 +681,7 @@ function buildModulesForPackage(
     entry.file_count += 1;
     if (SOURCE_EXTS.has(ext)) {
       entry.source_files += 1;
-      entry.loc += countLinesFast(absFile);
+      entry.loc += locByRel.get(rel) ?? 0;
     } else if (ASSET_EXTS.has(ext)) {
       const key = ext.slice(1);
       entry.asset_counts[key] = (entry.asset_counts[key] ?? 0) + 1;
@@ -727,6 +753,7 @@ export function buildStructureEvidence(
   repoDir: string,
   allFiles: readonly string[],
   repository: RepositoryPin,
+  readFile?: (p: string) => string | undefined,
 ): StructureEvidence {
   const submodules: readonly SubmodulePin[] = repository.submodules ?? [];
   const subByPath = new Map<string, SubmodulePin>();
@@ -767,10 +794,13 @@ export function buildStructureEvidence(
 
     let sourceFiles = 0;
     let totalLoc = 0;
+    const locByRel = new Map<string, number>();
     for (const rel of pkgFiles) {
       if (SOURCE_EXTS.has(path.extname(rel).toLowerCase())) {
         sourceFiles += 1;
-        totalLoc += countLinesFast(path.join(pkgDir, rel));
+        const loc = countLinesFast(path.join(pkgDir, rel), readFile);
+        locByRel.set(rel, loc);
+        totalLoc += loc;
       }
     }
 
@@ -791,8 +821,8 @@ export function buildStructureEvidence(
 
     const docSummary = extractPackageDocSummary(pkgDir, pkg.language);
     const entrypoints = detectEntrypoints(pkgDir, pkg, pkgFiles);
-    const modules = buildModulesForPackage(pkgDir, pkg, pkgFiles);
-    const flags = detectFlags(pkgDir, pkgFiles);
+    const modules = buildModulesForPackage(pkgDir, pkg, pkgFiles, locByRel);
+    const flags = detectFlags(pkgDir, pkgFiles, readFile);
     const techStack = groupTechStack(pkg);
     const tier = computeTier(sourceFiles, totalLoc, modules);
 

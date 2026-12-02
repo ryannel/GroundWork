@@ -10,6 +10,13 @@ const SKIP_DIRS = new Set([
   "build",
   "out",
   ".next",
+  "_next",
+  ".nuxt",
+  ".svelte-kit",
+  ".yarn",
+  ".turbo",
+  ".cache",
+  ".pnpm-store",
   ".venv",
   "venv",
   "__pycache__",
@@ -251,7 +258,9 @@ function parsePackageJson(filePath: string, relManifest: string): {
     ...(raw.devDependencies ?? {}),
   };
   const name = raw.name ?? path.basename(path.dirname(filePath));
-  const language: "typescript" | "javascript" = "typescript" in allDeps ? "typescript" : "javascript";
+  const pkgDir = path.dirname(filePath);
+  const hasTsConfig = fs.existsSync(path.join(pkgDir, "tsconfig.json"));
+  const language: "typescript" | "javascript" = "typescript" in allDeps || hasTsConfig ? "typescript" : "javascript";
   const frameworks: FrameworkDetection[] = [];
   const keyDeps: string[] = [];
 
@@ -267,7 +276,8 @@ function parsePackageJson(filePath: string, relManifest: string): {
   check("fastify", "interfaces", "supported");
   check("hono", "interfaces", "supported");
   check("@nestjs/core", "interfaces", "supported");
-  check("next", "screens", "partial");
+  check("next", "screens", "supported");
+  check("next", "interfaces", "supported");
   check("react", "screens", "partial");
   check("react-router-dom", "screens", "partial");
   check("vite", "screens", "partial");
@@ -284,7 +294,10 @@ function parsePackageJson(filePath: string, relManifest: string): {
   check("openapi-fetch", "outbound_calls", "supported");
   check("@hey-api/openapi-ts", "outbound_calls", "supported");
   check("@trpc/client", "outbound_calls", "partial");
-  check("graphql-request", "outbound_calls", "partial");
+  check("graphql-request", "outbound_calls", "supported");
+  check("@apollo/client", "outbound_calls", "supported");
+  check("urql", "outbound_calls", "partial");
+  check("@urql/core", "outbound_calls", "partial");
 
   if ("react" in allDeps || "next" in allDeps || "vite" in allDeps) {
     frameworks.push({ name: "browser-fetch-ws", facet: "outbound_calls", support: "partial", source: relManifest });
@@ -544,6 +557,34 @@ function parseCsproj(filePath: string, relManifest: string): {
   return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort() };
 }
 
+function parseSfdxProject(filePath: string, relManifest: string, fallbackName: string): {
+  name: string;
+  frameworks: FrameworkDetection[];
+  keyDeps: string[];
+} {
+  let name = fallbackName;
+  let apiVersion: string | undefined;
+  const keyDeps: string[] = [];
+  try {
+    const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as Record<string, unknown>;
+    if (typeof raw.name === "string" && raw.name.trim()) name = raw.name.trim();
+    if (typeof raw.sourceApiVersion === "string" && raw.sourceApiVersion.trim()) {
+      apiVersion = raw.sourceApiVersion.trim();
+      keyDeps.push(`salesforce-api@${apiVersion}`);
+    }
+  } catch {
+    // ignore malformed json
+  }
+  const frameworks: FrameworkDetection[] = [
+    { name: "salesforce-apex-rest", version: apiVersion, facet: "interfaces", support: "supported", source: relManifest },
+    { name: "salesforce-callout", version: apiVersion, facet: "outbound_calls", support: "supported", source: relManifest },
+    { name: "salesforce-platform-events", version: apiVersion, facet: "messages_published", support: "supported", source: relManifest },
+    { name: "salesforce-platform-events", version: apiVersion, facet: "messages_consumed", support: "supported", source: relManifest },
+    { name: "salesforce-apex-jobs", version: apiVersion, facet: "jobs", support: "supported", source: relManifest },
+  ];
+  return { name, frameworks, keyDeps };
+}
+
 export function detectPackageRoots(
   repoDir: string,
   allFiles: readonly string[],
@@ -557,13 +598,15 @@ export function detectPackageRoots(
     const base = path.basename(absFile);
     const isCsproj = base.endsWith(".csproj");
     const isJava = base === "pom.xml" || base === "build.gradle" || base === "build.gradle.kts";
+    const isSfdx = base === "sfdx-project.json";
     if (
       base !== "go.mod" &&
       base !== "pyproject.toml" &&
       base !== "package.json" &&
       base !== "Cargo.toml" &&
       !isJava &&
-      !isCsproj
+      !isCsproj &&
+      !isSfdx
     ) {
       continue;
     }
@@ -574,6 +617,8 @@ export function detectPackageRoots(
 
     // Avoid duplicate root entry if a directory somehow has multiple manifests
     if (seenDirs.has(relDir)) continue;
+    // In SFDX repos, a root package.json is typically dev tooling (prettier/eslint/sf CLI); defer to sfdx-project.json
+    if (base === "package.json" && fs.existsSync(path.join(dir, "sfdx-project.json"))) continue;
 
     const sm = resolveSubmodule(relDir, submodules);
     const owningRepo = sm ? sm.name : repoName;
@@ -660,6 +705,24 @@ export function detectPackageRoots(
         path: relDir,
         name: parsed.name,
         language: "csharp",
+        manifest: relManifest,
+        ...(sm ? { submodule_path: sm.path } : {}),
+        repo_name: owningRepo,
+        frameworks: parsed.frameworks,
+        capabilities: caps,
+        key_dependencies: parsed.keyDeps,
+      };
+    } else if (isSfdx) {
+      seenDirs.add(relDir);
+      const fallbackName = relDir === "." ? owningRepo : path.basename(dir);
+      const parsed = parseSfdxProject(absFile, relManifest, fallbackName);
+      for (const fw of parsed.frameworks) {
+        caps[fw.facet] = upgradeSupport(caps[fw.facet], fw.support);
+      }
+      pkg = {
+        path: relDir,
+        name: parsed.name,
+        language: "apex",
         manifest: relManifest,
         ...(sm ? { submodule_path: sm.path } : {}),
         repo_name: owningRepo,

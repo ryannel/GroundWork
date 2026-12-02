@@ -51,6 +51,46 @@ interface Props {
   diffByEntity?: ReadonlyMap<string, "added" | "modified" | "removed">;
 }
 
+/** Find longest common path-segment prefix across ≥2 HTTP paths (e.g. "/api/v{version:apiVersion}"). */
+function commonPathPrefix(paths: readonly string[]): string {
+  if (paths.length < 2) return "";
+  const segLists = paths.map((p) => p.split("/").filter(Boolean));
+  const minLen = Math.min(...segLists.map((s) => s.length));
+  const shared: string[] = [];
+  for (let i = 0; i < minLen - 1; i++) {
+    const seg = segLists[0]![i]!;
+    if (segLists.every((s) => s[i] === seg)) shared.push(seg);
+    else break;
+  }
+  return shared.length >= 2 ? `/${shared.join("/")}` : "";
+}
+
+function PathTokens({ path }: { path: string }) {
+  const parts = path.split(/(\{[^}]+\}|:[a-zA-Z0-9_]+)/g);
+  return (
+    <>
+      {parts.map((part, i) =>
+        part.startsWith("{") || part.startsWith(":") ? (
+          <span
+            key={i}
+            style={{
+              color: "var(--accent)",
+              background: "var(--accent-soft)",
+              padding: "0 3px",
+              borderRadius: 3,
+              fontWeight: 600,
+            }}
+          >
+            {part}
+          </span>
+        ) : (
+          <span key={i}>{part}</span>
+        ),
+      )}
+    </>
+  );
+}
+
 export function EntrypointsExplorer({
   comp,
   space,
@@ -278,6 +318,9 @@ export function EntrypointsExplorer({
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 }}>
               <span style={{ fontSize: 11.5, fontWeight: 700, color: "var(--text)", fontVariantNumeric: "tabular-nums" }}>
                 Entrypoints ({data.triggerCount})
+                {procItems.length > 0 && (
+                  <span style={{ fontWeight: 500, color: "var(--text-faint)" }}> · {procItems.length} proc</span>
+                )}
               </span>
               {comp && (
                 <span className={`badge ${data.modeledTriggerCount === data.triggerCount ? "emerald" : "indigo"}`} style={{ fontSize: 10, fontVariantNumeric: "tabular-nums" }}>
@@ -332,49 +375,66 @@ export function EntrypointsExplorer({
                   No matching entrypoints.
                 </div>
               )}
-              {groupedSections.map((g) => (
-                <div key={`${g.section}:${g.group}`} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                  <div className="ep-rail-group-hdr">
-                    <span>{g.group}</span>
-                    <span>{g.items.length}</span>
-                  </div>
-                  {g.items.map((it) => {
-                    const isActive = activeItem?.key === it.key;
-                    return (
-                      <button
-                        key={it.key}
-                        ref={(el) => {
-                          if (el) itemRefs.current.set(it.key, el);
-                          else itemRefs.current.delete(it.key);
-                        }}
-                        type="button"
-                        className={`ep-rail-item ${isActive ? "active" : ""}`}
-                        onClick={() => selectEntry(it.key)}
-                      >
-                        <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0, flex: 1 }}>
-                          <span className={`ep-verb ${verbClass(it.verb, it.kind)}`}>{it.verb}</span>
-                          <span
-                            className="mono"
-                            style={{
-                              fontSize: 11.5,
-                              fontWeight: isActive ? 700 : 500,
-                              color: isActive ? "var(--text)" : "var(--text-muted)",
-                              overflow: "hidden",
-                              textOverflow: "ellipsis",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {it.pathOrName}
+              {groupedSections.map((g) => {
+                const httpPaths = g.items.filter((i) => i.kind === "http").map((i) => i.pathOrName);
+                const sharedPrefix = httpPaths.length === g.items.length ? commonPathPrefix(httpPaths) : "";
+                return (
+                  <div key={`${g.section}:${g.group}`} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                    <div className="ep-rail-group-hdr" title={sharedPrefix || g.group}>
+                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                        {sharedPrefix ? (
+                          <span className="mono" style={{ textTransform: "none", fontWeight: 600 }}>
+                            {sharedPrefix}
                           </span>
-                        </div>
-                        <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
-                          <EntrypointEffectIcons item={it} showUnmodeled={Boolean(comp)} showDiff />
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              ))}
+                        ) : (
+                          g.group
+                        )}
+                      </span>
+                      <span>{g.items.length}</span>
+                    </div>
+                    {g.items.map((it) => {
+                      const isActive = activeItem?.key === it.key;
+                      const displayPath =
+                        sharedPrefix && it.pathOrName.startsWith(sharedPrefix)
+                          ? it.pathOrName.slice(sharedPrefix.length) || "/"
+                          : it.pathOrName;
+                      return (
+                        <button
+                          key={it.key}
+                          ref={(el) => {
+                            if (el) itemRefs.current.set(it.key, el);
+                            else itemRefs.current.delete(it.key);
+                          }}
+                          type="button"
+                          className={`ep-rail-item ${isActive ? "active" : ""}`}
+                          onClick={() => selectEntry(it.key)}
+                          title={it.signature}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0, flex: 1 }}>
+                            <span className={`ep-verb ${verbClass(it.verb, it.kind)}`}>{it.verb}</span>
+                            <span
+                              className="mono"
+                              style={{
+                                fontSize: 11.5,
+                                fontWeight: isActive ? 700 : 500,
+                                color: isActive ? "var(--text)" : "var(--text-muted)",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              <PathTokens path={displayPath} />
+                            </span>
+                          </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                            <EntrypointEffectIcons item={it} showUnmodeled={Boolean(comp)} showDiff />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
 
               {/* Collapsed Callable Procedures Footer */}
               {filteredProcs.length > 0 && (
@@ -478,16 +538,20 @@ export function EntrypointsExplorer({
                 )}
               </div>
 
-              <h2 style={{ margin: "0 0 6px 0", fontSize: 19, fontWeight: 800, letterSpacing: "-0.02em", color: "var(--text)" }}>
-                {activeItem.title}
-              </h2>
+              {activeItem.title &&
+                activeItem.title.trim().replace(/\.$/, "").toLowerCase() !==
+                  `handles ${activeItem.signature}`.toLowerCase() && (
+                  <h2 style={{ margin: "0 0 8px 0", fontSize: 16, fontWeight: 600, letterSpacing: "-0.015em", color: "var(--text)" }}>
+                    {activeItem.title}
+                  </h2>
+                )}
 
               {/* Copyable Signature Bar */}
               <div className="ep-header-bar">
                 <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0, flex: 1 }}>
                   <span className={`ep-verb ${verbClass(activeItem.verb, activeItem.kind)}`}>{activeItem.verb}</span>
                   <span className="mono" style={{ fontSize: 13, fontWeight: 600, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                    {activeItem.pathOrName}
+                    <PathTokens path={activeItem.pathOrName} />
                   </span>
                 </div>
                 <button
@@ -524,10 +588,25 @@ export function EntrypointsExplorer({
                         ? `${t.reads ? `R${t.reads}` : ""}${t.reads && t.writes ? " " : ""}${t.writes ? `W${t.writes}` : ""}`
                         : String(t.count);
                     return (
-                      <span key={`${t.kind}:${t.owner}`} style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+                      <span
+                        key={`${t.kind}:${t.owner}`}
+                        className={`ep-touch-pill kind-${t.kind} ${isPinned ? "active" : ""}`}
+                        style={{ padding: 0, overflow: "hidden" }}
+                      >
                         <button
                           type="button"
-                          className={`ep-touch-pill kind-${t.kind} ${isPinned ? "active" : ""}`}
+                          style={{
+                            border: "none",
+                            background: "transparent",
+                            color: "inherit",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            gap: 5,
+                            padding: "3px 7px 3px 8px",
+                            cursor: "pointer",
+                            fontSize: "inherit",
+                            fontWeight: "inherit",
+                          }}
                           onMouseEnter={() => !pinnedOwner && setHighlightOwner(t.owner)}
                           onMouseLeave={() => !pinnedOwner && setHighlightOwner(null)}
                           onClick={() => {
@@ -547,14 +626,23 @@ export function EntrypointsExplorer({
                             <Send size={10} color="var(--step-publish)" />
                           )}
                           <span>{t.owner}</span>
-                          <span style={{ color: "var(--text-faint)", fontWeight: 500 }}>{countText}</span>
+                          <span style={{ color: "var(--text-faint)", fontWeight: 500, fontVariantNumeric: "tabular-nums" }}>{countText}</span>
                         </button>
                         <button
                           type="button"
-                          className="icon-btn"
-                          style={{ padding: 2 }}
+                          style={{
+                            border: "none",
+                            borderLeft: "1px solid var(--border)",
+                            background: "transparent",
+                            color: "var(--text-faint)",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            padding: "3px 6px",
+                            cursor: "pointer",
+                          }}
                           onClick={() => onNavigate(t.targetId)}
                           title={`Open ${t.owner}`}
+                          aria-label={`Open ${t.owner}`}
                         >
                           <ArrowUpRight size={11} />
                         </button>

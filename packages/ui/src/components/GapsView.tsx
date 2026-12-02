@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowRight, CheckCircle2, Search } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowRight, ArrowUp, CheckCircle2, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { SpacePayload } from "../types";
 import { EntityLink } from "./shared/EntityLink";
@@ -8,17 +8,35 @@ interface Props {
   onOpenEntity: (entityId: string, tab?: string) => void;
 }
 
+type ActiveSection = "gaps" | "ledger";
+type LedgerSortKey = "accounted_pct" | "unpromoted_observed_edges" | "component_id" | "depth";
+
+function pctTone(pct: number): "emerald" | "amber" | "rose" {
+  if (pct >= 90) return "emerald";
+  if (pct >= 50) return "amber";
+  return "rose";
+}
+
+function pctColor(pct: number): string {
+  if (pct >= 90) return "var(--emerald)";
+  if (pct >= 50) return "var(--amber)";
+  return "var(--rose)";
+}
+
 /**
  * 2026 Completeness Scorecard & Gaps Triage Queue (Backstage Scorecard / Linear Triage pattern):
  * Visualizes 3-axis completeness (Accounted Coverage, Modeling Depth, Explicit Gaps)
- * with filterable gap categories and direct deep-links into every affected entity.
+ * with filterable gap categories, worst-first sortable component ledger, and direct deep-links.
  */
 export function GapsView({ space, onOpenEntity }: Props) {
+  const [section, setSection] = useState<ActiveSection>(space.gaps.length > 0 ? "gaps" : "ledger");
   const [kindFilter, setKindFilter] = useState("ALL");
   const [query, setQuery] = useState("");
   const [ledgerQuery, setLedgerQuery] = useState("");
   const [depthFilter, setDepthFilter] = useState("ALL");
   const [ledgerExpanded, setLedgerExpanded] = useState(false);
+  const [sortKey, setSortKey] = useState<LedgerSortKey>("accounted_pct");
+  const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
 
   const depthCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -28,16 +46,49 @@ export function GapsView({ space, onOpenEntity }: Props) {
     return counts;
   }, [space.completeness.components]);
 
+  const coverageBuckets = useMemo(() => {
+    let high = 0;
+    let mid = 0;
+    let low = 0;
+    for (const c of space.completeness.components) {
+      if (c.accounted_pct >= 90) high++;
+      else if (c.accounted_pct >= 50) mid++;
+      else low++;
+    }
+    return { high, mid, low, total: space.completeness.components.length };
+  }, [space.completeness.components]);
+
   const filteredComponents = useMemo(() => {
     const q = ledgerQuery.trim().toLowerCase();
-    return space.completeness.components.filter((c) => {
+    const list = space.completeness.components.filter((c) => {
       if (depthFilter !== "ALL" && c.depth !== depthFilter) return false;
       if (!q) return true;
       return c.component_id.toLowerCase().includes(q) || c.depth.toLowerCase().includes(q);
     });
-  }, [space.completeness.components, ledgerQuery, depthFilter]);
+    const dir = sortDir === "asc" ? 1 : -1;
+    return [...list].sort((a, b) => {
+      if (sortKey === "accounted_pct") {
+        if (a.accounted_pct !== b.accounted_pct) return (a.accounted_pct - b.accounted_pct) * dir;
+        if (a.unpromoted_observed_edges !== b.unpromoted_observed_edges) {
+          return b.unpromoted_observed_edges - a.unpromoted_observed_edges;
+        }
+        return a.component_id.localeCompare(b.component_id);
+      }
+      if (sortKey === "unpromoted_observed_edges") {
+        if (a.unpromoted_observed_edges !== b.unpromoted_observed_edges) {
+          return (a.unpromoted_observed_edges - b.unpromoted_observed_edges) * dir;
+        }
+        return a.accounted_pct - b.accounted_pct;
+      }
+      if (sortKey === "depth") {
+        const cmp = a.depth.localeCompare(b.depth);
+        return cmp !== 0 ? cmp * dir : a.accounted_pct - b.accounted_pct;
+      }
+      return a.component_id.localeCompare(b.component_id) * dir;
+    });
+  }, [space.completeness.components, ledgerQuery, depthFilter, sortKey, sortDir]);
 
-  const DEFAULT_LEDGER_LIMIT = 12;
+  const DEFAULT_LEDGER_LIMIT = 20;
   const visibleComponents =
     ledgerExpanded || ledgerQuery.trim().length > 0 || depthFilter !== "ALL"
       ? filteredComponents
@@ -71,46 +122,121 @@ export function GapsView({ space, onOpenEntity }: Props) {
     return Math.round(sum / comps.length);
   }, [space.completeness.components]);
 
+  const toggleSort = (key: LedgerSortKey) => {
+    if (sortKey === key) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortKey(key);
+      setSortDir(key === "unpromoted_observed_edges" ? "desc" : "asc");
+    }
+  };
+
+  const renderSortIcon = (key: LedgerSortKey) => {
+    if (sortKey !== key) return null;
+    return sortDir === "asc" ? <ArrowUp size={11} /> : <ArrowDown size={11} />;
+  };
+
+  const totalComps = space.completeness.components.length;
+  const fullCount = depthCounts.get("full") ?? 0;
+  const contractCount = depthCounts.get("contract-only") ?? 0;
+  const moduleCount = depthCounts.get("module-boundary") ?? 0;
+
   return (
     <div className="studio-content" style={{ flex: 1 }}>
-      <div style={{ maxWidth: 1220, margin: "0 auto", display: "flex", flexDirection: "column", gap: 18 }}>
-        <div>
-          <h2 style={{ margin: "0 0 4px 0", fontSize: 22, fontWeight: 800, letterSpacing: "-0.02em" }}>
-            3-Axis Completeness &amp; Explicit Gaps
-          </h2>
-          <p style={{ margin: 0, fontSize: 13.5, color: "var(--text-muted)" }}>
-            Provable accounting across repositories, package roots, and code/spec surfaces. Every unknown is tracked explicitly — never invented.
-          </p>
+      <div style={{ maxWidth: 1220, margin: "0 auto", display: "flex", flexDirection: "column", gap: 16 }}>
+        <div style={{ display: "flex", alignItems: "flex-end", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
+          <div>
+            <h2 style={{ margin: "0 0 4px 0", fontSize: 20, fontWeight: 700, letterSpacing: "-0.02em" }}>
+              Completeness &amp; Gaps
+            </h2>
+            <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
+              Provable accounting across repositories, package roots, and code/spec surfaces. Every unknown is tracked explicitly.
+            </p>
+          </div>
+          <div className="pill-group">
+            <button
+              type="button"
+              className={`icon-btn ${section === "gaps" ? "active" : ""}`}
+              onClick={() => setSection("gaps")}
+            >
+              Explicit Gaps ({space.gaps.length})
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${section === "ledger" ? "active" : ""}`}
+              onClick={() => setSection("ledger")}
+            >
+              Component Ledger ({totalComps})
+            </button>
+          </div>
         </div>
 
-        {/* Scorecard Strip */}
-        <div className="stat-strip">
+        {/* Symmetric 4-up Scorecard Strip */}
+        <div className="stat-strip-4">
           <div className="stat-card">
-            <div className="stat-label">Average Accounted Coverage</div>
-            <div className="stat-value" style={{ color: avgAccounted === 100 ? "var(--emerald)" : "var(--accent)" }}>
+            <div className="stat-label">Accounted Coverage</div>
+            <div className="stat-value" style={{ color: pctColor(avgAccounted) }}>
               {avgAccounted}%
             </div>
-            <div style={{ marginTop: 8, height: 6, borderRadius: 99, background: "var(--surface-muted)", overflow: "hidden" }}>
-              <div
-                style={{
-                  width: `${avgAccounted}%`,
-                  height: "100%",
-                  background: avgAccounted === 100 ? "#10b981" : "#4f46e5",
-                  borderRadius: 99,
-                }}
-              />
+            <div
+              style={{
+                marginTop: 8,
+                height: 6,
+                borderRadius: 99,
+                background: "var(--surface-muted)",
+                overflow: "hidden",
+                display: "flex",
+                gap: 1,
+              }}
+              title={`${coverageBuckets.high} ≥90% · ${coverageBuckets.mid} 50–89% · ${coverageBuckets.low} <50%`}
+            >
+              {coverageBuckets.total > 0 && (
+                <>
+                  {coverageBuckets.high > 0 && (
+                    <div style={{ width: `${(coverageBuckets.high / coverageBuckets.total) * 100}%`, background: "var(--emerald)" }} />
+                  )}
+                  {coverageBuckets.mid > 0 && (
+                    <div style={{ width: `${(coverageBuckets.mid / coverageBuckets.total) * 100}%`, background: "var(--amber)" }} />
+                  )}
+                  {coverageBuckets.low > 0 && (
+                    <div style={{ width: `${(coverageBuckets.low / coverageBuckets.total) * 100}%`, background: "var(--rose)" }} />
+                  )}
+                </>
+              )}
+            </div>
+            <div style={{ marginTop: 6, fontSize: 11, color: "var(--text-faint)", fontVariantNumeric: "tabular-nums" }}>
+              {coverageBuckets.high} high · {coverageBuckets.mid} partial · {coverageBuckets.low} low
             </div>
           </div>
 
           <div className="stat-card">
-            <div className="stat-label">Modeling Depth</div>
-            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
-              <span className="badge emerald">Full: {space.completeness.summary.full_depth}</span>
-              <span className="badge indigo">Contract: {space.completeness.summary.contract_only_depth}</span>
-              {(depthCounts.get("module-boundary") ?? 0) > 0 && (
-                <span className="badge teal">Module: {depthCounts.get("module-boundary")}</span>
+            <div className="stat-label">Component Depth</div>
+            <div className="stat-value" style={{ color: "var(--text)" }}>
+              {totalComps}
+            </div>
+            <div
+              style={{
+                marginTop: 8,
+                height: 6,
+                borderRadius: 99,
+                background: "var(--surface-muted)",
+                overflow: "hidden",
+                display: "flex",
+                gap: 1,
+              }}
+              title={`Full: ${fullCount} · Contract: ${contractCount} · Module: ${moduleCount}`}
+            >
+              {totalComps > 0 && (
+                <>
+                  {fullCount > 0 && <div style={{ width: `${(fullCount / totalComps) * 100}%`, background: "var(--emerald)" }} />}
+                  {contractCount > 0 && <div style={{ width: `${(contractCount / totalComps) * 100}%`, background: "var(--accent)" }} />}
+                  {moduleCount > 0 && <div style={{ width: `${(moduleCount / totalComps) * 100}%`, background: "var(--teal)" }} />}
+                </>
               )}
-              <span className="badge amber">Stubs: {space.completeness.summary.stub_systems}</span>
+            </div>
+            <div style={{ marginTop: 6, fontSize: 11, color: "var(--text-faint)", fontVariantNumeric: "tabular-nums" }}>
+              {fullCount} full · {contractCount} contract{moduleCount > 0 ? ` · ${moduleCount} module` : ""}
+              {space.completeness.summary.stub_systems > 0 && ` · ${space.completeness.summary.stub_systems} stub sys`}
             </div>
           </div>
 
@@ -122,6 +248,11 @@ export function GapsView({ space, onOpenEntity }: Props) {
             >
               {space.completeness.summary.total_unaccounted_surfaces}
             </div>
+            <div style={{ marginTop: 6, fontSize: 11, color: "var(--text-faint)" }}>
+              {space.completeness.summary.total_unaccounted_surfaces === 0
+                ? "All scanned surfaces modeled"
+                : "Routes, jobs, or handlers pending review"}
+            </div>
           </div>
 
           <div className="stat-card">
@@ -132,214 +263,280 @@ export function GapsView({ space, onOpenEntity }: Props) {
             >
               {space.gaps.length}
             </div>
+            <div style={{ marginTop: 6, fontSize: 11, color: "var(--text-faint)" }}>
+              {kinds.length > 0 ? `Top: ${kinds[0]![0]} (${kinds[0]![1]})` : "Zero open gaps"}
+            </div>
           </div>
         </div>
 
-        {/* Component Coverage Ledger */}
-        <div className="section-card">
-          <div
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 10,
-              flexWrap: "wrap",
-              marginBottom: 12,
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <div className="section-title" style={{ margin: 0 }}>
-                Component Accounting Ledger ({filteredComponents.length}
-                {filteredComponents.length !== space.completeness.components.length
-                  ? ` of ${space.completeness.components.length}`
-                  : ""})
-              </div>
-              {depthCounts.size > 1 && (
-                <div className="pill-group" style={{ boxShadow: "none" }}>
-                  <button
-                    className={`icon-btn ${depthFilter === "ALL" ? "active" : ""}`}
-                    onClick={() => setDepthFilter("ALL")}
-                  >
-                    All ({space.completeness.components.length})
-                  </button>
-                  {[...depthCounts.entries()].map(([depth, cnt]) => (
-                    <button
-                      key={depth}
-                      className={`icon-btn ${depthFilter === depth ? "active" : ""}`}
-                      onClick={() => setDepthFilter(depth)}
-                    >
-                      {depth} ({cnt})
+        {/* Active Tab: Explicit Gaps Triage Queue */}
+        {section === "gaps" && (
+          <div className="section-card" style={{ padding: 0, overflow: "hidden" }}>
+            <div
+              style={{
+                padding: "10px 14px",
+                background: "var(--surface-elevated)",
+                borderBottom: "1px solid var(--border)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span className="section-title" style={{ margin: 0 }}>Explicit Gaps ({filteredGaps.length})</span>
+                {kinds.length > 0 && (
+                  <div className="pill-group" style={{ boxShadow: "none" }}>
+                    <button className={`icon-btn ${kindFilter === "ALL" ? "active" : ""}`} onClick={() => setKindFilter("ALL")}>
+                      All ({space.gaps.length})
                     </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {space.completeness.components.length > DEFAULT_LEDGER_LIMIT && (
-              <div style={{ position: "relative", minWidth: 200 }}>
-                <Search size={13} style={{ position: "absolute", left: 9, top: 10, color: "var(--text-faint)" }} />
-                <input
-                  className="search-input"
-                  style={{ width: "100%", paddingLeft: 28, height: 32 }}
-                  placeholder="Filter components…"
-                  value={ledgerQuery}
-                  onChange={(e) => setLedgerQuery(e.target.value)}
-                />
-              </div>
-            )}
-          </div>
-
-          {visibleComponents.length === 0 ? (
-            <div style={{ fontSize: 13, color: "var(--text-faint)" }}>
-              {space.completeness.components.length === 0
-                ? "No components registered in this space yet."
-                : "No components match the current filter."}
-            </div>
-          ) : (
-            <>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(340px, 1fr))", gap: 10 }}>
-                {visibleComponents.map((c) => (
-                  <div
-                    key={c.component_id}
-                    style={{
-                      padding: "10px 12px",
-                      border: "1px solid var(--border)",
-                      borderRadius: 8,
-                      background: "var(--bg)",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: 8,
-                    }}
-                  >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <EntityLink id={c.component_id} onOpen={(id) => onOpenEntity(id)} />
-                      <div style={{ display: "flex", gap: 5 }}>
-                        <span className="badge indigo">{c.depth}</span>
-                        <span className={`badge ${c.accounted_pct === 100 ? "emerald" : "amber"}`}>{c.accounted_pct}%</span>
-                      </div>
-                    </div>
-                    <div style={{ height: 5, borderRadius: 99, background: "var(--surface-muted)", overflow: "hidden" }}>
-                      <div
-                        style={{
-                          width: `${c.accounted_pct}%`,
-                          height: "100%",
-                          background: c.accounted_pct === 100 ? "#10b981" : "#f59e0b",
-                          borderRadius: 99,
-                        }}
-                      />
-                    </div>
-                  </div>
-                ))}
-              </div>
-              {filteredComponents.length > DEFAULT_LEDGER_LIMIT && !ledgerQuery.trim() && depthFilter === "ALL" && (
-                <div style={{ marginTop: 12, display: "flex", justifyContent: "center" }}>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => setLedgerExpanded((v) => !v)}
-                  >
-                    {ledgerExpanded
-                      ? `Show fewer (${DEFAULT_LEDGER_LIMIT})`
-                      : `Show all ${filteredComponents.length} components`}
-                  </button>
-                </div>
-              )}
-            </>
-          )}
-        </div>
-
-        {/* Filterable Gaps Triage Queue */}
-        <div className="section-card" style={{ padding: 0, overflow: "hidden" }}>
-          <div
-            style={{
-              padding: "12px 16px",
-              background: "var(--bg)",
-              borderBottom: "1px solid var(--border)",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 12,
-              flexWrap: "wrap",
-            }}
-          >
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <span className="section-title" style={{ margin: 0 }}>Explicit Gaps ({filteredGaps.length})</span>
-              {kinds.length > 0 && (
-                <div className="pill-group" style={{ boxShadow: "none" }}>
-                  <button className={`icon-btn ${kindFilter === "ALL" ? "active" : ""}`} onClick={() => setKindFilter("ALL")}>
-                    All ({space.gaps.length})
-                  </button>
-                  {kinds.map(([k, cnt]) => (
-                    <button
-                      key={k}
-                      className={`icon-btn ${kindFilter === k ? "active" : ""}`}
-                      onClick={() => setKindFilter(k)}
-                    >
-                      {k} ({cnt})
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {space.gaps.length > 0 && (
-              <div style={{ position: "relative", minWidth: 220 }}>
-                <Search size={13} style={{ position: "absolute", left: 9, top: 10, color: "var(--text-faint)" }} />
-                <input
-                  className="search-input"
-                  style={{ width: "100%", paddingLeft: 28, height: 32 }}
-                  placeholder="Filter gaps…"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                />
-              </div>
-            )}
-          </div>
-
-          {filteredGaps.length === 0 ? (
-            <div style={{ padding: 18, display: "flex", alignItems: "center", gap: 8, color: "var(--emerald)", fontSize: 13.5, fontWeight: 600 }}>
-              <CheckCircle2 size={16} />
-              {space.gaps.length === 0
-                ? "Zero open model gaps — 100% of scanned surfaces and owners are accounted for."
-                : "No gaps match the current filter."}
-            </div>
-          ) : (
-            <table className="gw-table">
-              <thead>
-                <tr>
-                  <th>Kind</th>
-                  <th>Entity</th>
-                  <th>Detail</th>
-                  <th style={{ textAlign: "right" }}>Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredGaps.map((g, i) => (
-                  <tr key={i}>
-                    <td>
-                      <span className="badge amber">
-                        <AlertTriangle size={11} /> {g.kind}
-                      </span>
-                    </td>
-                    <td>
-                      <EntityLink id={g.entity_id} variant="neutral" onOpen={(id) => onOpenEntity(id)} />
-                    </td>
-                    <td style={{ color: "var(--text-muted)" }}>{g.detail}</td>
-                    <td style={{ textAlign: "right" }}>
+                    {kinds.map(([k, cnt]) => (
                       <button
-                        className="secondary-btn"
-                        style={{ padding: "4px 9px", fontSize: 11.5 }}
-                        onClick={() => onOpenEntity(g.entity_id, g.kind.includes("surface") ? "code" : undefined)}
+                        key={k}
+                        className={`icon-btn ${kindFilter === k ? "active" : ""}`}
+                        onClick={() => setKindFilter(k)}
                       >
-                        Inspect <ArrowRight size={12} />
+                        {k} ({cnt})
                       </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-        </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {space.gaps.length > 0 && (
+                <div style={{ position: "relative", minWidth: 210 }}>
+                  <Search size={13} style={{ position: "absolute", left: 9, top: 8.5, color: "var(--text-faint)" }} />
+                  <input
+                    className="search-input"
+                    style={{ width: "100%", paddingLeft: 28, height: 30 }}
+                    placeholder="Filter gaps…"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+
+            {filteredGaps.length === 0 ? (
+              <div style={{ padding: 18, display: "flex", alignItems: "center", gap: 8, color: "var(--emerald)", fontSize: 13, fontWeight: 600 }}>
+                <CheckCircle2 size={16} />
+                {space.gaps.length === 0
+                  ? "Zero open model gaps — 100% of scanned surfaces and owners are accounted for."
+                  : "No gaps match the current filter."}
+              </div>
+            ) : (
+              <div style={{ overflowX: "auto" }}>
+                <table className="gw-table">
+                  <thead>
+                    <tr>
+                      <th>Kind</th>
+                      <th>Entity</th>
+                      <th>Detail</th>
+                      <th style={{ textAlign: "right" }}>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredGaps.map((g, i) => (
+                      <tr key={i}>
+                        <td>
+                          <span className="badge amber">
+                            <AlertTriangle size={11} /> {g.kind}
+                          </span>
+                        </td>
+                        <td>
+                          <EntityLink id={g.entity_id} variant="neutral" onOpen={(id) => onOpenEntity(id)} />
+                        </td>
+                        <td style={{ color: "var(--text-muted)" }}>{g.detail}</td>
+                        <td style={{ textAlign: "right" }}>
+                          <button
+                            className="secondary-btn"
+                            style={{ padding: "4px 9px", fontSize: 11.5 }}
+                            onClick={() => onOpenEntity(g.entity_id, g.kind.includes("surface") ? "code" : undefined)}
+                          >
+                            Inspect <ArrowRight size={12} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Active Tab: Worst-First Sortable Component Ledger */}
+        {section === "ledger" && (
+          <div className="section-card" style={{ padding: 0, overflow: "hidden" }}>
+            <div
+              style={{
+                padding: "10px 14px",
+                background: "var(--surface-elevated)",
+                borderBottom: "1px solid var(--border)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span className="section-title" style={{ margin: 0 }}>
+                  Component Ledger ({filteredComponents.length}
+                  {filteredComponents.length !== totalComps ? ` of ${totalComps}` : ""})
+                </span>
+                {depthCounts.size > 1 && (
+                  <div className="pill-group" style={{ boxShadow: "none" }}>
+                    <button
+                      className={`icon-btn ${depthFilter === "ALL" ? "active" : ""}`}
+                      onClick={() => setDepthFilter("ALL")}
+                    >
+                      All ({totalComps})
+                    </button>
+                    {[...depthCounts.entries()].map(([depth, cnt]) => (
+                      <button
+                        key={depth}
+                        className={`icon-btn ${depthFilter === depth ? "active" : ""}`}
+                        onClick={() => setDepthFilter(depth)}
+                      >
+                        {depth} ({cnt})
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {totalComps > 0 && (
+                <div style={{ position: "relative", minWidth: 210 }}>
+                  <Search size={13} style={{ position: "absolute", left: 9, top: 8.5, color: "var(--text-faint)" }} />
+                  <input
+                    className="search-input"
+                    style={{ width: "100%", paddingLeft: 28, height: 30 }}
+                    placeholder="Filter components…"
+                    value={ledgerQuery}
+                    onChange={(e) => setLedgerQuery(e.target.value)}
+                  />
+                </div>
+              )}
+            </div>
+
+            {visibleComponents.length === 0 ? (
+              <div style={{ padding: 18, fontSize: 13, color: "var(--text-faint)" }}>
+                {totalComps === 0
+                  ? "No components registered in this space yet."
+                  : "No components match the current filter."}
+              </div>
+            ) : (
+              <>
+                <div style={{ overflowX: "auto" }}>
+                  <table className="gw-table">
+                    <thead>
+                      <tr>
+                        <th>
+                          <button
+                            type="button"
+                            onClick={() => toggleSort("component_id")}
+                            style={{ all: "unset", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}
+                          >
+                            Component {renderSortIcon("component_id")}
+                          </button>
+                        </th>
+                        <th>
+                          <button
+                            type="button"
+                            onClick={() => toggleSort("depth")}
+                            style={{ all: "unset", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}
+                          >
+                            Depth {renderSortIcon("depth")}
+                          </button>
+                        </th>
+                        <th style={{ width: 200 }}>
+                          <button
+                            type="button"
+                            onClick={() => toggleSort("accounted_pct")}
+                            style={{ all: "unset", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}
+                          >
+                            Accounted {renderSortIcon("accounted_pct")}
+                          </button>
+                        </th>
+                        <th style={{ textAlign: "right" }}>
+                          <button
+                            type="button"
+                            onClick={() => toggleSort("unpromoted_observed_edges")}
+                            style={{ all: "unset", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4 }}
+                          >
+                            Unpromoted {renderSortIcon("unpromoted_observed_edges")}
+                          </button>
+                        </th>
+                        <th style={{ textAlign: "right" }}>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {visibleComponents.map((c) => (
+                        <tr key={c.component_id}>
+                          <td>
+                            <EntityLink id={c.component_id} onOpen={(id) => onOpenEntity(id)} />
+                          </td>
+                          <td>
+                            <span className={`badge ${c.depth === "full" ? "emerald" : c.depth === "module-boundary" ? "teal" : "indigo"}`}>
+                              {c.depth}
+                            </span>
+                          </td>
+                          <td>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              <div style={{ flex: 1, height: 5, borderRadius: 99, background: "var(--surface-muted)", overflow: "hidden" }}>
+                                <div
+                                  style={{
+                                    width: `${c.accounted_pct}%`,
+                                    height: "100%",
+                                    background: pctColor(c.accounted_pct),
+                                    borderRadius: 99,
+                                  }}
+                                />
+                              </div>
+                              <span
+                                className={`badge ${pctTone(c.accounted_pct)}`}
+                                style={{ minWidth: 42, justifyContent: "center", fontVariantNumeric: "tabular-nums" }}
+                              >
+                                {c.accounted_pct}%
+                              </span>
+                            </div>
+                          </td>
+                          <td style={{ textAlign: "right", fontVariantNumeric: "tabular-nums", color: c.unpromoted_observed_edges > 0 ? "var(--amber)" : "var(--text-faint)", fontWeight: c.unpromoted_observed_edges > 0 ? 600 : 400 }}>
+                            {c.unpromoted_observed_edges}
+                          </td>
+                          <td style={{ textAlign: "right" }}>
+                            <button
+                              className="secondary-btn"
+                              style={{ padding: "4px 9px", fontSize: 11.5 }}
+                              onClick={() => onOpenEntity(c.component_id, c.accounted_pct < 100 ? "code" : undefined)}
+                            >
+                              Inspect <ArrowRight size={12} />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                {filteredComponents.length > DEFAULT_LEDGER_LIMIT && !ledgerQuery.trim() && depthFilter === "ALL" && (
+                  <div style={{ padding: 10, borderTop: "1px solid var(--border)", display: "flex", justifyContent: "center" }}>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => setLedgerExpanded((v) => !v)}
+                    >
+                      {ledgerExpanded
+                        ? `Show top ${DEFAULT_LEDGER_LIMIT} (lowest coverage)`
+                        : `Show all ${filteredComponents.length} components`}
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

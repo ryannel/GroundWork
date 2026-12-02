@@ -60,6 +60,16 @@ interface Props {
   style?: React.CSSProperties;
   /** Optional className for container */
   className?: string;
+  /** Called when the user clicks empty canvas background without dragging */
+  onBackgroundClick?: () => void;
+  /** Called when the pointer moves across elements inside the canvas container */
+  onMouseOver?: React.MouseEventHandler<HTMLDivElement>;
+  /** Called when the pointer leaves the canvas container */
+  onMouseLeave?: () => void;
+  /** Called when the user pans or zooms the viewport */
+  onPanOrZoom?: () => void;
+  /** Called whenever zoom changes (use a stable callback that only updates state on threshold crossings) */
+  onZoomChange?: (zoom: number) => void;
   /** Content rendered inside the transformed `<g>` of the SVG, OR render prop receiving transform */
   children: ReactNode | ((transform: { x: number; y: number; zoom: number }) => ReactNode);
   /** Optional SVG `<defs>` placed in the root SVG */
@@ -91,6 +101,11 @@ export function InteractiveViewport({
   focusTarget,
   style,
   className = "",
+  onBackgroundClick,
+  onMouseOver,
+  onMouseLeave,
+  onPanOrZoom,
+  onZoomChange,
   children,
   svgDefs,
 }: Props) {
@@ -103,14 +118,21 @@ export function InteractiveViewport({
   // Ref updated synchronously on every gesture so rapid 120Hz trackpad/wheel events never read stale state
   const transformRef = useRef({ x: 32, y: 32, zoom: 1 });
 
-  const commitView = useCallback((next: { x: number; y: number; zoom: number }) => {
-    transformRef.current = next;
-    setView(next);
-  }, []);
+  const commitView = useCallback(
+    (next: { x: number; y: number; zoom: number }) => {
+      const zoomChanged = next.zoom !== transformRef.current.zoom;
+      transformRef.current = next;
+      setView(next);
+      if (zoomChanged) onZoomChange?.(next.zoom);
+    },
+    [onZoomChange],
+  );
 
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchStartRef = useRef<{ dist: number; zoom: number; midX: number; midY: number; panX: number; panY: number } | null>(null);
   const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const dragMovedRef = useRef(false);
+  const wasPinchRef = useRef(false);
 
   const clampZoom = useCallback((z: number) => Math.max(minZoom, Math.min(maxZoom, z)), [minZoom, maxZoom]);
 
@@ -170,6 +192,9 @@ export function InteractiveViewport({
     return () => window.removeEventListener("keydown", onKey);
   }, [isFullscreen]);
 
+  const onPanOrZoomRef = useRef(onPanOrZoom);
+  onPanOrZoomRef.current = onPanOrZoom;
+
   // Native non-passive wheel & Safari gesture listeners for rock-solid MacBook trackpad ergonomics!
   useEffect(() => {
     const el = containerRef.current;
@@ -177,6 +202,7 @@ export function InteractiveViewport({
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      onPanOrZoomRef.current?.();
       // macOS trackpad pinch sends wheel events with ctrlKey === true!
       // Cmd/Ctrl + mouse wheel also zooms around cursor.
       if (e.ctrlKey || e.metaKey) {
@@ -194,17 +220,34 @@ export function InteractiveViewport({
       }
     };
 
-    const preventGesture = (e: Event) => {
+    let gestureBaseZoom = 1;
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+      gestureBaseZoom = transformRef.current.zoom;
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      const ge = e as Event & { scale?: number; clientX?: number; clientY?: number };
+      if (typeof ge.scale === "number" && ge.scale > 0) {
+        const rect = el.getBoundingClientRect();
+        const cx = typeof ge.clientX === "number" ? ge.clientX : rect.left + rect.width / 2;
+        const cy = typeof ge.clientY === "number" ? ge.clientY : rect.top + rect.height / 2;
+        zoomAroundPoint(cx, cy, gestureBaseZoom * ge.scale);
+      }
+    };
+    const onGestureEnd = (e: Event) => {
       e.preventDefault();
     };
 
     el.addEventListener("wheel", onWheel, { passive: false });
-    el.addEventListener("gesturestart", preventGesture, { passive: false });
-    el.addEventListener("gesturechange", preventGesture, { passive: false });
+    el.addEventListener("gesturestart", onGestureStart, { passive: false });
+    el.addEventListener("gesturechange", onGestureChange, { passive: false });
+    el.addEventListener("gestureend", onGestureEnd, { passive: false });
     return () => {
       el.removeEventListener("wheel", onWheel);
-      el.removeEventListener("gesturestart", preventGesture);
-      el.removeEventListener("gesturechange", preventGesture);
+      el.removeEventListener("gesturestart", onGestureStart);
+      el.removeEventListener("gesturechange", onGestureChange);
+      el.removeEventListener("gestureend", onGestureEnd);
     };
   }, [zoomAroundPoint, commitView, isFullscreen]);
 
@@ -220,6 +263,9 @@ export function InteractiveViewport({
 
     if (pointersRef.current.size === 1) {
       setIsPanning(true);
+      onPanOrZoomRef.current?.();
+      dragMovedRef.current = false;
+      wasPinchRef.current = false;
       dragStartRef.current = {
         x: e.clientX,
         y: e.clientY,
@@ -228,6 +274,7 @@ export function InteractiveViewport({
       };
       pinchStartRef.current = null;
     } else if (pointersRef.current.size === 2) {
+      wasPinchRef.current = true;
       const [p1, p2] = [...pointersRef.current.values()];
       if (p1 && p2) {
         const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y) || 1;
@@ -269,6 +316,9 @@ export function InteractiveViewport({
       });
     } else if (pointersRef.current.size === 1 && dragStartRef.current) {
       const start = dragStartRef.current;
+      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5) {
+        dragMovedRef.current = true;
+      }
       commitView({
         x: start.panX + (e.clientX - start.x),
         y: start.panY + (e.clientY - start.y),
@@ -278,11 +328,23 @@ export function InteractiveViewport({
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
+    const start = dragStartRef.current;
+    const isClick =
+      e.type === "pointerup" &&
+      pointersRef.current.size === 1 &&
+      start !== null &&
+      !dragMovedRef.current &&
+      !wasPinchRef.current &&
+      Math.hypot(e.clientX - start.x, e.clientY - start.y) <= 5;
+
     pointersRef.current.delete(e.pointerId);
     if (pointersRef.current.size < 2) pinchStartRef.current = null;
     if (pointersRef.current.size === 0) {
       setIsPanning(false);
       dragStartRef.current = null;
+      if (isClick) {
+        onBackgroundClick?.();
+      }
     } else if (pointersRef.current.size === 1) {
       const [rem] = [...pointersRef.current.values()];
       if (rem) {
@@ -377,6 +439,8 @@ export function InteractiveViewport({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
+      onMouseOver={onMouseOver}
+      onMouseLeave={onMouseLeave}
       onDoubleClick={(e) => {
         if ((e.target as HTMLElement).closest("[data-no-pan], .node-card, .canvas-toolbar, .canvas-legend, .canvas-minimap, button, input, select")) return;
         fitToView();
@@ -391,12 +455,30 @@ export function InteractiveViewport({
         </div>
       </div>
 
-      <svg width="100%" height="100%" style={{ display: "block" }}>
-        {svgDefs}
-        <g transform={`translate(${panX}, ${panY}) scale(${zoom})`}>
-          {typeof children === "function" ? children({ x: panX, y: panY, zoom }) : children}
-        </g>
-      </svg>
+      <div
+        className="canvas-stage"
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          width: Math.max(1, Math.ceil(bounds.minX + bounds.width + 200)),
+          height: Math.max(1, Math.ceil(bounds.minY + bounds.height + 200)),
+          transform: `translate3d(${panX}px, ${panY}px, 0) scale(${zoom})`,
+          transformOrigin: "0 0",
+          willChange: "transform",
+        }}
+      >
+        <svg
+          width="100%"
+          height="100%"
+          style={{ display: "block", overflow: "visible" }}
+        >
+          {svgDefs}
+          <g>
+            {typeof children === "function" ? children({ x: panX, y: panY, zoom }) : children}
+          </g>
+        </svg>
+      </div>
 
       <div className="canvas-bottom-left" data-no-pan>
         <div className="pill-group">
@@ -484,11 +566,12 @@ export function InteractiveViewport({
                 y={Math.max(1, Math.min(minimapH - 8, vy))}
                 width={Math.max(10, Math.min(minimapW - 2, vw))}
                 height={Math.max(10, Math.min(minimapH - 2, vh))}
-                rx={2}
+                rx={3}
                 fill="var(--accent)"
-                fillOpacity={0.14}
+                fillOpacity={0.08}
                 stroke="var(--accent)"
-                strokeWidth={1.5}
+                strokeOpacity={0.65}
+                strokeWidth={1.25}
               />
             </svg>
           </div>

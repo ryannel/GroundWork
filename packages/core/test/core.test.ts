@@ -852,4 +852,186 @@ describe("packages/core", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("matches outbound calls through a single non-version APIM/gateway prefix segment to a unique target route", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-apim-prefix-"));
+    try {
+      const write = (rel: string, text: string) => {
+        const full = path.join(tmpDir, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, text);
+      };
+      write("workspace.yaml", "schema_version: 1\nid: ws\nname: WS\nrepos:\n  orders:\n    path: ./orders\n  leads:\n    path: ./leads\n");
+      write("systems/ecom/system.yaml", "id: ecom\nname: Ecom\npurpose: Ecom\nmapped: true\nhomes:\n  orders:\n    repo: orders\n");
+      write("systems/ecom/components/orders/component.yaml", "id: orders\nname: Orders\nkind: service\ndoes: Orders\nhome: orders\n");
+      write("systems/ecom/components/orders/contracts.yaml", "interfaces: []\n");
+      write("systems/ecom/components/orders/handlers.yaml", "handlers: []\n");
+      write("systems/leads/system.yaml", "id: leads\nname: Leads\npurpose: Leads\nmapped: true\nhomes:\n  leads:\n    repo: leads\n");
+      write("systems/leads/components/leads-api/component.yaml", "id: leads-api\nname: Leads API\nkind: service\ndoes: Leads\nhome: leads\n");
+      write(
+        "systems/leads/components/leads-api/contracts.yaml",
+        "interfaces:\n  - id: rest\n    kind: rest\n    known_from: implementation\n    entries:\n      - id: post-createlead\n        method: POST\n        path: /createlead\n        summary: Create lead\n",
+      );
+      write("systems/leads/components/leads-api/handlers.yaml", "handlers: []\n");
+      write(
+        "evidence/orders/repository.json",
+        JSON.stringify({ schema_version: 1, repo_name: "orders", commit: "a", branch: "main", dirty: false, scanned_at: "2026-01-01T00:00:00Z", package_roots: [{ path: ".", language: "java", frameworks: [] }] }),
+      );
+      write(
+        "evidence/orders/inventory.json",
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "orders",
+          commit: "a",
+          scanned_at: "2026-01-01T00:00:00Z",
+          surfaces: [
+            {
+              surface_id: "outbound:POST:/wffm/createlead@src/LeadsApiClient.java#L40",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "source_heuristic",
+              extractor: "spring-webclient",
+              package_root: ".",
+              file: "src/LeadsApiClient.java",
+              details: { method: "POST", path: "/wffm/createlead" },
+            },
+          ],
+          cross_checks: [],
+          summary: { total_surfaces: 1, by_kind: { outbound_call: 1 }, by_denominator: { declarative_spec: 0, source_heuristic: 1, infra_manifest: 0 }, by_package: { ".": 1 } },
+        }),
+      );
+
+      const space = loadSpace(tmpDir);
+      const errors = buildIndex(space).problems.filter((p) => p.code === "unmodeled_connection");
+      expect(errors).toHaveLength(1);
+      expect(errors[0]!.entity_id).toBe("service:orders");
+      expect(errors[0]!.message).toContain("service:leads-api");
+      expect(errors[0]!.message).toContain("POST /createlead");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("matches decimal API versions (v64.0) and parameterized SObject template routes across services", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-sf-version-match-"));
+    try {
+      const write = (rel: string, text: string) => {
+        const full = path.join(tmpDir, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, text);
+      };
+      write("workspace.yaml", "schema_version: 1\nid: ws\nname: WS\nrepos:\n  leads:\n    path: ./leads\n  sf:\n    path: ./sf\n");
+      write("systems/crm/system.yaml", "id: crm\nname: CRM\npurpose: CRM\nmapped: true\nhomes:\n  leads:\n    repo: leads\n  sf:\n    repo: sf\n");
+      write("systems/crm/components/leads/component.yaml", "id: leads\nname: Leads\nkind: service\ndoes: Leads\nhome: leads\n");
+      write("systems/crm/components/leads/contracts.yaml", "interfaces: []\n");
+      write("systems/crm/components/sf/component.yaml", "id: sf\nname: SF\nkind: service\ndoes: SF\nhome: sf\n");
+      write(
+        "systems/crm/components/sf/contracts.yaml",
+        [
+          "interfaces:",
+          "  - id: rest",
+          "    kind: rest",
+          "    known_from: implementation",
+          "    entries:",
+          "      - id: post-composite",
+          "        method: POST",
+          "        path: /services/data/v{version}/composite",
+          "      - id: post-sobject",
+          "        method: POST",
+          "        path: /services/data/v{version}/sobjects/{sobject}",
+        ].join("\n") + "\n",
+      );
+      write(
+        "evidence/leads/repository.json",
+        JSON.stringify({ schema_version: 1, repo_name: "leads", commit: "a", scanned_at: "2026-01-01T00:00:00Z", package_roots: [{ path: ".", language: "csharp" }] }),
+      );
+      write(
+        "evidence/leads/inventory.json",
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "leads",
+          commit: "a",
+          scanned_at: "2026-01-01T00:00:00Z",
+          surfaces: [
+            {
+              surface_id: "outbound:POST:/services/data/v64.0/composite@SalesforceClient.cs#L10",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "source_heuristic",
+              extractor: "csharp-httpclient",
+              package_root: ".",
+              file: "SalesforceClient.cs",
+              details: { method: "POST", path: "/services/data/v64.0/composite" },
+            },
+            {
+              surface_id: "outbound:POST:/services/data/v48.0/sobjects/Lead@ApacClient.cs#L20",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "source_heuristic",
+              extractor: "csharp-httpclient",
+              package_root: ".",
+              file: "ApacClient.cs",
+              details: { method: "POST", path: "/services/data/v48.0/sobjects/Lead" },
+            },
+          ],
+          cross_checks: [],
+          summary: { total_surfaces: 2, by_kind: { outbound_call: 2 }, by_denominator: { declarative_spec: 0, source_heuristic: 2, infra_manifest: 0 }, by_package: { ".": 2 } },
+        }),
+      );
+
+      const space = loadSpace(tmpDir);
+      const errors = buildIndex(space).problems.filter((p) => p.code === "unmodeled_connection");
+      expect(errors).toHaveLength(2);
+      expect(errors.some((e) => e.message.includes("service:sf") && e.message.includes("post-composite"))).toBe(true);
+      expect(errors.some((e) => e.message.includes("service:sf") && e.message.includes("post-sobject"))).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("only emits missing_schema gaps for dangling declared schema refs, not endpoints without authored schemas", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-missing-schema-"));
+    try {
+      const write = (rel: string, text: string) => {
+        const full = path.join(tmpDir, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, text);
+      };
+      write("workspace.yaml", "schema_version: 1\nid: ws\nname: WS\nrepos:\n  api:\n    path: ./api\n");
+      write("systems/core/system.yaml", "id: core\nname: Core\npurpose: Core\nmapped: true\nhomes:\n  api:\n    repo: api\n");
+      write("systems/core/components/api/component.yaml", "id: api\nname: API\nkind: service\ndoes: API\nhome: api\n");
+      write(
+        "systems/core/components/api/contracts.yaml",
+        [
+          "schemas:",
+          "  - id: schema:api/ok",
+          "    name: Ok",
+          "    fields: [{ name: id, type: string }]",
+          "interfaces:",
+          "  - id: rest",
+          "    kind: rest",
+          "    known_from: implementation",
+          "    entries:",
+          "      - id: get-no-schema",
+          "        method: GET",
+          "        path: /health",
+          "      - id: get-valid-schema",
+          "        method: GET",
+          "        path: /ok",
+          "        response: schema:api/ok",
+          "      - id: post-dangling-schema",
+          "        method: POST",
+          "        path: /broken",
+          "        request: schema:api/does-not-exist",
+        ].join("\n") + "\n",
+      );
+      write("systems/core/components/api/handlers.yaml", "handlers: []\n");
+
+      const gaps = buildIndex(loadSpace(tmpDir)).gaps.filter((g) => g.kind === "missing_schema");
+      expect(gaps).toHaveLength(1);
+      expect(gaps[0]!.entity_id).toBe("endpoint:api/post-dangling-schema");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

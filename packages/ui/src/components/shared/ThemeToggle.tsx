@@ -1,5 +1,5 @@
-import { Monitor, Moon, Sun } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Check, Monitor, Moon, Sun } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 
 export type ThemePreference = "light" | "dark" | "system";
 
@@ -53,32 +53,73 @@ export function useTheme() {
 }
 
 /**
- * Crisp 3-way segmented theme control (Light | Dark | System) modeled after Linear / Vercel / Raycast.
+ * Compact single-button theme menu with explicit Light / Dark / System choices.
  */
 export function ThemeToggle() {
   const { preference, setPreference } = useTheme();
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [open]);
 
   const options: Array<{ id: ThemePreference; label: string; icon: React.ReactNode }> = [
-    { id: "light", label: "Light theme", icon: <Sun size={13} /> },
-    { id: "dark", label: "Dark theme", icon: <Moon size={13} /> },
-    { id: "system", label: "System theme", icon: <Monitor size={13} /> },
+    { id: "light", label: "Light", icon: <Sun size={13} /> },
+    { id: "dark", label: "Dark", icon: <Moon size={13} /> },
+    { id: "system", label: "System", icon: <Monitor size={13} /> },
   ];
 
+  const current = options.find((o) => o.id === preference) ?? options[2]!;
+
   return (
-    <div className="theme-switcher" role="group" aria-label="Theme">
-      {options.map((opt) => (
-        <button
-          key={opt.id}
-          type="button"
-          className={`theme-btn ${preference === opt.id ? "active" : ""}`}
-          onClick={() => setPreference(opt.id)}
-          title={opt.label}
-          aria-label={opt.label}
-          aria-pressed={preference === opt.id}
-        >
-          {opt.icon}
-        </button>
-      ))}
+    <div className="popover-anchor" ref={rootRef}>
+      <button
+        type="button"
+        className={`theme-trigger ${open ? "active" : ""}`}
+        onClick={() => setOpen((v) => !v)}
+        title={`Theme: ${current.label}`}
+        aria-label={`Theme: ${current.label}`}
+        aria-haspopup="menu"
+        aria-expanded={open}
+      >
+        {current.icon}
+      </button>
+      {open && (
+        <div className="gw-popover theme-menu" role="menu" aria-label="Theme options">
+          {options.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              role="menuitemradio"
+              aria-checked={preference === opt.id}
+              className={`gw-popover-item ${preference === opt.id ? "active" : ""}`}
+              onClick={() => {
+                setPreference(opt.id);
+                setOpen(false);
+              }}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                {opt.icon}
+                {opt.label}
+              </span>
+              {preference === opt.id && <Check size={12} />}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

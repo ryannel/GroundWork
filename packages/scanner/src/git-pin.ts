@@ -9,6 +9,7 @@ export interface GitPinInfo {
   readonly commit: string;
   readonly branch: string;
   readonly dirty: boolean;
+  readonly sparse_checkout: boolean;
   readonly submodules: readonly SubmodulePin[];
 }
 
@@ -70,6 +71,8 @@ export function readGitPin(repoDir: string): GitPinInfo {
   const branch = runGit(absDir, ["rev-parse", "--abbrev-ref", "HEAD"]) ?? "unknown";
   const remote = runGit(absDir, ["remote", "get-url", "origin"]);
   const status = runGit(absDir, ["status", "--porcelain"]) ?? "";
+  const sparseRaw = runGit(absDir, ["config", "--bool", "core.sparsecheckout"]);
+  const sparse_checkout = sparseRaw === "true";
 
   const submodules: SubmodulePin[] = [];
   for (const sm of parseGitmodules(absDir)) {
@@ -95,6 +98,7 @@ export function readGitPin(repoDir: string): GitPinInfo {
     commit,
     branch,
     dirty: status.length > 0,
+    sparse_checkout,
     submodules: submodules.sort((a, b) => a.path.localeCompare(b.path)),
   };
 }

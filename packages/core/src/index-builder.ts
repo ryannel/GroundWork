@@ -200,9 +200,6 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
           const label = ep.method && ep.path ? `${ep.method} ${iface.base_path ?? ""}${ep.path}` : ep.id;
           byId.set(ep.id, { id: ep.id, kind: "endpoint", name: label, system_id: sys.id, component_id: comp.id, data: ep });
           ownerOfEndpoint.set(ep.id, { componentId: comp.id, systemId: sys.id });
-          if (iface.kind === "rest" && !ep.response) {
-            gaps.push({ kind: "missing_schema", entity_id: ep.id, detail: `Endpoint ${ep.id} has no response schema` });
-          }
         }
       }
       for (const sub of comp.contracts.subscriptions ?? []) {
@@ -255,6 +252,18 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
             r.disposition !== "deferred" &&
             candidates.some((c) => Boolean(c) && matchesTriagePattern(c!, r.surface)),
         );
+
+      // Check declared schema references on endpoints (only flag dangling refs, not endpoints without authored schemas)
+      for (const iface of comp.contracts.interfaces ?? []) {
+        for (const ep of iface.entries) {
+          if (ep.request && ep.request !== "none" && !byId.has(ep.request)) {
+            gaps.push({ kind: "missing_schema", entity_id: ep.id, detail: `Endpoint ${ep.id} references unknown request schema '${ep.request}'` });
+          }
+          if (ep.response && ep.response !== "none" && !byId.has(ep.response)) {
+            gaps.push({ kind: "missing_schema", entity_id: ep.id, detail: `Endpoint ${ep.id} references unknown response schema '${ep.response}'` });
+          }
+        }
+      }
 
       // Trigger Ledger: when depth === "full" on a runtime component (service/app), every non-triaged declared trigger must have a handler
       if (depth === "full" && comp.component.kind !== "module" && sys.system.mapped !== false) {
@@ -641,7 +650,7 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
   const normalizePathForMatch = (p: string): string =>
     p
       .replace(/\/+$/, "")
-      .replace(/\/v(?:\d+|\{[^}]+\})(?=\/|$)/gi, "/v{}")
+      .replace(/\/v(?:\d+(?:\.\d+)?|\{[^}]+\})(?=\/|$)/gi, "/v{}")
       .replace(/\{[^}]+\}/g, "{}")
       .replace(/:[a-zA-Z0-9_]+/g, "{}")
       .toLowerCase() || "/";
@@ -665,6 +674,8 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
 
   const routeIndex = new Map<string, TargetRouteEntry[]>();
   const addRouteIndex = (key: string, entry: TargetRouteEntry) => {
+    // Never index Next.js/framework catch-all wildcard routes (e.g. /api/auth/{...nextauth}) as cross-service targets
+    if (entry.path.includes("{...")) return;
     const arr = routeIndex.get(key) ?? [];
     if (!arr.some((e) => e.componentId === entry.componentId)) {
       arr.push(entry);
@@ -922,11 +933,66 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
         }
 
         const normPath = normalizePathForMatch(rawPath);
+        // Never match pure-wildcard paths with zero literal segments (e.g. `/{}` or `/`) across unrelated services
+        const hasLiteralSegment = normPath
+          .split("/")
+          .some((seg) => seg.length > 0 && seg !== "{}");
         const normKey = `${method} ${normPath}`;
         // Also try stripping a single gateway/APIM prefix before /api/ (e.g. /price/api/v5/... -> /api/v5/...)
-        const strippedPath = normPath.replace(/^\/[^/]+(?=\/api\/)/, "");
+        // or a single /api prefix before /graphql (e.g. /api/graphql -> /graphql)
+        const strippedPath = normPath
+          .replace(/^\/[^/]+(?=\/api\/)/, "")
+          .replace(/^\/api(?=\/graphql(?:\/|$))/, "");
         const strippedKey = strippedPath !== normPath ? `${method} ${strippedPath}` : undefined;
-        const candidates = routeIndex.get(normKey) ?? (strippedKey ? routeIndex.get(strippedKey) : undefined);
+        // Fallback: strip a single non-version APIM/gateway prefix segment (e.g. /wffm/createlead -> /createlead)
+        // when the remaining path is specific (not a generic health/CRUD verb) and matches a unique authored endpoint.
+        const GENERIC_SINGLE_SEGMENTS = new Set([
+          "live", "ready", "health", "status", "ping", "metrics", "version",
+          "delete", "search", "find", "get", "list", "create", "update", "save", "check",
+          "login", "logout", "auth", "token", "refresh",
+        ]);
+        const gwStrippedPath = /^\/(?!v\{\}\/)(?!\{\}\/)(?!api\/)(?!health\/)(?!auth\/)[^/]+\/.+/.test(normPath)
+          ? normPath.replace(/^\/[^/]+/, "")
+          : undefined;
+        const gwSegs = gwStrippedPath ? gwStrippedPath.split("/").filter(Boolean) : [];
+        const gwIsSpecific =
+          gwSegs.some((seg) => seg !== "{}" && seg !== "v{}") &&
+          !(gwSegs.length === 1 && GENERIC_SINGLE_SEGMENTS.has(gwSegs[0]!));
+        const gwKey = gwStrippedPath && gwIsSpecific ? `${method} ${gwStrippedPath}` : undefined;
+        const gwMatches = gwKey ? routeIndex.get(gwKey)?.filter((c) => !c.surfaceId.startsWith("route:")) : undefined;
+        const uniqueGwCandidates = gwMatches && gwMatches.length === 1 ? gwMatches : undefined;
+        const matchTemplateRoute = (m: string, p: string): { key: string; entries: TargetRouteEntry[] } | undefined => {
+          const callSegs = p.split("/").filter(Boolean);
+          if (callSegs.length < 2) return undefined;
+          for (const [rKey, entries] of routeIndex.entries()) {
+            if (!rKey.startsWith(`${m} `)) continue;
+            const rPath = rKey.slice(m.length + 1);
+            if (!rPath.includes("{}")) continue;
+            const rSegs = rPath.split("/").filter(Boolean);
+            if (rSegs.length !== callSegs.length) continue;
+            let literalMatches = 0;
+            let ok = true;
+            for (let idx = 0; idx < rSegs.length; idx++) {
+              if (rSegs[idx] === "{}") continue;
+              if (rSegs[idx] !== callSegs[idx]) {
+                ok = false;
+                break;
+              }
+              if (rSegs[idx] !== "v{}") literalMatches++;
+            }
+            if (ok && literalMatches >= 2) {
+              return { key: rKey, entries };
+            }
+          }
+          return undefined;
+        };
+        const templateMatch =
+          hasLiteralSegment && !routeIndex.has(normKey) && !(strippedKey && routeIndex.has(strippedKey)) && !uniqueGwCandidates
+            ? matchTemplateRoute(method, normPath)
+            : undefined;
+        const candidates = hasLiteralSegment
+          ? (routeIndex.get(normKey) ?? (strippedKey ? routeIndex.get(strippedKey) : undefined) ?? uniqueGwCandidates ?? templateMatch?.entries)
+          : undefined;
         // If this component itself serves the route (e.g. Next.js app calling its own /api/config),
         // treat it as a self-call rather than misattributing to another component with the same path.
         if (candidates?.some((c) => c.componentId === comp.id)) continue;
@@ -934,7 +1000,9 @@ export function buildIndex(model: SpaceModel): SpaceIndex {
 
         if (target && candidates) {
           const isClientSpec = d.client_kind === "openapi-client-spec";
-          const matchedKey = routeIndex.has(normKey) ? normKey : (strippedKey ?? normKey);
+          const matchedKey = routeIndex.has(normKey)
+            ? normKey
+            : (strippedKey && routeIndex.has(strippedKey) ? strippedKey : (templateMatch?.key ?? gwKey ?? normKey));
           if (
             candidates.some(
               (c) =>

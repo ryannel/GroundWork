@@ -49,7 +49,7 @@ export const repositoryPinSchema: AnySchema = {
           path: { type: "string", minLength: 1 },
           name: { type: "string", minLength: 1 },
           language: {
-            enum: ["go", "typescript", "javascript", "python", "csharp", "java", "rust", "unknown"],
+            enum: ["go", "typescript", "javascript", "python", "csharp", "java", "rust", "apex", "unknown"],
           },
           manifest: { type: "string", minLength: 1 },
           submodule_path: { type: "string" },
@@ -289,7 +289,7 @@ export const structureEvidenceSchema: AnySchema = {
           package_root: { type: "string", minLength: 1 },
           name: { type: "string", minLength: 1 },
           language: {
-            enum: ["go", "typescript", "javascript", "python", "csharp", "java", "rust", "unknown"],
+            enum: ["go", "typescript", "javascript", "python", "csharp", "java", "rust", "apex", "unknown"],
           },
           repo_name: { type: "string" },
           web_url: { type: "string" },

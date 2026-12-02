@@ -34,7 +34,7 @@ export interface PackageRoot {
   /** Package/module name from manifest */
   readonly name: string;
   /** Primary language detected from manifest */
-  readonly language: "go" | "typescript" | "javascript" | "python" | "csharp" | "java" | "rust" | "unknown";
+  readonly language: "go" | "typescript" | "javascript" | "python" | "csharp" | "java" | "rust" | "apex" | "unknown";
   /** Manifest file that established this package root */
   readonly manifest: string;
   /** Owning submodule path if this package lives inside a git submodule */

@@ -87,11 +87,22 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
   // Dedicated Edge Inspector when clicking any arrow or `( N )` count pill on the System Map!
   if (selectedId.startsWith("edge:")) {
     const [fromId = "", toId = "", kind = "call"] = selectedId.slice(5).split("|");
+    const domainSystemsById = new Map<string, Set<string>>();
+    for (const s of space.systems) {
+      const dom = s.system.domain ?? "domain:general";
+      let set = domainSystemsById.get(dom);
+      if (!set) {
+        set = new Set();
+        domainSystemsById.set(dom, set);
+      }
+      set.add(s.id);
+    }
+    const matchesSide = (entityId: string, sysId: string | undefined, targetId: string) =>
+      entityId === targetId ||
+      sysId === targetId ||
+      (targetId.startsWith("domain:") && Boolean(sysId && domainSystemsById.get(targetId)?.has(sysId)));
     const matchingEdges = space.edges.filter(
-      (e) =>
-        e.kind === kind &&
-        (e.from === fromId || e.from_system === fromId) &&
-        (e.to === toId || e.to_system === toId),
+      (e) => e.kind === kind && matchesSide(e.from, e.from_system, fromId) && matchesSide(e.to, e.to_system, toId),
     );
     const callerScannerGaps = space.gaps.filter((g) => g.kind === "scanner_gap" && g.entity_id === fromId);
     const unmodeledGaps = space.gaps.filter(

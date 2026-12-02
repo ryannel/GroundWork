@@ -27,6 +27,7 @@ export interface ScanResult {
   readonly inventory: SurfaceInventory;
   readonly anchors: CiteAnchorsFile;
   readonly structure: StructureEvidence;
+  readonly warnings: readonly string[];
 }
 
 export interface ScanOptions {
@@ -67,8 +68,23 @@ export function scanRepository(repoDir: string, options: ScanOptions = {}): Scan
     package_roots,
   };
 
+  const fileCache = new Map<string, string>();
+  const readFileCached = (absPath: string): string | undefined => {
+    const hit = fileCache.get(absPath);
+    if (hit !== undefined) return hit;
+    try {
+      const stat = fs.statSync(absPath);
+      if (stat.size > 512_000) return undefined;
+      const content = fs.readFileSync(absPath, "utf8");
+      fileCache.set(absPath, content);
+      return content;
+    } catch {
+      return undefined;
+    }
+  };
+
   const declarative = extractDeclarativeSurfaces(absRepo, allFiles, package_roots);
-  const heuristics = extractHeuristicSurfaces(absRepo, allFiles, package_roots);
+  const heuristics = extractHeuristicSurfaces(absRepo, allFiles, package_roots, readFileCached);
   const attributed = [...declarative, ...heuristics].map((s) => {
     if (s.repo_name) return s;
     const sm = resolveSubmodule(s.file, git.submodules);
@@ -106,8 +122,45 @@ export function scanRepository(repoDir: string, options: ScanOptions = {}): Scan
     cross_checks,
   };
 
-  const anchors = buildCiteAnchors(absRepo, git.repo_name, git.commit, surfaces);
-  const structure = buildStructureEvidence(absRepo, allFiles, repository);
+  const anchors = buildCiteAnchors(absRepo, git.repo_name, git.commit, surfaces, readFileCached);
+  const structure = buildStructureEvidence(absRepo, allFiles, repository, readFileCached);
+  fileCache.clear();
+
+  // Compute deterministic scan quality red-flag warnings (zero LLM)
+  const warnings: string[] = [];
+  if (git.sparse_checkout) {
+    warnings.push(
+      "git core.sparsecheckout is enabled — many packages may have 0 source files on disk. Run `git sparse-checkout disable` to scan the full repository.",
+    );
+  }
+  const emptyPkgs = structure.packages.filter((p) => p.package_root !== "." && p.source_files === 0);
+  if (structure.packages.length >= 5 && emptyPkgs.length / structure.packages.length >= 0.3) {
+    warnings.push(
+      `${emptyPkgs.length}/${structure.packages.length} packages have 0 source files (possible sparse checkout, generated-only packages, or ignored source extensions).`,
+    );
+  }
+  const outboundSurfaces = surfaces.filter((s) => s.kind === "outbound_call");
+  const dynamicOutbound = outboundSurfaces.filter((s) => s.details?.dynamic === true);
+  if (outboundSurfaces.length >= 10 && dynamicOutbound.length / outboundSurfaces.length >= 0.5) {
+    const pct = Math.round((dynamicOutbound.length / outboundSurfaces.length) * 100);
+    warnings.push(
+      `${dynamicOutbound.length}/${outboundSurfaces.length} (${pct}%) outbound_call surfaces are dynamic (no literal path/host resolved).`,
+    );
+  }
+  const webFrameworks = new Set(["next", "express", "fastify", "hono", "@nestjs/core", "react-router-dom"]);
+  const pkgByRoot = new Map(package_roots.map((p) => [p.path, p]));
+  const zeroSurfaceWebApps = structure.packages.filter((p) => {
+    if (p.source_files < 20) return false;
+    const pr = pkgByRoot.get(p.package_root);
+    if (!pr || !pr.frameworks.some((f) => webFrameworks.has(f.name))) return false;
+    return (by_package[p.package_root] ?? 0) === 0;
+  });
+  if (zeroSurfaceWebApps.length > 0) {
+    const sample = zeroSurfaceWebApps.slice(0, 5).map((p) => p.package_root).join(", ");
+    warnings.push(
+      `${zeroSurfaceWebApps.length} web/API package(s) with >=20 source files emitted 0 surfaces: ${sample}${zeroSurfaceWebApps.length > 5 ? "…" : ""}`,
+    );
+  }
 
   // Self-validate every emitted artifact against @groundwork/schema
   const repoCheck = validateRepositoryPin(repository);
@@ -136,5 +189,5 @@ export function scanRepository(repoDir: string, options: ScanOptions = {}): Scan
     fs.writeFileSync(path.join(out, "structure.json"), JSON.stringify(structure, null, 2) + "\n");
   }
 
-  return { repository, inventory, anchors, structure };
+  return { repository, inventory, anchors, structure, warnings };
 }

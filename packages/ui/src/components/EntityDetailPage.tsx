@@ -255,49 +255,102 @@ export function EntityDetailPage({
     const traps = comp.orientation?.traps ?? [];
     const pkgStruct = codeInfo?.package_structure;
 
+    const coverageTone = (pct: number) => (pct >= 90 ? "emerald" : pct >= 50 ? "amber" : "rose");
+    const parseTech = (raw?: string): { primary: string; extras: string[] } | null => {
+      if (!raw) return null;
+      const m = raw.match(/^([^(]+?)\s*\(([^)]+)\)\s*$/);
+      if (!m) return { primary: raw.trim(), extras: [] };
+      const extras = m[2]!.split(",").map((s) => s.trim()).filter(Boolean);
+      return { primary: m[1]!.trim(), extras };
+    };
+    const techInfo = parseTech(comp.component.tech);
+    const entryCount = Math.max(totalApis, totalHandlers);
+
     return (
       <div className="detail-page">
-        <div className="breadcrumb-bar">
-          <div className="breadcrumbs">
-            <button className="breadcrumb-btn" onClick={() => onOpenMap()}>{space.config.name}</button>
-            <span>/</span>
-            <button className="breadcrumb-btn" onClick={() => onOpenEntity(sys.id)}>{sys.system.name}</button>
-            <span>/</span>
-            <strong style={{ color: "var(--text)" }}>{comp.component.name}</strong>
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button className="secondary-btn" onClick={onBack}>
-              <ArrowLeft size={14} /> Back
-            </button>
-          </div>
-        </div>
         {planContextBanner}
 
-        <div className="detail-hero">
+        <div className="detail-hero" style={{ paddingTop: 12 }}>
           <div className="detail-hero-inner">
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 10 }}>
+              <div className="breadcrumbs">
+                <button className="breadcrumb-btn" onClick={() => onOpenMap()}>{space.config.name}</button>
+                <span>/</span>
+                <button className="breadcrumb-btn" onClick={() => onOpenEntity(sys.id)}>{sys.system.name}</button>
+                <span>/</span>
+                <strong style={{ color: "var(--text)" }}>{comp.component.name}</strong>
+              </div>
+              <button className="secondary-btn" style={{ padding: "4px 9px", fontSize: 12 }} onClick={onBack}>
+                <ArrowLeft size={13} /> Back
+              </button>
+            </div>
+
             <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
-              <div>
-                <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+                  <h1 style={{ margin: 0, fontSize: 22, fontWeight: 600, letterSpacing: "-0.025em", lineHeight: 1.2 }}>
+                    {comp.component.name}
+                  </h1>
                   <span className="badge indigo">{comp.component.kind}</span>
-                  {!fromPlan && <span className="badge">As-Is System</span>}
-                  {comp.component.tech && <span className="badge">{comp.component.tech}</span>}
-                  {pkgStruct && <span className="badge">{pkgStruct.source_files} files</span>}
-                  {compComplete && <span className="badge emerald">accounted: {compComplete.accounted_pct}%</span>}
-                  {matchedSubmodule && (
-                    <span className="badge mono">
-                      <GitCommitHorizontal size={12} /> {matchedSubmodule.name} @ {matchedSubmodule.commit.slice(0, 8)}
+                  {compComplete && (
+                    <span className={`badge ${coverageTone(compComplete.accounted_pct)}`}>
+                      {compComplete.accounted_pct}% accounted
                     </span>
                   )}
                 </div>
-                <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800, letterSpacing: "-0.02em" }}>{comp.component.name}</h1>
-                <div className="mono" style={{ color: "var(--text-faint)", marginTop: 3 }}>{comp.id}</div>
+
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 8,
+                    flexWrap: "wrap",
+                    marginTop: 6,
+                    fontSize: 12,
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  <span className="mono" style={{ color: "var(--text-faint)" }}>{comp.id}</span>
+                  {techInfo && (
+                    <>
+                      <span style={{ color: "var(--border-strong)" }}>·</span>
+                      <span>{techInfo.primary}</span>
+                      {techInfo.extras.length > 0 && (
+                        <span
+                          className="badge"
+                          style={{ fontSize: 10.5, padding: "1px 6px" }}
+                          title={techInfo.extras.join(", ")}
+                        >
+                          {techInfo.extras[0]}
+                          {techInfo.extras.length > 1 ? ` +${techInfo.extras.length - 1}` : ""}
+                        </span>
+                      )}
+                    </>
+                  )}
+                  {pkgStruct && (
+                    <>
+                      <span style={{ color: "var(--border-strong)" }}>·</span>
+                      <span style={{ fontVariantNumeric: "tabular-nums" }}>{pkgStruct.source_files} files</span>
+                    </>
+                  )}
+                  {matchedSubmodule && (
+                    <>
+                      <span style={{ color: "var(--border-strong)" }}>·</span>
+                      <span className="mono" style={{ display: "inline-flex", alignItems: "center", gap: 4, fontSize: 11.5 }}>
+                        <GitCommitHorizontal size={12} /> {matchedSubmodule.name}@{matchedSubmodule.commit.slice(0, 8)}
+                      </span>
+                    </>
+                  )}
+                </div>
+
                 {comp.component.does && (
-                  <p style={{ margin: "10px 0 0 0", fontSize: 14, color: "var(--text-muted)", maxWidth: 780, lineHeight: 1.5 }}>
+                  <p style={{ margin: "8px 0 0 0", fontSize: 13.5, color: "var(--text-muted)", maxWidth: 780, lineHeight: 1.5 }}>
                     {comp.component.does}
                   </p>
                 )}
               </div>
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", flexShrink: 0 }}>
                 {githubUrl && (
                   <a
                     href={githubUrl}
@@ -306,37 +359,46 @@ export function EntityDetailPage({
                     className="secondary-btn"
                     style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", gap: 6 }}
                   >
-                    <ExternalLink size={14} /> GitHub
+                    <ExternalLink size={13} /> GitHub
                   </a>
                 )}
                 <button className="secondary-btn" onClick={() => onOpenMap(comp.id)}>
-                  <Layers size={14} /> Show on System Map
+                  <Layers size={13} /> Show on System Map
                 </button>
               </div>
             </div>
 
-            <div style={{ display: "flex", gap: 22, marginTop: 18, flexWrap: "wrap" }}>
+            <div className="studio-subtabs" style={{ padding: 0, borderBottom: "none", marginTop: 14 }}>
               <button className={`subtab ${tab === "overview" ? "active" : ""}`} onClick={() => changeTab("overview")}>
-                <Server size={14} /> Overview
+                <Server size={13} /> Overview
               </button>
               {isModule && (
                 <button className={`subtab ${tab === "code" ? "active" : ""}`} onClick={() => changeTab("code")}>
-                  <Compass size={14} /> Codebase Guide {zones.length > 0 ? `(${zones.length} zones)` : ""}
+                  <Compass size={13} /> Codebase Guide {zones.length > 0 ? `(${zones.length})` : ""}
                 </button>
               )}
               {(showApiTab || showLogicTab) && (
-                <button className={`subtab ${tab === "entrypoints" ? "active" : ""}`} onClick={() => changeTab("entrypoints")}>
-                  <Zap size={14} /> Entrypoints ({Math.max(totalApis, totalHandlers)})
+                <button
+                  className={`subtab ${tab === "entrypoints" ? "active" : ""} ${entryCount === 0 ? "is-empty" : ""}`}
+                  onClick={() => changeTab("entrypoints")}
+                >
+                  <Zap size={13} /> Entrypoints ({entryCount})
                 </button>
               )}
               {showDataTab && (
-                <button className={`subtab ${tab === "data" ? "active" : ""}`} onClick={() => changeTab("data")}>
-                  <Database size={14} /> Data &amp; Messages ({totalData})
+                <button
+                  className={`subtab ${tab === "data" ? "active" : ""} ${totalData === 0 ? "is-empty" : ""}`}
+                  onClick={() => changeTab("data")}
+                >
+                  <Database size={13} /> Data &amp; Messages ({totalData})
                 </button>
               )}
               {!isModule && (
-                <button className={`subtab ${tab === "code" ? "active" : ""}`} onClick={() => changeTab("code")}>
-                  <Compass size={14} /> Codebase Guide {zones.length > 0 ? `(${zones.length} zones)` : ""}
+                <button
+                  className={`subtab ${tab === "code" ? "active" : ""} ${zones.length === 0 ? "is-empty" : ""}`}
+                  onClick={() => changeTab("code")}
+                >
+                  <Compass size={13} /> Codebase Guide {zones.length > 0 ? `(${zones.length} zones)` : ""}
                 </button>
               )}
             </div>

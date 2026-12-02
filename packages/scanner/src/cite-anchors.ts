@@ -12,9 +12,20 @@ export function hashSnippet(text: string): string {
   return crypto.createHash("sha256").update(normalized, "utf8").digest("hex");
 }
 
-function readLineSpan(absFile: string, lines: readonly [number, number]): string | undefined {
-  if (!fs.existsSync(absFile)) return undefined;
-  const all = fs.readFileSync(absFile, "utf8").split("\n");
+function readLineSpan(
+  absFile: string,
+  lines: readonly [number, number],
+  readFile?: (p: string) => string | undefined,
+): string | undefined {
+  let content: string | undefined;
+  if (readFile) {
+    content = readFile(absFile);
+  } else {
+    if (!fs.existsSync(absFile)) return undefined;
+    content = fs.readFileSync(absFile, "utf8");
+  }
+  if (content === undefined) return undefined;
+  const all = content.split("\n");
   const start = Math.max(0, lines[0] - 1);
   const end = Math.min(all.length, lines[1]);
   if (start >= all.length || start >= end) return undefined;
@@ -26,6 +37,7 @@ export function buildCiteAnchors(
   repoName: string,
   commit: string,
   surfaces: readonly SurfaceRecord[],
+  readFile?: (p: string) => string | undefined,
 ): CiteAnchorsFile {
   const anchors: Record<string, CiteAnchor> = {};
 
@@ -33,7 +45,7 @@ export function buildCiteAnchors(
     if (!s.lines) continue;
     const key = `${s.file}#L${s.lines[0]}-${s.lines[1]}`;
     if (anchors[key]) continue;
-    const snippet = readLineSpan(path.join(repoDir, s.file), s.lines);
+    const snippet = readLineSpan(path.join(repoDir, s.file), s.lines, readFile);
     if (!snippet) continue;
     anchors[key] = {
       file: s.file,

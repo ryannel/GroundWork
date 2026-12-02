@@ -11,6 +11,53 @@ describe("packages/scanner", () => {
     expect(normalizeRouteKey("post", "/v1/orders/<int:id>")).toBe("POST /v1/orders/{}");
   });
 
+  it("resolves Python HTTP calls using same-scope literal URLs without guessing reassigned values", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-python-url-"));
+    try {
+      fs.writeFileSync(path.join(tmp, "pyproject.toml"), '[project]\nname = "client"\n');
+      fs.writeFileSync(path.join(tmp, "client.py"), [
+        "import requests",
+        "def images(token):",
+        '    url = "https://www.example.com/api/graphql"',
+        "    response = requests.post(url, json={'token': token})",
+        "    url = get_url()",
+        "    requests.get(url)",
+        "def conditional(flag):",
+        '    url = "https://www.example.com/first"',
+        "    if flag:",
+        '        url = "https://www.example.com/other"',
+        "    requests.post(url)",
+        "def separate():",
+        "    requests.get(url)",
+        "def annotated():",
+        "    endpoint: str = '/orders'",
+        "    requests.get(endpoint)",
+        "def different_blocks(first, second):",
+        "    if first:",
+        "        url = '/first'",
+        "    if second:",
+        "        requests.get(url)",
+      ].join("\n"));
+
+      const outbounds = scanRepository(tmp).inventory.surfaces.filter((s) => s.extractor === "python-http-client");
+      expect(outbounds.find((s) => s.lines?.[0] === 4)?.details).toEqual({
+        method: "POST",
+        path: "/api/graphql",
+        host: "www.example.com",
+      });
+      for (const line of [6, 11, 13]) {
+        expect(outbounds.find((s) => s.lines?.[0] === line)?.details).toEqual({
+          method: line === 11 ? "POST" : "GET",
+          dynamic: true,
+        });
+      }
+      expect(outbounds.find((s) => s.lines?.[0] === 16)?.details).toEqual({ method: "GET", path: "/orders" });
+      expect(outbounds.find((s) => s.lines?.[0] === 21)?.details).toEqual({ method: "GET", dynamic: true });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("scans a synthetic polyglot repo, cross-checks OpenAPI vs code, and detects moved/changed cite anchors", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-scan-test-"));
     try {
@@ -578,6 +625,65 @@ describe("packages/scanner", () => {
     }
   });
 
+  it("extracts multi-line Spring RestClient/WebClient fluent calls, uriBuilder lambdas, HttpMethod.DELETE, and string constants", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-java-restclient-"));
+    try {
+      fs.mkdirSync(path.join(tmp, "src/main/java/com/example"), { recursive: true });
+      fs.writeFileSync(path.join(tmp, "pom.xml"), "<project><artifactId>orders</artifactId></project>");
+      fs.writeFileSync(
+        path.join(tmp, "src/main/java/com/example/Clients.java"),
+        [
+          "package com.example;",
+          "class Clients {",
+          '  private static final String CHECK_PATH = "/v1/check";',
+          "  void run() {",
+          "    leadsClient",
+          "        .post()",
+          '        .uri("/wffm/createlead")',
+          "        .retrieve();",
+          "    fleetClient",
+          "        .get()",
+          "        .uri(",
+          '            "/v1/fleet/{id}", id)',
+          "        .retrieve();",
+          "    cmsClient",
+          "        .get()",
+          "        .uri(",
+          "            uriBuilder ->",
+          "                uriBuilder",
+          '                    .path("/content-delivery/v1/dict")',
+          "                    .build())",
+          "        .retrieve();",
+          "    cleClient",
+          "        .method(HttpMethod.DELETE)",
+          '        .uri("/reservations/{id}", id)',
+          "        .retrieve();",
+          "    bastionClient",
+          "        .post()",
+          "        .uri(CHECK_PATH)",
+          "        .retrieve();",
+          "  }",
+          "}",
+        ].join("\n"),
+      );
+
+      const outbounds = scanRepository(tmp).inventory.surfaces.filter((s) => s.extractor === "spring-webclient");
+      const pairs = outbounds.map((s) => `${s.details?.method} ${s.details?.path}`);
+      expect(pairs).toEqual(
+        expect.arrayContaining([
+          "POST /wffm/createlead",
+          "GET /v1/fleet/{id}",
+          "GET /content-delivery/v1/dict",
+          "DELETE /reservations/{id}",
+          "POST /v1/check",
+        ]),
+      );
+      expect(outbounds).toHaveLength(5);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
   it("extracts Java positional @Document & application.properties, C# WolverineFx/Cosmos/repo-filter, TS GraphQLClient, and Go stores/retryablehttp", () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-audit-fixes-"));
     try {
@@ -665,6 +771,603 @@ describe("packages/scanner", () => {
       expect(ids.has("table:azure-blob-storage")).toBe(true);
       expect(ids.has("outbound:go-reverse-proxy:go-wltp/setup.go#L5")).toBe(true);
       expect(ids.has("outbound:GET:/v1/wltp@go-wltp/setup.go#L6")).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts Next.js Pages/App Router export-const routes, generic fetch with local URL resolution, multiline GraphQL/Apollo, Hono use(), and skips non-runtime files", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-nextjs-ts-"));
+    try {
+      // App 1: Next.js App Router + generic fetch + multiline GraphQL + Apollo + Hono + non-runtime files
+      fs.mkdirSync(path.join(tmp, "apps/web/app/api/profile"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "apps/web/app/docs"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "apps/web/src/services"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "apps/web/src/components/pages"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "apps/web/e2e"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "apps/web/public"), { recursive: true });
+
+      fs.writeFileSync(
+        path.join(tmp, "apps/web/package.json"),
+        JSON.stringify({ name: "web", dependencies: { next: "15.0.0", hono: "4.0.0", "@apollo/client": "3.9.0" } }),
+      );
+      fs.writeFileSync(path.join(tmp, "apps/web/tsconfig.json"), "{}");
+
+      // export const POST = ... and export { GET }
+      fs.writeFileSync(
+        path.join(tmp, "apps/web/app/api/profile/route.ts"),
+        `const getHandler = () => Response.json({});\nexport const POST = withAuth(async () => Response.json({}));\nexport { getHandler as GET };\n`,
+      );
+      // non-/api/ route.ts
+      fs.writeFileSync(
+        path.join(tmp, "apps/web/app/docs/route.ts"),
+        `export const GET = async () => new Response("ok");\n`,
+      );
+      // generic fetch<T> with local URL var + method def false positive
+      fs.writeFileSync(
+        path.join(tmp, "apps/web/src/services/cart.ts"),
+        [
+          `export async function savePartners(base: string, cartId: string) {`,
+          `  const url = \`\${base}/v2/carts/\${cartId}/partners\`;`,
+          `  return fetch<SaveResponse>(url, {`,
+          `    method: 'PUT',`,
+          `  });`,
+          `}`,
+          `export const adapter = {`,
+          `  fetch(input: string, options?: RequestInit) {`,
+          `    return options;`,
+          `  },`,
+          `};`,
+        ].join("\n"),
+      );
+      // multiline GraphQLClient + Apollo createHttpLink
+      fs.writeFileSync(
+        path.join(tmp, "apps/web/src/services/gql.ts"),
+        [
+          `const FEDERATED_GRAPH_URL = "https://federated-graph.example.com/graphql";`,
+          `export const gql = new GraphQLClient(`,
+          `  FEDERATED_GRAPH_URL,`,
+          `  { headers: {} },`,
+          `);`,
+          `export const link = createHttpLink({`,
+          `  uri: "https://apollo.example.com/v1/graphql",`,
+          `});`,
+        ].join("\n"),
+      );
+      // Hono app.use('/rpc/*', ...)
+      fs.writeFileSync(
+        path.join(tmp, "apps/web/src/services/server.ts"),
+        `app.use('/rpc/*', trpcServer());\napp.use(prettyJSON());\n`,
+      );
+      // Must NOT match components/pages/ as Next.js Pages Router
+      fs.writeFileSync(path.join(tmp, "apps/web/src/components/pages/Hero.tsx"), `export const Hero = () => null;\n`);
+      // Non-runtime files that must be skipped
+      fs.writeFileSync(path.join(tmp, "apps/web/e2e/checkout.ts"), `fetch("https://ignored.example.com/e2e");\n`);
+      fs.writeFileSync(path.join(tmp, "apps/web/src/services/Button.stories.tsx"), `fetch("https://ignored.example.com/story");\n`);
+      fs.writeFileSync(path.join(tmp, "apps/web/public/mockServiceWorker.js"), `fetch("https://ignored.example.com/msw");\n`);
+
+      // App 2: Next.js Pages Router
+      fs.mkdirSync(path.join(tmp, "apps/legacy/pages/api/v1"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "apps/legacy/pages/cars"), { recursive: true });
+      fs.writeFileSync(path.join(tmp, "apps/legacy/package.json"), JSON.stringify({ name: "legacy", dependencies: { next: "14.0.0" } }));
+      fs.writeFileSync(path.join(tmp, "apps/legacy/pages/_app.tsx"), `export default function App() { return null; }\n`);
+      fs.writeFileSync(path.join(tmp, "apps/legacy/pages/index.tsx"), `export default function Home() { return null; }\n`);
+      fs.writeFileSync(path.join(tmp, "apps/legacy/pages/cars/[slug].tsx"), `export default function Car() { return null; }\n`);
+      fs.writeFileSync(path.join(tmp, "apps/legacy/pages/api/v1/health.ts"), `export default function handler() {}\n`);
+
+      const res = scanRepository(tmp);
+      const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
+
+      // tsconfig.json marks hoisted-TS monorepo package as typescript
+      const webPkg = res.repository.package_roots.find((p) => p.path === "apps/web");
+      expect(webPkg?.language).toBe("typescript");
+
+      // Next.js App Router export const + alias + non-/api/
+      expect(ids.has("route:POST:/api/profile")).toBe(true);
+      expect(ids.has("route:GET:/api/profile")).toBe(true);
+      expect(ids.has("route:GET:/docs")).toBe(true);
+
+      // Generic fetch<T> resolved local URL + PUT method; method definition NOT emitted
+      expect(ids.has("outbound:PUT:/v2/carts/{cartId}/partners@apps/web/src/services/cart.ts#L3")).toBe(true);
+      expect(res.inventory.surfaces.some((s) => s.file === "apps/web/src/services/cart.ts" && s.lines?.[0] === 8)).toBe(false);
+
+      // Multiline GraphQLClient + Apollo createHttpLink
+      const gqlOut = res.inventory.surfaces.find((s) => s.file === "apps/web/src/services/gql.ts" && s.lines?.[0] === 2);
+      expect(gqlOut?.details?.host).toBe("federated-graph.example.com");
+      expect(gqlOut?.details?.path).toBe("/graphql");
+      const apolloOut = res.inventory.surfaces.find((s) => s.file === "apps/web/src/services/gql.ts" && s.lines?.[0] === 6);
+      expect(apolloOut?.details?.host).toBe("apollo.example.com");
+      expect(apolloOut?.details?.path).toBe("/v1/graphql");
+
+      // Hono app.use('/rpc/*', ...)
+      expect(ids.has("route:ANY:/rpc/*")).toBe(true);
+
+      // Next.js Pages Router
+      expect(ids.has("screen:/")).toBe(true);
+      expect(ids.has("screen:/cars/{slug}")).toBe(true);
+      expect(ids.has("route:ANY:/api/v1/health")).toBe(true);
+      expect(ids.has("screen:/_app")).toBe(false);
+      expect(ids.has("screen:/Hero")).toBe(false);
+
+      // Non-runtime files excluded
+      expect(res.inventory.surfaces.some((s) => s.file.includes("e2e/") || s.file.includes(".stories.") || s.file.includes("mockServiceWorker"))).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts dynamic-URL GraphQL clients, graphql-request request(), gql.tada, wrappers, and long-header POST fetch", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-fedgraph-"));
+    try {
+      fs.mkdirSync(path.join(tmp, "app/src"), { recursive: true });
+      fs.writeFileSync(path.join(tmp, "app/package.json"), JSON.stringify({ name: "app" }));
+      fs.writeFileSync(
+        path.join(tmp, "app/src/gql.ts"),
+        [
+          `import { request, GraphQLClient } from 'graphql-request';`,
+          `import { initGraphQLTada } from 'gql.tada';`,
+          `export const c = new GraphQLClient(process.env.FED_GRAPH_URL!);`,
+          `export const r = () => request(envUrl, QUERY);`,
+          `export const q = createGqlQuery({ query: QUERY });`,
+          `export const g = initGraphQLTada<{`,
+          `  introspection: unknown;`,
+          `}>();`,
+        ].join("\n"),
+      );
+      fs.writeFileSync(
+        path.join(tmp, "app/src/proxy.ts"),
+        [
+          `export async function proxy(body: string) {`,
+          `  return fetch('https://www.volvocars.com/api/graphql', {`,
+          `    headers: {`,
+          `      'a': '1',`,
+          `      'b': '2',`,
+          `      'c': '3',`,
+          `      'd': '4',`,
+          `      'e': '5',`,
+          `      'f': '6',`,
+          `      'g': '7',`,
+          `    },`,
+          `    method: 'POST',`,
+          `    body,`,
+          `  });`,
+          `}`,
+        ].join("\n"),
+      );
+
+      const res = scanRepository(tmp);
+      const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
+      expect(ids.has("outbound:POST:/graphql@app/src/gql.ts#L3")).toBe(true);
+      expect(ids.has("outbound:POST:/graphql@app/src/gql.ts#L4")).toBe(true);
+      expect(ids.has("outbound:POST:/graphql@app/src/gql.ts#L5")).toBe(true);
+      expect(ids.has("outbound:POST:/graphql@app/src/gql.ts#L6")).toBe(true);
+      expect(ids.has("outbound:POST:/api/graphql@app/src/proxy.ts#L2")).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts Salesforce SFDX package roots, Named Credentials, Remote Sites, Apex REST/callouts/Platform Events/jobs, and skips @isTest", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-sfdc-"));
+    try {
+      const base = path.join(tmp, "unpackaged/main/default");
+      fs.mkdirSync(path.join(base, "classes"), { recursive: true });
+      fs.mkdirSync(path.join(base, "triggers"), { recursive: true });
+      fs.mkdirSync(path.join(base, "namedCredentials"), { recursive: true });
+      fs.mkdirSync(path.join(base, "remoteSiteSettings"), { recursive: true });
+
+      // Root sfdx-project.json alongside a dev-tooling package.json (sfdx-project.json must win)
+      fs.writeFileSync(
+        path.join(tmp, "sfdx-project.json"),
+        JSON.stringify({
+          packageDirectories: [{ path: "unpackaged", default: true }],
+          sourceApiVersion: "65.0",
+        }),
+      );
+      fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ name: "sfdx-tooling" }));
+
+      // Modern Named Credential (namedCredentialParameters)
+      fs.writeFileSync(
+        path.join(base, "namedCredentials/VolvoIdUserAccountAPIAdmin.namedCredential-meta.xml"),
+        [
+          `<NamedCredential xmlns="http://soap.sforce.com/2006/04/metadata">`,
+          `  <calloutStatus>Enabled</calloutStatus>`,
+          `  <label>Volvo ID Admin</label>`,
+          `  <namedCredentialParameters>`,
+          `    <parameterName>Url</parameterName>`,
+          `    <parameterType>Url</parameterType>`,
+          `    <parameterValue>https://volvoid.volvocars.biz/api</parameterValue>`,
+          `  </namedCredentialParameters>`,
+          `</NamedCredential>`,
+        ].join("\n"),
+      );
+      // Legacy Named Credential (<endpoint>)
+      fs.writeFileSync(
+        path.join(base, "namedCredentials/Snowflake_Integration.namedCredential-meta.xml"),
+        [
+          `<NamedCredential xmlns="http://soap.sforce.com/2006/04/metadata">`,
+          `  <calloutStatus>Enabled</calloutStatus>`,
+          `  <endpoint>https://snowflake.volvocars.biz/v1/ingest</endpoint>`,
+          `  <label>Snowflake</label>`,
+          `</NamedCredential>`,
+        ].join("\n"),
+      );
+      // Active + Inactive Remote Site Settings
+      fs.writeFileSync(
+        path.join(base, "remoteSiteSettings/AdobeSign.remoteSite-meta.xml"),
+        `<RemoteSiteSetting><isActive>true</isActive><url>https://api.eu1.echosign.com</url></RemoteSiteSetting>`,
+      );
+      fs.writeFileSync(
+        path.join(base, "remoteSiteSettings/OldDisabled.remoteSite-meta.xml"),
+        `<RemoteSiteSetting><isActive>false</isActive><url>https://old.disabled.biz</url></RemoteSiteSetting>`,
+      );
+
+      // Production @RestResource class starting with `testdrive` (must NOT be treated as a test!)
+      fs.writeFileSync(
+        path.join(base, "classes/testdriveAccountREST.cls"),
+        [
+          `@RestResource(urlMapping='/TestDrive/Account/*')`,
+          `global with sharing class testdriveAccountREST {`,
+          `  @HttpPost`,
+          `  global static void createAccount() {}`,
+          `}`,
+        ].join("\n"),
+      );
+      // Apex class with constant-based callout, dynamic setEndpoint + callout constant, Platform Event publish, and Schedulable job
+      fs.writeFileSync(
+        path.join(base, "classes/LeadSyncService.cls"),
+        [
+          `public class LeadSyncService implements Schedulable {`,
+          `  private static final String USER_NC = 'callout:VolvoIdUserAccountAPIAdmin';`,
+          `  private static final String USER_PATH = '/v1/users/';`,
+          `  private static final String SNOWFLAKE_NC = 'callout:Snowflake_Integration';`,
+          `  public void execute(SchedulableContext sc) {`,
+          `    HttpRequest req = new HttpRequest();`,
+          `    req.setMethod('GET');`,
+          `    req.setEndpoint(USER_NC + USER_PATH + 'abc');`,
+          `    HttpRequest req2 = new HttpRequest();`,
+          `    req2.setEndpoint(buildDynamicUrl());`,
+          `    List<Lead_Update__e> evts = new List<Lead_Update__e>();`,
+          `    EventBus.publish(evts);`,
+          `  }`,
+          `}`,
+        ].join("\n"),
+      );
+      // @isTest class must be skipped even without Test suffix
+      fs.writeFileSync(
+        path.join(base, "classes/MockHelper.cls"),
+        [
+          `@isTest`,
+          `private class MockHelper {`,
+          `  static void run() {`,
+          `    HttpRequest r = new HttpRequest();`,
+          `    r.setEndpoint('https://should-not-appear.biz/test');`,
+          `  }`,
+          `}`,
+        ].join("\n"),
+      );
+      // Platform Event trigger
+      fs.writeFileSync(
+        path.join(base, "triggers/LeadUpdatePlatformEvent.trigger"),
+        `trigger LeadUpdatePlatformEvent on Lead_Update__e (after insert) {}`,
+      );
+
+      const res = scanRepository(tmp);
+      const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
+
+      // Package root is apex (sfdx-project.json won over package.json)
+      expect(res.repository.package_roots).toHaveLength(1);
+      expect(res.repository.package_roots[0]!.language).toBe("apex");
+      expect(res.structure.packages[0]!.source_files).toBeGreaterThanOrEqual(3);
+
+      // Named Credentials + Remote Site Settings
+      expect(ids.has("outbound:HTTP:volvoid.volvocars.biz/api")).toBe(true);
+      expect(ids.has("outbound:HTTP:snowflake.volvocars.biz/v1/ingest")).toBe(true);
+      expect(ids.has("outbound:HTTP:api.eu1.echosign.com/")).toBe(true);
+      expect(ids.has("outbound:HTTP:old.disabled.biz/")).toBe(false);
+
+      // Inbound @RestResource (including testdrive* production class)
+      expect(ids.has("route:POST:/services/apexrest/TestDrive/Account/*")).toBe(true);
+
+      // Outbound Apex callouts resolved against Named Credentials
+      expect(
+        res.inventory.surfaces.some(
+          (s) =>
+            s.extractor === "apex-http-callout" &&
+            s.details?.host === "volvoid.volvocars.biz" &&
+            s.details?.method === "GET" &&
+            s.details?.named_credential === "VolvoIdUserAccountAPIAdmin",
+        ),
+      ).toBe(true);
+      expect(
+        res.inventory.surfaces.some(
+          (s) =>
+            s.extractor === "apex-http-callout" &&
+            s.details?.host === "snowflake.volvocars.biz" &&
+            s.details?.named_credential === "Snowflake_Integration",
+        ),
+      ).toBe(true);
+
+      // Platform Event publish + trigger subscription + Schedulable job
+      expect(ids.has("topic:Lead_Update__e")).toBe(true);
+      expect(ids.has("subscription:Lead_Update__e")).toBe(true);
+      expect(ids.has("job:LeadSyncService")).toBe(true);
+
+      // Standard Salesforce Platform Data API routes emitted from sfdx-project.json
+      expect(ids.has("route:POST:/services/data/v{version}/composite")).toBe(true);
+      expect(ids.has("route:POST:/services/data/v{version}/sobjects/{sobject}")).toBe(true);
+      expect(ids.has("route:POST:/services/oauth2/token")).toBe(true);
+
+      // @isTest class ignored
+      expect(res.inventory.surfaces.some((s) => s.details?.host === "should-not-appear.biz")).toBe(false);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts appsettings.Prod.json OAuth2/ServiceBus configs and C# HttpRequestMessage(new Uri(baseUri, const))", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-dotnet-sf-"));
+    try {
+      const write = (rel: string, content: string) => {
+        const full = path.join(tmp, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content);
+      };
+      write("LeadsApi/LeadsApi.csproj", `<Project Sdk="Microsoft.NET.Sdk.Web"></Project>`);
+      write("LeadsApi/appsettings.json", JSON.stringify({ Salesforce: { OAuth2Url: "" }, ServiceBus: { LeadCreatedTopic: "" } }));
+      write(
+        "LeadsApi/appsettings.Prod.json",
+        JSON.stringify({
+          Salesforce: { OAuth2Url: "https://volvocars.lightning.force.com/services/oauth2/token" },
+          ServiceBus: { LeadCreatedTopic: "leads-prod-lead-created" },
+        }),
+      );
+      write(
+        "LeadsApi/SalesforceClient.cs",
+        [
+          `using System.Net.Http;`,
+          `internal class SalesforceClient {`,
+          `  const string SFVersion = "v64.0";`,
+          `  const string BaseCompositeUrl = $"/services/data/{SFVersion}/composite";`,
+          `  HttpRequestMessage BuildComposite(Uri baseUri) => new HttpRequestMessage(HttpMethod.Post, new Uri(baseUri, BaseCompositeUrl));`,
+          `  HttpRequestMessage BuildApac(string url) => new HttpRequestMessage(HttpMethod.Post, $"{url}/services/data/v48.0/sobjects/Lead");`,
+          `}`,
+        ].join("\n"),
+      );
+
+      const res = scanRepository(tmp);
+      const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
+      expect(ids.has("outbound:HTTP:volvocars.lightning.force.com/services/oauth2/token")).toBe(true);
+      expect(ids.has("topic:leads-prod-lead-created")).toBe(true);
+      expect(
+        res.inventory.surfaces.some(
+          (s) => s.kind === "outbound_call" && s.details?.method === "POST" && s.details?.path === "/services/data/v64.0/composite",
+        ),
+      ).toBe(true);
+      expect(
+        res.inventory.surfaces.some(
+          (s) => s.kind === "outbound_call" && s.details?.method === "POST" && s.details?.path === "/services/data/v48.0/sobjects/Lead",
+        ),
+      ).toBe(true);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts hardened multi-line HTTP calls, router prefixes, and declarative specs across all languages", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-hardened-all-"));
+    try {
+      const write = (rel: string, content: string) => {
+        const full = path.join(tmp, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content);
+      };
+
+      // TS/JS (.mjs, multi-line fetch, axios config object, Express app.use prefix)
+      write("js-svc/package.json", JSON.stringify({ name: "js-svc", dependencies: { express: "4.18.0", axios: "1.6.0" } }));
+      write(
+        "js-svc/src/routes.mjs",
+        [
+          `import express from 'express';`,
+          `const router = express.Router();`,
+          `router.post('/submit', handler);`,
+          `app.use('/api/v1/leads', router);`,
+          `const BASE = 'https://crm.example.com';`,
+          `await fetch(`,
+          `  \`\${BASE}/leads/create\`,`,
+          `  { method: 'POST', body: '{}' }`,
+          `);`,
+          `await axios({`,
+          `  method: 'PUT',`,
+          `  url: '/v2/customers/update',`,
+          `});`,
+        ].join("\n"),
+      );
+
+      // Python (per-router APIRouter prefixes, multi-line httpx, urllib.request, Django path)
+      write("py-svc/pyproject.toml", `[project]\nname = "py-svc"\ndependencies = ["fastapi", "httpx"]\n`);
+      write(
+        "py-svc/app.py",
+        [
+          `from fastapi import APIRouter`,
+          `import httpx, urllib.request`,
+          `orders_router = APIRouter(prefix="/orders")`,
+          `users_router = APIRouter(prefix="/users")`,
+          `@orders_router.post("/create")`,
+          `async def create_order(): pass`,
+          `@users_router.get("/me")`,
+          `async def get_me(): pass`,
+          `await client.post(`,
+          `    "https://billing.example.com/v1/charge",`,
+          `    json=payload,`,
+          `)`,
+          `urllib.request.urlopen("https://legacy.example.com/v1/ping")`,
+        ].join("\n"),
+      );
+      write("py-svc/urls.py", `urlpatterns = [\n  path("api/v1/invoices/<int:id>/", views.invoice),\n]\n`);
+
+      // Java & Kotlin (multi-line RestTemplate.exchange, HttpRequest.newBuilder, OkHttp, JAX-RS, Kotlin uri lambda)
+      write("jvm-svc/pom.xml", `<project><artifactId>jvm-svc</artifactId></project>`);
+      write(
+        "jvm-svc/src/main/java/Client.java",
+        [
+          `@Path("/v1/quotes")`,
+          `public class Client {`,
+          `  @POST`,
+          `  @Path("/calc")`,
+          `  public void calc() {`,
+          `    restTemplate.exchange(`,
+          `      "https://pricing.example.com/v1/rate",`,
+          `      HttpMethod.POST,`,
+          `      entity,`,
+          `      String.class`,
+          `    );`,
+          `    HttpRequest.newBuilder()`,
+          `      .uri(URI.create("https://inventory.example.com/v2/stock"))`,
+          `      .POST(body)`,
+          `      .build();`,
+          `    new Request.Builder().url("https://audit.example.com/events").post(body).build();`,
+          `  }`,
+          `}`,
+        ].join("\n"),
+      );
+      write(
+        "jvm-svc/src/main/kotlin/KtClient.kt",
+        [
+          `class KtClient(val webClient: WebClient) {`,
+          `  fun send() = webClient.post()`,
+          `    .uri { it.path("/v1/kt-leads").build() }`,
+          `    .retrieve()`,
+          `}`,
+        ].join("\n"),
+      );
+
+      // C# (multi-line [HttpPost], leading / override, HttpRequestMessage, RestSharp, chained MapGroup)
+      write("cs-svc/CsSvc.csproj", `<Project Sdk="Microsoft.NET.Sdk.Web"></Project>`);
+      write(
+        "cs-svc/Controller.cs",
+        [
+          `[Route("api/orders")]`,
+          `public class OrdersController : ControllerBase {`,
+          `  [HttpPost(`,
+          `    "submit"`,
+          `  )]`,
+          `  public void Submit() {}`,
+          `  [HttpGet("/health-override")]`,
+          `  public void Health() {}`,
+          `  public async Task Call() {`,
+          `    var req = new HttpRequestMessage(`,
+          `      HttpMethod.Put,`,
+          `      "https://erp.example.com/v1/sync"`,
+          `    );`,
+          `    var rs = new RestRequest("/v1/restsharp", Method.Post);`,
+          `  }`,
+          `}`,
+        ].join("\n"),
+      );
+      write(
+        "cs-svc/Endpoints.cs",
+        [
+          `var v1 = app.MapGroup("/api/v1");`,
+          `var admin = v1.MapGroup("/admin");`,
+          `admin.MapDelete("/cache", () => "ok");`,
+        ].join("\n"),
+      );
+
+      // Go (Gin Group, Gorilla Methods, multi-line http.NewRequestWithContext + fmt.Sprintf)
+      write("go-svc/go.mod", `module example.com/go-svc\ngo 1.22\n`);
+      write(
+        "go-svc/main.go",
+        [
+          `package main`,
+          `func setup() {`,
+          `  v2 := r.Group("/api/v2")`,
+          `  v2.POST("/bookings", createBooking)`,
+          `  mx.HandleFunc("/v1/webhook", handleHook).Methods("POST")`,
+          `  req, _ := http.NewRequestWithContext(`,
+          `    ctx,`,
+          `    http.MethodPatch,`,
+          `    fmt.Sprintf("https://crm.example.com/v1/deals/%s", id),`,
+          `    body,`,
+          `  )`,
+          `}`,
+        ].join("\n"),
+      );
+
+      // Rust (multi-line Axum chained verbs, multi-line reqwest with format!)
+      write("rs-svc/Cargo.toml", `[package]\nname = "rs-svc"\nversion = "0.1.0"\n`);
+      write(
+        "rs-svc/src/main.rs",
+        [
+          `fn app() {`,
+          `  Router::new().route(`,
+          `    "/v1/items",`,
+          `    get(list_items).post(create_item),`,
+          `  );`,
+          `  client`,
+          `    .post(format!("https://search.example.com/v1/index/{}", idx))`,
+          `    .send();`,
+          `}`,
+        ].join("\n"),
+      );
+
+      // AsyncAPI v3 operations + Java properties continuation
+      write(
+        "jvm-svc/asyncapi.yaml",
+        [
+          `asyncapi: '3.0.0'`,
+          `info: { title: Events, version: '1.0.0' }`,
+          `channels:`,
+          `  orderCreated: { address: orders.created.v1 }`,
+          `  paymentDone: { address: payments.completed.v1 }`,
+          `operations:`,
+          `  publishOrder: { action: send, channel: { $ref: '#/channels/orderCreated' } }`,
+          `  consumePayment: { action: receive, channel: { $ref: '#/channels/paymentDone' } }`,
+        ].join("\n"),
+      );
+
+      const res = scanRepository(tmp);
+      const ids = new Set(res.inventory.surfaces.map((s) => s.surface_id));
+
+      // JS/TS
+      expect(ids.has("route:POST:/api/v1/leads/submit")).toBe(true);
+      expect(res.inventory.surfaces.some((s) => s.details?.method === "POST" && s.details?.path === "/leads/create" && s.details?.host === "crm.example.com")).toBe(true);
+      expect(res.inventory.surfaces.some((s) => s.details?.method === "PUT" && s.details?.path === "/v2/customers/update")).toBe(true);
+
+      // Python
+      expect(ids.has("route:POST:/orders/create")).toBe(true);
+      expect(ids.has("route:GET:/users/me")).toBe(true);
+      expect(ids.has("route:ANY:/api/v1/invoices/{id}")).toBe(true);
+      expect(res.inventory.surfaces.some((s) => s.details?.method === "POST" && s.details?.path === "/v1/charge" && s.details?.host === "billing.example.com")).toBe(true);
+      expect(res.inventory.surfaces.some((s) => s.details?.path === "/v1/ping" && s.details?.host === "legacy.example.com")).toBe(true);
+
+      // Java & Kotlin
+      expect(ids.has("route:POST:/v1/quotes/calc")).toBe(true);
+      expect(res.inventory.surfaces.some((s) => s.details?.method === "POST" && s.details?.path === "/v1/rate")).toBe(true);
+      expect(res.inventory.surfaces.some((s) => s.details?.method === "POST" && s.details?.path === "/v2/stock")).toBe(true);
+      expect(res.inventory.surfaces.some((s) => s.details?.method === "POST" && s.details?.path === "/events")).toBe(true);
+      expect(res.inventory.surfaces.some((s) => s.details?.method === "POST" && s.details?.path === "/v1/kt-leads")).toBe(true);
+
+      // C#
+      expect(ids.has("route:POST:/api/orders/submit")).toBe(true);
+      expect(ids.has("route:GET:/health-override")).toBe(true);
+      expect(ids.has("route:DELETE:/api/v1/admin/cache")).toBe(true);
+      expect(res.inventory.surfaces.some((s) => s.details?.method === "PUT" && s.details?.path === "/v1/sync")).toBe(true);
+      expect(res.inventory.surfaces.some((s) => s.details?.method === "POST" && s.details?.path === "/v1/restsharp")).toBe(true);
+
+      // Go
+      expect(ids.has("route:POST:/api/v2/bookings")).toBe(true);
+      expect(ids.has("route:POST:/v1/webhook")).toBe(true);
+      expect(res.inventory.surfaces.some((s) => s.details?.method === "PATCH" && s.details?.path === "/v1/deals/{param}")).toBe(true);
+
+      // Rust
+      expect(ids.has("route:GET:/v1/items")).toBe(true);
+      expect(ids.has("route:POST:/v1/items")).toBe(true);
+      expect(res.inventory.surfaces.some((s) => s.details?.method === "POST" && s.details?.path === "/v1/index/{param}")).toBe(true);
+
+      // AsyncAPI v3
+      expect(ids.has("topic:orders.created.v1")).toBe(true);
+      expect(ids.has("subscription:payments.completed.v1")).toBe(true);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

@@ -119,13 +119,16 @@ function main(): void {
         console.log(JSON.stringify(result, null, 2));
         return;
       }
-      const { repository, inventory, anchors } = result;
+      const { repository, inventory, anchors, warnings } = result;
       console.log(`=== Groundwork Scan: ${repository.repo_name} ===`);
       console.log(`Commit:   ${repository.commit.slice(0, 12)} (${repository.branch}${repository.dirty ? ", dirty" : ""})`);
       console.log(`Packages: ${repository.package_roots.length}`);
       console.log(`Surfaces: ${inventory.summary.total_surfaces} total (${Object.keys(anchors.anchors).length} cite anchors)`);
       for (const cc of inventory.cross_checks) {
         console.log(`Cross-check [${cc.facet}]: spec=${cc.spec_count}, code=${cc.code_count}, matched=${cc.matched}, spec_only=${cc.spec_only.length}, code_only=${cc.code_only.length}`);
+      }
+      for (const w of warnings) {
+        console.log(`WARNING:  ${w}`);
       }
       if (outDir) console.log(`Wrote repository.json, inventory.json, cite-anchors.json, structure.json -> ${outDir}`);
       return;

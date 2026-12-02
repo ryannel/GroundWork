@@ -3,9 +3,12 @@ import type { CrossCheckDiscrepancy, DenominatorCrossCheck, SurfaceRecord } from
 export function normalizeRouteKey(method: string, routePath: string): string {
   const normalizedPath = routePath
     .trim()
+    .split(/[?#]/)[0]!
     .replace(/\{[^}]+\}/g, "{}")
     .replace(/:[a-zA-Z_][a-zA-Z0-9_]*/g, "{}")
     .replace(/<[^>]+>/g, "{}")
+    .replace(/%[sdvf]/g, "{}")
+    .replace(/\/+/g, "/")
     .replace(/\/+$/, "") || "/";
   return `${method.toUpperCase()} ${normalizedPath}`;
 }

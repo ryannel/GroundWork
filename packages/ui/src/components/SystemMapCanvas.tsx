@@ -1,6 +1,8 @@
 import ELK from "elkjs/lib/elk.bundled.js";
 import {
   Box,
+  Check,
+  ChevronDown,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
@@ -9,18 +11,22 @@ import {
   Eye,
   FolderGit2,
   Globe,
+  Info,
   Layers,
+  LayoutGrid,
   MessageSquare,
   Package,
   Search,
   Server,
+  SlidersHorizontal,
   Smartphone,
   Wrench,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DerivedEdge, LoadedExternal, LoadedSystem, SpacePayload, StoreFile, TopicFile } from "../types";
 import { computeSystemGrouping, getComponentPartition, type DockedInfraItem } from "../utils/mapGrouping";
+import { computeMapSpotlight, edgeSelectionId } from "../utils/mapSpotlight";
 import { isServedApiSurface } from "../utils/spaceLookup";
 import { buildRichEndpoints } from "./shared/ApiReferenceView";
 import { InteractiveViewport, type ContentBounds, type MinimapItem, type ViewportFocusTarget } from "./shared/InteractiveViewport";
@@ -114,6 +120,7 @@ interface Props {
   componentCodeInfo?: SpacePayload["component_code_info"];
   selectedId: string | null;
   onSelect: (id: string) => void;
+  onClearSelection?: () => void;
   focusedSystemId?: string | null;
   onFocusSystem?: (systemId: string | null) => void;
   onOpenFullView?: (id: string) => void;
@@ -129,27 +136,35 @@ function plural(n: number, singular: string, pluralWord = `${singular}s`): strin
   return `${n} ${n === 1 ? singular : pluralWord}`;
 }
 
-function edgeColor(kind: string): { stroke: string; dash?: string } {
+function edgeColor(kind: string): {
+  stroke: string;
+  hoverStroke: string;
+  dash?: string;
+  marker: string;
+  hoverMarker: string;
+} {
   switch (kind) {
     case "call":
-      return { stroke: "#4f46e5" };
+      return { stroke: "#4f46e5", hoverStroke: "#2563eb", marker: "url(#arrow-call)", hoverMarker: "url(#arrow-call-hover)" };
     case "depends":
-      return { stroke: "#0284c7" };
+      return { stroke: "#0284c7", hoverStroke: "#06b6d4", marker: "url(#arrow-depends)", hoverMarker: "url(#arrow-depends-hover)" };
     case "publish":
     case "consume":
-      return { stroke: "#7c3aed", dash: "6 4" };
+      return { stroke: "#7c3aed", hoverStroke: "#c026d3", dash: "6 4", marker: "url(#arrow-event)", hoverMarker: "url(#arrow-event-hover)" };
     case "read":
     case "write":
-      return { stroke: "#0d9488" };
+      return { stroke: "#0d9488", hoverStroke: "#10b981", marker: "url(#arrow-data)", hoverMarker: "url(#arrow-data-hover)" };
     case "unresolved_call":
-      return { stroke: "#d97706", dash: "3 4" };
+      return { stroke: "#d97706", hoverStroke: "#f59e0b", dash: "3 4", marker: "url(#arrow-warn)", hoverMarker: "url(#arrow-warn-hover)" };
     default:
-      return { stroke: "#64748b" };
+      return { stroke: "#64748b", hoverStroke: "#3b82f6", marker: "url(#arrow-call)", hoverMarker: "url(#arrow-call-hover)" };
   }
 }
 
 function NodeIcon({ kind }: { kind: GraphNodeMeta["kind"] }) {
   switch (kind) {
+    case "domain":
+      return <LayoutGrid size={12} />;
     case "system":
       return <Layers size={12} />;
     case "unit":
@@ -200,6 +215,7 @@ export function SystemMapCanvas({
   componentCodeInfo,
   selectedId,
   onSelect,
+  onClearSelection,
   focusedSystemId: controlledFocusedSystemId,
   onFocusSystem,
   onOpenFullView,
@@ -228,11 +244,42 @@ export function SystemMapCanvas({
   const [compactInfra, setCompactInfra] = useState(true);
   const [hideLibraries, setHideLibraries] = useState(true);
   const [hiddenEdgeLayers, setHiddenEdgeLayers] = useState<ReadonlySet<EdgeLayer>>(() => new Set());
+  const [expandedDomains, setExpandedDomains] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedUnits, setExpandedUnits] = useState<ReadonlySet<string>>(() => new Set());
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
+  const [isCompactLod, setIsCompactLod] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [focusTarget, setFocusTarget] = useState<ViewportFocusTarget | null>(null);
   const [layoutSeq, setLayoutSeq] = useState(0);
+  const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
+  const [legendMenuOpen, setLegendMenuOpen] = useState(false);
+  const displayMenuRef = useRef<HTMLDivElement>(null);
+  const legendMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!displayMenuOpen && !legendMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (displayMenuOpen && displayMenuRef.current && !displayMenuRef.current.contains(e.target as Node)) {
+        setDisplayMenuOpen(false);
+      }
+      if (legendMenuOpen && legendMenuRef.current && !legendMenuRef.current.contains(e.target as Node)) {
+        setLegendMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setDisplayMenuOpen(false);
+        setLegendMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", onPointerDown);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [displayMenuOpen, legendMenuOpen]);
 
   // Reset focusedSystemId if workspace changes and no longer contains it
   useEffect(() => {
@@ -241,17 +288,41 @@ export function SystemMapCanvas({
     }
   }, [systems, focusedSystemId]);
 
-  // Esc exits Focus System mode (when not typing in an input)
+  // Reset hover and 1-hop state when selection is cleared
   useEffect(() => {
-    if (!focusedSystemId) return;
+    if (!selectedId) {
+      setHoveredId(null);
+      setHoveredEdgeId(null);
+      setIsolateEgo(false);
+    }
+  }, [selectedId]);
+
+  // Clear stale hoveredEdgeId if routedEdges no longer contains it
+  useEffect(() => {
+    if (hoveredEdgeId && !routedEdges.some((e) => edgeSelectionId(e) === hoveredEdgeId)) {
+      setHoveredEdgeId(null);
+    }
+  }, [hoveredEdgeId, routedEdges]);
+
+  // Esc clears selection first, then exits Focus System mode (when menus are closed and not typing in an input)
+  useEffect(() => {
+    if (!selectedId && !focusedSystemId) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && (document.activeElement?.tagName ?? "") !== "INPUT") {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      const tag = document.activeElement?.tagName ?? "";
+      if (tag === "INPUT" || tag === "TEXTAREA") return;
+      if (displayMenuOpen || legendMenuOpen) return;
+      if (selectedId && onClearSelection) {
+        setHoveredId(null);
+        setHoveredEdgeId(null);
+        onClearSelection();
+      } else if (focusedSystemId) {
         setFocusedSystemId(null);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [focusedSystemId]);
+  }, [selectedId, focusedSystemId, displayMenuOpen, legendMenuOpen, onClearSelection, setFocusedSystemId]);
 
   const toggleEdgeLayer = (layer: EdgeLayer) => {
     setHiddenEdgeLayers((prev) => {
@@ -261,6 +332,49 @@ export function SystemMapCanvas({
       return next;
     });
   };
+
+  const toggleDomain = (domId: string) => {
+    setExpandedDomains((prev) => {
+      const next = new Set(prev);
+      if (next.has(domId)) next.delete(domId);
+      else next.add(domId);
+      return next;
+    });
+  };
+
+  // Prune stale domain IDs on workspace change
+  useEffect(() => {
+    const validDomains = new Set(systems.map((s) => s.system.domain ?? "domain:general"));
+    setExpandedDomains((prev) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const d of prev) {
+        if (validDomains.has(d)) next.add(d);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [systems]);
+
+  // If a system is expanded externally (e.g., via InspectorDrawer selection), ensure its domain is expanded
+  const prevExpandedSystemsRef = useRef<ReadonlySet<string>>(expandedSystems);
+  useEffect(() => {
+    const prev = prevExpandedSystemsRef.current;
+    prevExpandedSystemsRef.current = expandedSystems;
+    const newlyExpandedDomains: string[] = [];
+    for (const sysId of expandedSystems) {
+      if (!prev.has(sysId)) {
+        const sys = systems.find((s) => s.id === sysId);
+        if (sys) newlyExpandedDomains.push(sys.system.domain ?? "domain:general");
+      }
+    }
+    if (newlyExpandedDomains.length > 0) {
+      setExpandedDomains((curr) => {
+        if (newlyExpandedDomains.every((d) => curr.has(d))) return curr;
+        return new Set([...curr, ...newlyExpandedDomains]);
+      });
+    }
+  }, [expandedSystems, systems]);
 
   const toggleUnit = (unitId: string) => {
     setExpandedUnits((prev) => {
@@ -351,12 +465,35 @@ export function SystemMapCanvas({
       ? systems.filter((s) => focusedNeighborIds.has(s.id))
       : systems;
 
-    const anyExpanded = focusedSystemId !== null || scopedSystems.some((s) => expandedSystems.has(s.id));
+    const hasExplicitDomain = scopedSystems.some((s) => Boolean(s.system.domain));
     const distinctDomains = new Set(scopedSystems.map((s) => s.system.domain ?? "domain:general"));
-    const useDomainContainers = !focusedSystemId && !anyExpanded && distinctDomains.size > 1;
+    const useDomainContainers = !focusedSystemId && (distinctDomains.size > 1 || (distinctDomains.size === 1 && hasExplicitDomain));
+    const canCollapseDomains = useDomainContainers && distinctDomains.size > 1;
     const domainChildrenMap = new Map<string, Array<Record<string, unknown>>>();
+    const systemsByDomain = new Map<string, LoadedSystem[]>();
+    if (useDomainContainers) {
+      for (const sys of scopedSystems) {
+        const domId = sys.system.domain ?? "domain:general";
+        let list = systemsByDomain.get(domId);
+        if (!list) {
+          list = [];
+          systemsByDomain.set(domId, list);
+        }
+        list.push(sys);
+      }
+    }
 
     for (const sys of scopedSystems) {
+      const domId = sys.system.domain ?? "domain:general";
+      if (canCollapseDomains && !expandedDomains.has(domId)) {
+        // Domain is collapsed: roll all systems & their internals up to the domain card
+        compToVisible.set(sys.id, domId);
+        for (const c of sys.components) compToVisible.set(c.id, domId);
+        for (const s of sys.stores) compToVisible.set(s.id, domId);
+        for (const t of sys.topics) compToVisible.set(t.id, domId);
+        continue;
+      }
+
       const hasChildren = sys.components.length + sys.stores.length + sys.topics.length > 0;
       const isExpanded = hasChildren && (focusedSystemId === sys.id || (!focusedSystemId && expandedSystems.has(sys.id)));
       const dataCount = sys.stores.length + sys.topics.length;
@@ -644,7 +781,7 @@ export function SystemMapCanvas({
             layoutOptions: { "elk.partitioning.partition": "3" },
           });
         }
-        elkChildren.push({
+        const expandedSysNode = {
           id: sys.id,
           layoutOptions: {
             "elk.algorithm": "layered",
@@ -662,34 +799,69 @@ export function SystemMapCanvas({
             "elk.nodeSize.minimum": "(320,160)",
           },
           children: innerChildren,
-        });
+        };
+        if (useDomainContainers) {
+          let list = domainChildrenMap.get(domId);
+          if (!list) {
+            list = [];
+            domainChildrenMap.set(domId, list);
+          }
+          list.push(expandedSysNode);
+        } else {
+          elkChildren.push(expandedSysNode);
+        }
       }
     }
 
     if (useDomainContainers) {
-      for (const [domId, domChildren] of domainChildrenMap.entries()) {
-        metaById.set(domId, {
-          id: domId,
-          kind: "domain",
-          title: formatDomainLabel(domId),
-          subtitle: plural(domChildren.length, "system"),
-          isDomain: true,
-        });
-        elkChildren.push({
-          id: domId,
-          layoutOptions: {
-            "elk.algorithm": "layered",
-            "elk.direction": "RIGHT",
-            "elk.aspectRatio": "1.75",
-            "elk.separateConnectedComponents": "true",
-            "elk.spacing.componentComponent": "26",
-            "elk.padding": "[top=44,left=20,bottom=20,right=20]",
-            "elk.spacing.nodeNode": "24",
-            "elk.layered.spacing.nodeNodeBetweenLayers": "52",
-            "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
-          },
-          children: domChildren,
-        });
+      for (const [domId, domSystems] of systemsByDomain.entries()) {
+        const isDomExpanded = !canCollapseDomains || expandedDomains.has(domId);
+        if (!isDomExpanded) {
+          const totalComps = domSystems.reduce((sum, s) => sum + s.components.length, 0);
+          const previewNames = domSystems.slice(0, 3).map((s) => s.system.name);
+          const more = domSystems.length > 3 ? ` +${domSystems.length - 3}` : "";
+          metaById.set(domId, {
+            id: domId,
+            kind: "domain",
+            title: formatDomainLabel(domId),
+            subtitle: `${previewNames.join(" · ")}${more}`,
+            countText: `${plural(domSystems.length, "system")}${totalComps > 0 ? ` · ${plural(totalComps, "component")}` : ""}`,
+            expandable: true,
+            expanded: false,
+            isDomain: true,
+          });
+          elkChildren.push({
+            id: domId,
+            width: 268,
+            height: 126,
+          });
+        } else {
+          const domChildren = domainChildrenMap.get(domId) ?? [];
+          metaById.set(domId, {
+            id: domId,
+            kind: "domain",
+            title: formatDomainLabel(domId),
+            subtitle: plural(domChildren.length, "system"),
+            expandable: canCollapseDomains,
+            expanded: true,
+            isDomain: true,
+          });
+          elkChildren.push({
+            id: domId,
+            layoutOptions: {
+              "elk.algorithm": "layered",
+              "elk.direction": "RIGHT",
+              "elk.aspectRatio": "1.75",
+              "elk.separateConnectedComponents": "true",
+              "elk.spacing.componentComponent": "26",
+              "elk.padding": "[top=44,left=20,bottom=20,right=20]",
+              "elk.spacing.nodeNode": "24",
+              "elk.layered.spacing.nodeNodeBetweenLayers": "52",
+              "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
+            },
+            children: domChildren,
+          });
+        }
       }
     }
 
@@ -820,7 +992,7 @@ export function SystemMapCanvas({
     }));
 
     return { metaById, elkChildren, elkEdges, hiddenSupportCount, useDomainContainers };
-  }, [systems, externals, unassignedStores, unassignedTopics, edges, expandedSystems, expandedUnits, focusedSystemId, focusedNeighborIds, showExternals, hideSupportModules, connectedEntityIds, compactInfra, hideLibraries, hiddenEdgeLayers, diffByEntity, scannedTableNames, componentCodeInfo, incomingCountByComp, directDepsOnly]);
+  }, [systems, externals, unassignedStores, unassignedTopics, edges, expandedDomains, expandedSystems, expandedUnits, focusedSystemId, focusedNeighborIds, showExternals, hideSupportModules, connectedEntityIds, compactInfra, hideLibraries, hiddenEdgeLayers, diffByEntity, scannedTableNames, componentCodeInfo, incomingCountByComp, directDepsOnly]);
 
   useEffect(() => {
     let cancelled = false;
@@ -998,18 +1170,58 @@ export function SystemMapCanvas({
     return set;
   }, [isolateEgo, selectedId, routedEdges]);
 
-  // Hover spotlight: keep the hovered node + its 1-hop neighbors crisp while softly receding unrelated nodes
-  const hoverSpotlightSet = useMemo(() => {
-    if (!hoveredId) return null;
-    const set = new Set<string>([hoveredId]);
-    for (const e of routedEdges) {
-      if (e.from === hoveredId || e.to === hoveredId) {
-        set.add(e.from);
-        set.add(e.to);
-      }
-    }
-    return set;
-  }, [hoveredId, routedEdges]);
+  // Unified spotlight: keeps nodes and edges consistent across hover and selection
+  const spotlight = useMemo(
+    () => computeMapSpotlight(hoveredId, hoveredEdgeId, selectedId, routedEdges),
+    [hoveredId, hoveredEdgeId, selectedId, routedEdges],
+  );
+  const hoverSpotlightSet = spotlight.nodeSpotlightSet;
+
+  // Precompute geometry & styling per edge once per layout (never during pan/zoom/hover)
+  const preparedEdges = useMemo(
+    () =>
+      routedEdges.map((edge) => {
+        const edgeSelId = edgeSelectionId(edge);
+        const style = edgeColor(edge.kind);
+        const d = roundedPolylinePath(edge.points, 12);
+        const badgePos = edgeBadgePositions.get(edge.id);
+        const midIdx = Math.floor(edge.points.length / 2);
+        const pA = edge.points[midIdx - 1] ?? edge.points[0]!;
+        const pB = edge.points[midIdx] ?? edge.points[edge.points.length - 1]!;
+        const midX = badgePos?.x ?? (pA.x + pB.x) / 2;
+        const midY = badgePos?.y ?? (pA.y + pB.y) / 2;
+        return { edge, edgeSelId, style, d, midX, midY };
+      }),
+    [routedEdges, edgeBadgePositions],
+  );
+
+  const containerNodes = useMemo(() => nodes.filter((n) => n.isContainer), [nodes]);
+  const leafNodes = useMemo(() => nodes.filter((n) => !n.isContainer), [nodes]);
+
+  const handleZoomChange = useCallback((z: number) => {
+    const compact = z < 0.44;
+    setIsCompactLod((prev) => (prev === compact ? prev : compact));
+  }, []);
+
+  const handleCanvasMouseOver = useCallback((e: React.MouseEvent<HTMLDivElement>) => {
+    const target = e.target as Element | null;
+    const hit = target?.closest?.("[data-node-id], [data-edge-id]");
+    const nextNode = hit?.getAttribute("data-node-id") ?? null;
+    const nextEdge = nextNode ? null : (hit?.getAttribute("data-edge-id") ?? null);
+    setHoveredId((prev) => (prev === nextNode ? prev : nextNode));
+    setHoveredEdgeId((prev) => (prev === nextEdge ? prev : nextEdge));
+  }, []);
+
+  const handleCanvasMouseLeave = useCallback(() => {
+    setHoveredId(null);
+    setHoveredEdgeId(null);
+  }, []);
+
+  const handleBackgroundClick = useCallback(() => {
+    setHoveredId(null);
+    setHoveredEdgeId(null);
+    if (selectedId) onClearSelection?.();
+  }, [selectedId, onClearSelection]);
 
   // Quick search filter across visible cards
   const normalizedQuery = searchQuery.trim().toLowerCase();
@@ -1064,8 +1276,15 @@ export function SystemMapCanvas({
     [nodes],
   );
 
+  const allDomainIds = useMemo(
+    () => [...new Set(systems.map((s) => s.system.domain ?? "domain:general"))],
+    [systems],
+  );
+  const hasCollapsibleDomains = !focusedSystemId && allDomainIds.length > 1;
+  const allDomainsExpanded = !hasCollapsibleDomains || expandedDomains.size >= allDomainIds.length;
+  const anyDomainExpanded = hasCollapsibleDomains && expandedDomains.size > 0;
   const expandableSystemsCount = systems.filter((s) => s.components.length + s.stores.length + s.topics.length > 0).length;
-  const allExpanded = expandableSystemsCount > 0 && expandedSystems.size >= expandableSystemsCount;
+  const allExpanded = allDomainsExpanded && expandableSystemsCount > 0 && expandedSystems.size >= expandableSystemsCount;
   const anyExpandedNow = focusedSystemId !== null || expandedSystems.size > 0;
   const hasLibraries = systems.some((s) => s.components.some((c) => c.component.kind === "module"));
   const hasDependsEdges = edges.some((e) => e.kind === "depends");
@@ -1079,7 +1298,12 @@ export function SystemMapCanvas({
       maxFitZoom={1.04}
       focusTarget={focusTarget}
       minimapItems={minimapItems}
-      hint="Two-finger pan · Pinch to zoom · Click Focus to isolate a system · Esc to return · Double-click any card for full view"
+      onBackgroundClick={handleBackgroundClick}
+      onMouseOver={handleCanvasMouseOver}
+      onMouseLeave={handleCanvasMouseLeave}
+      onPanOrZoom={handleCanvasMouseLeave}
+      onZoomChange={handleZoomChange}
+      hint="Two-finger pan · Pinch to zoom · Click empty canvas or Esc to deselect · Double-click any card for full view"
       breadcrumb={
         <div className="canvas-breadcrumb">
           <button
@@ -1152,59 +1376,41 @@ export function SystemMapCanvas({
             )}
           </div>
 
-          {!focusedSystemId && expandableSystemsCount > 0 && onExpandAll && onCollapseAll && (
+          {!focusedSystemId && (hasCollapsibleDomains || (expandableSystemsCount > 0 && onExpandAll && onCollapseAll)) && (
             <div className="pill-group">
-              <button
-                className="icon-btn"
-                onClick={allExpanded ? onCollapseAll : onExpandAll}
-                title={allExpanded ? "Collapse all systems" : "Expand all systems"}
-              >
-                {allExpanded ? <ChevronsDownUp size={13} /> : <ChevronsUpDown size={13} />}
-                {allExpanded ? "Collapse All" : "Expand All"}
-              </button>
-            </div>
-          )}
-
-          {!focusedSystemId && externals.length > 0 && (
-            <div className="pill-group">
-              <button
-                className={`icon-btn ${showExternals ? "active" : ""}`}
-                onClick={() => setShowExternals((v) => !v)}
-                title={showExternals ? "Hide 3rd-party external systems in Landscape view" : "Show 3rd-party external systems in Landscape view"}
-              >
-                <Globe size={13} /> Externals ({externals.length})
-              </button>
-            </div>
-          )}
-
-          {anyExpandedNow && (visibleModel.hiddenSupportCount > 0 || !hideSupportModules) && (
-            <div className="pill-group">
-              <button
-                className={`icon-btn ${!hideSupportModules ? "active" : ""}`}
-                onClick={() => setHideSupportModules((v) => !v)}
-                title={hideSupportModules ? "Show zero-edge supporting repos (GitOps, docs, templates, observability)" : "Hide zero-edge supporting repos"}
-              >
-                <FolderGit2 size={13} /> {hideSupportModules ? `+${visibleModel.hiddenSupportCount} Support` : "Hide Support"}
-              </button>
-            </div>
-          )}
-
-          {anyExpandedNow && (
-            <div className="pill-group">
-              <button
-                className={`icon-btn ${compactInfra ? "active" : ""}`}
-                onClick={() => setCompactInfra((v) => !v)}
-                title={compactInfra ? "Dock captive stores, single-publisher topics, and shared-store service groups" : "Show every store, topic, and component separately"}
-              >
-                <Package size={13} /> {compactInfra ? "Grouped" : "Raw"}
-              </button>
-              {compactInfra && hasLibraries && (
+              {hasCollapsibleDomains && !allDomainsExpanded ? (
                 <button
-                  className={`icon-btn ${hideLibraries ? "active" : ""}`}
-                  onClick={() => setHideLibraries((v) => !v)}
-                  title={hideLibraries ? "Shared libraries docked as chips (click to expand)" : "Showing standalone library nodes"}
+                  className="icon-btn"
+                  onClick={() => setExpandedDomains(new Set(allDomainIds))}
+                  title="Expand all domains to show systems"
                 >
-                  <Box size={13} /> {hideLibraries ? "Libs Docked" : "Libs"}
+                  <ChevronsUpDown size={13} />
+                  Expand Domains
+                </button>
+              ) : expandableSystemsCount > 0 && onExpandAll && !allExpanded ? (
+                <button
+                  className="icon-btn"
+                  onClick={() => {
+                    if (hasCollapsibleDomains) setExpandedDomains(new Set(allDomainIds));
+                    onExpandAll();
+                  }}
+                  title="Expand all systems to show components"
+                >
+                  <ChevronsUpDown size={13} />
+                  Expand Systems
+                </button>
+              ) : null}
+              {(anyDomainExpanded || expandedSystems.size > 0) && (
+                <button
+                  className="icon-btn"
+                  onClick={() => {
+                    setExpandedDomains(new Set());
+                    onCollapseAll?.();
+                  }}
+                  title={hasCollapsibleDomains ? "Collapse all domains and systems" : "Collapse all systems"}
+                >
+                  <ChevronsDownUp size={13} />
+                  Collapse All
                 </button>
               )}
             </div>
@@ -1222,17 +1428,114 @@ export function SystemMapCanvas({
             </div>
           )}
 
-          {anyExpandedNow && (hasDependsEdges || directDepsOnly) && (
-            <div className="pill-group">
-              <button
-                className={`icon-btn ${directDepsOnly ? "active" : ""}`}
-                onClick={() => setDirectDepsOnly((v) => !v)}
-                title="Hide transitive module dependency shortcuts"
-              >
-                {directDepsOnly ? "Direct Deps" : "All Deps"}
-              </button>
-            </div>
-          )}
+          {((!focusedSystemId && externals.length > 0) || anyExpandedNow) && (() => {
+            const nonDefaultCount =
+              (!focusedSystemId && externals.length > 0 && showExternals !== (externals.length <= 4) ? 1 : 0) +
+              (anyExpandedNow && !hideSupportModules ? 1 : 0) +
+              (anyExpandedNow && !compactInfra ? 1 : 0) +
+              (anyExpandedNow && compactInfra && hasLibraries && !hideLibraries ? 1 : 0) +
+              (anyExpandedNow && directDepsOnly ? 1 : 0);
+            return (
+              <div ref={displayMenuRef} className="pill-group" style={{ position: "relative" }} data-no-pan>
+                <button
+                  type="button"
+                  className={`icon-btn ${displayMenuOpen || nonDefaultCount > 0 ? "active" : ""}`}
+                  aria-haspopup="menu"
+                  aria-expanded={displayMenuOpen}
+                  onClick={() => setDisplayMenuOpen((o) => !o)}
+                  title="Canvas display options"
+                >
+                  <SlidersHorizontal size={12} />
+                  Display
+                  {nonDefaultCount > 0 && (
+                    <span
+                      style={{
+                        fontSize: 10,
+                        fontWeight: 700,
+                        padding: "0 4px",
+                        borderRadius: 99,
+                        background: "var(--accent)",
+                        color: "#fff",
+                        lineHeight: "14px",
+                      }}
+                    >
+                      {nonDefaultCount}
+                    </span>
+                  )}
+                  <ChevronDown size={11} />
+                </button>
+                {displayMenuOpen && (
+                  <div className="gw-popover" role="menu" style={{ right: 0, left: "auto", minWidth: 230 }}>
+                    {!focusedSystemId && externals.length > 0 && (
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={showExternals}
+                        className={`gw-popover-item ${showExternals ? "active" : ""}`}
+                        onClick={() => setShowExternals((v) => !v)}
+                      >
+                        <Globe size={13} />
+                        <span>Externals ({externals.length})</span>
+                        {showExternals && <Check size={12} className="gw-popover-check" />}
+                      </button>
+                    )}
+                    {anyExpandedNow && (visibleModel.hiddenSupportCount > 0 || !hideSupportModules) && (
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={!hideSupportModules}
+                        className={`gw-popover-item ${!hideSupportModules ? "active" : ""}`}
+                        onClick={() => setHideSupportModules((v) => !v)}
+                      >
+                        <FolderGit2 size={13} />
+                        <span>Support modules ({visibleModel.hiddenSupportCount})</span>
+                        {!hideSupportModules && <Check size={12} className="gw-popover-check" />}
+                      </button>
+                    )}
+                    {anyExpandedNow && (
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={compactInfra}
+                        className={`gw-popover-item ${compactInfra ? "active" : ""}`}
+                        onClick={() => setCompactInfra((v) => !v)}
+                      >
+                        <Package size={13} />
+                        <span>Group captive infra</span>
+                        {compactInfra && <Check size={12} className="gw-popover-check" />}
+                      </button>
+                    )}
+                    {anyExpandedNow && compactInfra && hasLibraries && (
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={hideLibraries}
+                        className={`gw-popover-item ${hideLibraries ? "active" : ""}`}
+                        onClick={() => setHideLibraries((v) => !v)}
+                      >
+                        <Box size={13} />
+                        <span>Dock shared libraries</span>
+                        {hideLibraries && <Check size={12} className="gw-popover-check" />}
+                      </button>
+                    )}
+                    {anyExpandedNow && (hasDependsEdges || directDepsOnly) && (
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={directDepsOnly}
+                        className={`gw-popover-item ${directDepsOnly ? "active" : ""}`}
+                        onClick={() => setDirectDepsOnly((v) => !v)}
+                      >
+                        <Layers size={13} />
+                        <span>Direct deps only</span>
+                        {directDepsOnly && <Check size={12} className="gw-popover-check" />}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {toolbarExtra}
         </>
@@ -1242,68 +1545,146 @@ export function SystemMapCanvas({
           <marker id="arrow-call" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
             <path d="M 0 1.5 L 9.5 5 L 0 8.5 z" fill="#4f46e5" />
           </marker>
+          <marker id="arrow-call-hover" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9.5 5 L 0 8.5 z" fill="#2563eb" />
+          </marker>
           <marker id="arrow-depends" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
             <path d="M 0 1.5 L 9.5 5 L 0 8.5 z" fill="#0284c7" />
+          </marker>
+          <marker id="arrow-depends-hover" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9.5 5 L 0 8.5 z" fill="#06b6d4" />
           </marker>
           <marker id="arrow-event" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
             <path d="M 0 1.5 L 9.5 5 L 0 8.5 z" fill="#7c3aed" />
           </marker>
+          <marker id="arrow-event-hover" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9.5 5 L 0 8.5 z" fill="#c026d3" />
+          </marker>
           <marker id="arrow-data" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
             <path d="M 0 1.5 L 9.5 5 L 0 8.5 z" fill="#0d9488" />
+          </marker>
+          <marker id="arrow-data-hover" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9.5 5 L 0 8.5 z" fill="#10b981" />
           </marker>
           <marker id="arrow-warn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
             <path d="M 0 1.5 L 9.5 5 L 0 8.5 z" fill="#d97706" />
           </marker>
+          <marker id="arrow-warn-hover" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9.5 5 L 0 8.5 z" fill="#f59e0b" />
+          </marker>
         </defs>
       }
       legend={
-        <>
+        <div ref={legendMenuRef} style={{ position: "relative", display: "inline-flex" }} data-no-pan>
           <button
             type="button"
-            className={`legend-item legend-btn ${hiddenEdgeLayers.has("sync") ? "off" : ""}`}
-            onClick={() => toggleEdgeLayer("sync")}
-            title="Click to toggle synchronous call edges"
+            className={`icon-btn ${legendMenuOpen || hiddenEdgeLayers.size > 0 ? "active" : ""}`}
+            aria-haspopup="menu"
+            aria-expanded={legendMenuOpen}
+            onClick={() => setLegendMenuOpen((o) => !o)}
+            title="Edge legend & layer filter"
           >
-            <span className="legend-line" style={{ background: "#4f46e5" }} /> Sync Call
+            <Info size={12} />
+            Legend
+            {hiddenEdgeLayers.size > 0 && (
+              <span
+                style={{
+                  fontSize: 10,
+                  fontWeight: 700,
+                  padding: "0 4px",
+                  borderRadius: 99,
+                  background: "var(--amber)",
+                  color: "#fff",
+                  lineHeight: "14px",
+                }}
+              >
+                {hiddenEdgeLayers.size} off
+              </span>
+            )}
+            <ChevronDown size={11} />
           </button>
-          {hasDependsEdges && (
-            <button
-              type="button"
-              className={`legend-item legend-btn ${hiddenEdgeLayers.has("depends") ? "off" : ""}`}
-              onClick={() => toggleEdgeLayer("depends")}
-              title="Click to toggle module dependency edges"
+          {legendMenuOpen && (
+            <div
+              className="gw-popover"
+              role="menu"
+              style={{
+                top: "auto",
+                bottom: "calc(100% + 8px)",
+                left: 0,
+                right: "auto",
+                minWidth: 204,
+              }}
             >
-              <span className="legend-line" style={{ background: "#0284c7" }} /> Module Dep
-            </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={!hiddenEdgeLayers.has("sync")}
+                className={`gw-popover-item ${!hiddenEdgeLayers.has("sync") ? "active" : ""}`}
+                onClick={() => toggleEdgeLayer("sync")}
+              >
+                <span className="legend-line" style={{ background: "#4f46e5" }} />
+                <span>Sync Call</span>
+                {!hiddenEdgeLayers.has("sync") && <Check size={12} className="gw-popover-check" />}
+              </button>
+              {hasDependsEdges && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={!hiddenEdgeLayers.has("depends")}
+                  className={`gw-popover-item ${!hiddenEdgeLayers.has("depends") ? "active" : ""}`}
+                  onClick={() => toggleEdgeLayer("depends")}
+                >
+                  <span className="legend-line" style={{ background: "#0284c7" }} />
+                  <span>Module Dep</span>
+                  {!hiddenEdgeLayers.has("depends") && <Check size={12} className="gw-popover-check" />}
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={!hiddenEdgeLayers.has("async")}
+                className={`gw-popover-item ${!hiddenEdgeLayers.has("async") ? "active" : ""}`}
+                onClick={() => toggleEdgeLayer("async")}
+              >
+                <span className="legend-line" style={{ borderTop: "2px dashed #7c3aed" }} />
+                <span>Async Event</span>
+                {!hiddenEdgeLayers.has("async") && <Check size={12} className="gw-popover-check" />}
+              </button>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={!hiddenEdgeLayers.has("data")}
+                className={`gw-popover-item ${!hiddenEdgeLayers.has("data") ? "active" : ""}`}
+                onClick={() => toggleEdgeLayer("data")}
+              >
+                <span className="legend-line" style={{ background: "#0d9488" }} />
+                <span>Data Access</span>
+                {!hiddenEdgeLayers.has("data") && <Check size={12} className="gw-popover-check" />}
+              </button>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: 8,
+                  padding: "6px 10px",
+                  fontSize: 12,
+                  color: "var(--text-faint)",
+                  borderTop: "1px solid var(--border)",
+                  marginTop: 2,
+                }}
+              >
+                <span className="legend-line" style={{ borderTop: "2px dotted #d97706" }} />
+                <span>Unresolved</span>
+              </div>
+            </div>
           )}
-          <button
-            type="button"
-            className={`legend-item legend-btn ${hiddenEdgeLayers.has("async") ? "off" : ""}`}
-            onClick={() => toggleEdgeLayer("async")}
-            title="Click to toggle async pub/sub event edges"
-          >
-            <span className="legend-line" style={{ borderTop: "2px dashed #7c3aed" }} /> Async Event
-          </button>
-          <button
-            type="button"
-            className={`legend-item legend-btn ${hiddenEdgeLayers.has("data") ? "off" : ""}`}
-            onClick={() => toggleEdgeLayer("data")}
-            title="Click to toggle store read/write edges"
-          >
-            <span className="legend-line" style={{ background: "#0d9488" }} /> Data Access
-          </button>
-          <span className="legend-item"><span className="legend-line" style={{ borderTop: "2px dotted #d97706" }} /> Unresolved</span>
-        </>
+        </div>
       }
     >
-      {({ zoom }) => {
-        const isCompactLod = zoom < 0.44;
-        return (
+      {
           <>
             {/* Domain, System & Conceptual Unit Containers first */}
-            {nodes
-              .filter((n) => n.isContainer)
-              .map((n) => {
+            {containerNodes.map((n) => {
                 const isDomain = Boolean(n.meta.isDomain);
                 const isUnit = Boolean(n.meta.isUnit);
                 const headerH = isDomain ? 38 : isUnit && n.meta.docked?.length ? 64 : 46;
@@ -1332,9 +1713,24 @@ export function SystemMapCanvas({
                     />
                     <foreignObject x={n.x} y={n.y} width={n.width} height={headerH}>
                       {isDomain ? (
-                        <div className="domain-container-header">
-                          <span className="domain-container-title">{n.meta.title}</span>
-                          {n.meta.subtitle && <span className="domain-container-sub">{n.meta.subtitle}</span>}
+                        <div className="domain-container-header" data-no-pan>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
+                            <LayoutGrid size={12} color="var(--accent)" style={{ flexShrink: 0 }} />
+                            <span className="domain-container-title">{n.meta.title}</span>
+                            {n.meta.subtitle && <span className="domain-container-sub">{n.meta.subtitle}</span>}
+                          </div>
+                          {n.meta.expandable && (
+                            <button
+                              className="expand-btn"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleDomain(n.id);
+                              }}
+                              title="Collapse domain"
+                            >
+                              Collapse
+                            </button>
+                          )}
                         </div>
                       ) : (
                         <div
@@ -1432,93 +1828,196 @@ export function SystemMapCanvas({
                 );
               })}
 
-            {/* Edges — rounded corners, calm ambient opacity, crisp hover/selection spotlight */}
-            {routedEdges.map((edge) => {
-              const edgeSelId = `edge:${edge.from}|${edge.to}|${edge.kind}`;
-              const isEdgeSelected = selectedId === edgeSelId;
-              const style = edgeColor(edge.kind);
-              const focusId = hoveredId ?? (selectedId && !selectedId.startsWith("edge:") ? selectedId : null);
-              const isIncident = isEdgeSelected || Boolean(focusId && (edge.from === focusId || edge.to === focusId));
-              const passiveDimmed = Boolean((focusId || selectedId?.startsWith("edge:")) && !isIncident);
-              const egoDimmed = egoSet !== null && !(egoSet.has(edge.from) && egoSet.has(edge.to));
-              const searchDimmed = searchMatchIds !== null && !(searchMatchIds.has(edge.from) || searchMatchIds.has(edge.to));
-              const dimmed = egoDimmed || passiveDimmed || searchDimmed;
-              const marker =
-                edge.kind === "depends"
-                  ? "url(#arrow-depends)"
-                  : edge.kind === "publish" || edge.kind === "consume"
-                    ? "url(#arrow-event)"
-                    : edge.kind === "read" || edge.kind === "write"
-                      ? "url(#arrow-data)"
-                      : edge.kind === "unresolved_call"
-                        ? "url(#arrow-warn)"
-                        : "url(#arrow-call)";
-              const d = roundedPolylinePath(edge.points, 12);
-              const showCountBadge = (edge.count ?? 1) > 1 && edge.points.length >= 2 && (!isCompactLod || isIncident);
-              const badgePos = edgeBadgePositions.get(edge.id);
-              const midIdx = Math.floor(edge.points.length / 2);
-              const pA = edge.points[midIdx - 1] ?? edge.points[0]!;
-              const pB = edge.points[midIdx] ?? edge.points[edge.points.length - 1]!;
-              const midX = badgePos?.x ?? (pA.x + pB.x) / 2;
-              const midY = badgePos?.y ?? (pA.y + pB.y) / 2;
+            {/* Edges — stable DOM & delegated hover so mouseleave can never drop; active edges also draw in foreground overlay */}
+            {(() => {
+              const overlayEdges: Array<{
+                edge: PositionedEdge;
+                edgeSelId: string;
+                isEdgeSelected: boolean;
+                isEdgeHovered: boolean;
+                style: ReturnType<typeof edgeColor>;
+                d: string;
+                midX: number;
+                midY: number;
+                showCountBadge: boolean;
+                showInspectPill: boolean;
+              }> = [];
+
+              const baseLayer = preparedEdges.map(({ edge, edgeSelId, style, d, midX, midY }) => {
+                const isEdgeSelected = selectedId === edgeSelId;
+                const isEdgeHovered = hoveredEdgeId === edgeSelId;
+                const isSpotlightEdge = spotlight.focusEdgeId === edgeSelId;
+                const isIncident =
+                  isSpotlightEdge ||
+                  Boolean(spotlight.focusNodeId && (edge.from === spotlight.focusNodeId || edge.to === spotlight.focusNodeId));
+                const passiveDimmed = Boolean((spotlight.focusNodeId || spotlight.focusEdgeId) && !isIncident);
+                const egoDimmed = egoSet !== null && !(egoSet.has(edge.from) && egoSet.has(edge.to));
+                const searchDimmed = searchMatchIds !== null && !(searchMatchIds.has(edge.from) || searchMatchIds.has(edge.to));
+                const dimmed = egoDimmed || passiveDimmed || searchDimmed;
+                const isActiveEdge = isSpotlightEdge && !dimmed;
+                const showCountBadge = (edge.count ?? 1) > 1 && edge.points.length >= 2 && (!isCompactLod || isIncident);
+                const showInspectPill = isEdgeHovered && isSpotlightEdge && edge.points.length >= 2 && !dimmed;
+
+                if (isActiveEdge) {
+                  overlayEdges.push({
+                    edge,
+                    edgeSelId,
+                    isEdgeSelected,
+                    isEdgeHovered,
+                    style,
+                    d,
+                    midX,
+                    midY,
+                    showCountBadge,
+                    showInspectPill,
+                  });
+                }
+
+                return (
+                  <g
+                    key={edge.id}
+                    data-no-pan
+                    data-edge-id={edgeSelId}
+                    style={{ cursor: "pointer" }}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelect(edgeSelId);
+                    }}
+                  >
+                    <title>{`${edge.count ?? 1} ${edge.kind}${(edge.count ?? 1) === 1 ? "" : "s"}: ${edge.from} → ${edge.to} — click to inspect`}</title>
+                    <path d={d} fill="none" stroke="transparent" strokeWidth={16} />
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={style.stroke}
+                      strokeWidth={isIncident ? 2.4 : 1.5}
+                      strokeDasharray={style.dash}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      opacity={isActiveEdge ? 0 : dimmed ? 0.09 : isIncident ? 1 : 0.42}
+                      markerEnd={style.marker}
+                    />
+                    {showCountBadge && !dimmed && !isActiveEdge && (() => {
+                      const countStr = String(edge.count);
+                      const badgeW = Math.max(28, countStr.length * 7 + 12);
+                      return (
+                        <g transform={`translate(${midX}, ${midY})`}>
+                          <rect
+                            x={-badgeW / 2}
+                            y={-9}
+                            width={badgeW}
+                            height={18}
+                            rx={9}
+                            fill="var(--surface)"
+                            stroke={style.stroke}
+                            strokeWidth={1.25}
+                          />
+                          <text
+                            textAnchor="middle"
+                            dominantBaseline="central"
+                            fontSize={10}
+                            fontWeight={700}
+                            fill={style.stroke}
+                          >
+                            {edge.count}
+                          </text>
+                        </g>
+                      );
+                    })()}
+                  </g>
+                );
+              });
+
               return (
-                <g
-                  key={edge.id}
-                  data-no-pan
-                  style={{ cursor: "pointer", transition: "opacity 140ms ease" }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onSelect(edgeSelId);
-                  }}
-                >
-                  <title>{`${edge.count ?? 1} ${edge.kind}${(edge.count ?? 1) === 1 ? "" : "s"}: ${edge.from} → ${edge.to} — click to inspect`}</title>
-                  <path d={d} fill="none" stroke="transparent" strokeWidth={14} />
-                  <path
-                    d={d}
-                    fill="none"
-                    stroke={style.stroke}
-                    strokeWidth={isEdgeSelected ? 3.2 : isIncident ? 2.5 : 1.5}
-                    strokeDasharray={style.dash}
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    opacity={dimmed ? 0.09 : isIncident ? 1 : 0.42}
-                    markerEnd={marker}
-                  />
-                  {showCountBadge && !dimmed && (() => {
-                    const countStr = String(edge.count);
-                    const badgeW = Math.max(28, countStr.length * 7 + 12);
-                    return (
-                      <g transform={`translate(${midX}, ${midY})`}>
-                        <rect
-                          x={-badgeW / 2}
-                          y={-9}
-                          width={badgeW}
-                          height={18}
-                          rx={9}
-                          fill={isEdgeSelected ? style.stroke : "var(--surface)"}
-                          stroke={style.stroke}
-                          strokeWidth={isEdgeSelected ? 2 : 1.25}
-                        />
-                        <text
-                          textAnchor="middle"
-                          dominantBaseline="central"
-                          fontSize={10}
-                          fontWeight={700}
-                          fill={isEdgeSelected ? "#ffffff" : style.stroke}
-                        >
-                          {edge.count}
-                        </text>
-                      </g>
-                    );
-                  })()}
-                </g>
+                <>
+                  {baseLayer}
+                  {overlayEdges.length > 0 && (
+                    <g style={{ pointerEvents: "none" }}>
+                      {overlayEdges.map(({ edge, isEdgeSelected, isEdgeHovered, style, d, midX, midY, showCountBadge, showInspectPill }) => (
+                        <g key={`overlay-${edge.id}`}>
+                          <path
+                            d={d}
+                            fill="none"
+                            stroke={style.hoverStroke}
+                            strokeWidth={isEdgeSelected ? 9 : 8}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            opacity={isEdgeSelected ? 0.24 : 0.18}
+                          />
+                          <path
+                            d={d}
+                            fill="none"
+                            stroke={style.hoverStroke}
+                            strokeWidth={isEdgeSelected ? 3.4 : isEdgeHovered ? 3 : 2.4}
+                            strokeDasharray={style.dash}
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                            opacity={1}
+                            markerEnd={style.hoverMarker}
+                          />
+                          {showInspectPill ? (() => {
+                            const label = (edge.count ?? 1) > 1 ? `${edge.count} · Inspect` : "Inspect";
+                            const pillW = Math.max(58, label.length * 6.5 + 16);
+                            return (
+                              <g transform={`translate(${midX}, ${midY})`}>
+                                <rect
+                                  x={-pillW / 2}
+                                  y={-10}
+                                  width={pillW}
+                                  height={20}
+                                  rx={10}
+                                  fill={style.hoverStroke}
+                                  stroke="var(--surface)"
+                                  strokeWidth={1.5}
+                                />
+                                <text
+                                  textAnchor="middle"
+                                  dominantBaseline="central"
+                                  fontSize={10}
+                                  fontWeight={700}
+                                  fill="#ffffff"
+                                >
+                                  {label}
+                                </text>
+                              </g>
+                            );
+                          })() : showCountBadge && (() => {
+                            const countStr = String(edge.count);
+                            const badgeW = Math.max(28, countStr.length * 7 + 12);
+                            return (
+                              <g transform={`translate(${midX}, ${midY})`}>
+                                <rect
+                                  x={-badgeW / 2}
+                                  y={-9}
+                                  width={badgeW}
+                                  height={18}
+                                  rx={9}
+                                  fill={isEdgeSelected ? style.hoverStroke : "var(--surface)"}
+                                  stroke={style.hoverStroke}
+                                  strokeWidth={isEdgeSelected ? 2 : 1.25}
+                                />
+                                <text
+                                  textAnchor="middle"
+                                  dominantBaseline="central"
+                                  fontSize={10}
+                                  fontWeight={700}
+                                  fill={isEdgeSelected ? "#ffffff" : style.hoverStroke}
+                                >
+                                  {edge.count}
+                                </text>
+                              </g>
+                            );
+                          })()}
+                        </g>
+                      ))}
+                    </g>
+                  )}
+                </>
               );
-            })}
+            })()}
 
             {/* Leaf Node Cards */}
-            {nodes
-              .filter((n) => !n.isContainer)
-              .map((n) => {
+            {leafNodes.map((n) => {
                 const egoDimmed = egoSet !== null && !egoSet.has(n.id);
                 const hoverDimmed = hoverSpotlightSet !== null && !hoverSpotlightSet.has(n.id);
                 const searchDimmed = searchMatchIds !== null && !searchMatchIds.has(n.id);
@@ -1531,6 +2030,7 @@ export function SystemMapCanvas({
                   selectedId === n.id || hasSelectedDocked ? "selected" : "",
                   isSearchMatch ? "search-match" : "",
                   dimmed ? "dimmed" : "",
+                  n.meta.kind === "domain" ? "kind-domain" : "",
                   n.meta.kind === "external" ? "kind-external" : "",
                   n.meta.kind === "unit" ? "kind-unit" : "",
                   n.meta.kind === "system" && n.meta.mapped === false ? "kind-stub" : "",
@@ -1545,25 +2045,29 @@ export function SystemMapCanvas({
                   <foreignObject key={n.id} x={n.x} y={n.y} width={n.width} height={n.height}>
                     <div
                       className={classes}
+                      data-node-id={n.id}
                       onClick={() => {
-                        if (n.meta.isUnit) toggleUnit(n.id);
+                        if (n.meta.isDomain) toggleDomain(n.id);
+                        else if (n.meta.isUnit) toggleUnit(n.id);
                         else onSelect(n.id);
                       }}
                       onDoubleClick={() => {
-                        if (n.meta.kind === "system" && n.meta.expandable) {
+                        if (n.meta.isDomain) {
+                          return;
+                        } else if (n.meta.kind === "system" && n.meta.expandable) {
                           setFocusedSystemId(n.id);
                         } else if (!n.meta.isUnit) {
                           onOpenFullView?.(n.id);
                         }
                       }}
-                      onMouseEnter={() => setHoveredId(n.id)}
-                      onMouseLeave={() => setHoveredId((prev) => (prev === n.id ? null : prev))}
                       title={
-                        n.meta.kind === "system" && n.meta.expandable
-                          ? "Click to inspect · Double-click to focus this system"
-                          : n.meta.isUnit
-                            ? "Click to expand grouped repos"
-                            : "Click to inspect · Double-click for full view"
+                        n.meta.isDomain
+                          ? "Click to expand domain and show its systems"
+                          : n.meta.kind === "system" && n.meta.expandable
+                            ? "Click to inspect · Double-click to focus this system"
+                            : n.meta.isUnit
+                              ? "Click to expand grouped repos"
+                              : "Click to inspect · Double-click for full view"
                       }
                     >
                       <div>
@@ -1630,7 +2134,8 @@ export function SystemMapCanvas({
                               className="expand-btn"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                if (n.meta.isUnit) toggleUnit(n.id);
+                                if (n.meta.isDomain) toggleDomain(n.id);
+                                else if (n.meta.isUnit) toggleUnit(n.id);
                                 else onToggleExpand(n.id);
                               }}
                             >
@@ -1644,8 +2149,7 @@ export function SystemMapCanvas({
                 );
               })}
           </>
-        );
-      }}
+      }
     </InteractiveViewport>
   );
 }

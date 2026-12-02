@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowLeft, FileCode2, GitBranch, Map as MapIcon, Search } from "lucide-react";
+import { AlertTriangle, FileCode2, GitBranch, Map as MapIcon, Search } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CommandPalette, type SearchHit } from "./components/CommandPalette";
 import { EntityDetailPage } from "./components/EntityDetailPage";
@@ -314,30 +314,22 @@ export function App() {
               title="All Workspaces"
             >
               <span className="brand-mark">G</span>
-              Groundwork
+              <span className="brand-wordmark">Groundwork</span>
             </a>
 
             {activeWs && (
               <>
-                <a
-                  href="/"
-                  className="icon-btn"
-                  style={{ textDecoration: "none" }}
-                  onClick={(e) => {
-                    if (isModifiedClick(e)) return;
-                    e.preventDefault();
-                    navigate({ kind: "landing" });
-                    loadWorkspaces();
-                  }}
-                  title="Back to all workspaces"
-                >
-                  <ArrowLeft size={13} /> Workspaces
-                </a>
-
+                <span className="topbar-slash" aria-hidden="true">/</span>
                 <select
                   className="select"
+                  aria-label="Workspace"
                   value={currentWsMeta?.id ?? activeWs}
                   onChange={(e) => {
+                    if (e.target.value === "__all__") {
+                      navigate({ kind: "landing" });
+                      loadWorkspaces();
+                      return;
+                    }
                     const nextWs = workspaces.find((w) => w.id === e.target.value);
                     const nextProj = nextWs?.mode === "multi-project" ? nextWs.projects[0] : undefined;
                     navigate({ kind: "map", ws: e.target.value, ...(nextProj ? { project: nextProj } : {}) });
@@ -345,14 +337,16 @@ export function App() {
                 >
                   {workspaces.map((w) => (
                     <option key={w.id} value={w.id}>
-                      {w.name} ({w.mode === "multi-project" ? "projects" : "org"})
+                      {w.name}
                     </option>
                   ))}
+                  <option value="__all__">All workspaces…</option>
                 </select>
 
                 {currentWsMeta?.mode === "multi-project" && (
                   <select
                     className="select"
+                    aria-label="Project"
                     value={activeProject ?? ""}
                     onChange={(e) => navigate({ kind: "map", ws: activeWs, project: e.target.value })}
                   >
@@ -367,40 +361,49 @@ export function App() {
             )}
           </div>
 
-          {activeWs && (
-            <nav className="nav-tabs">
-              {navLink(
-                { kind: "map", ws: activeWs, ...(activeProject ? { project: activeProject } : {}) },
-                route.kind === "map" || route.kind === "entity",
-                <><MapIcon size={14} /> System Map</>,
-              )}
-              {navLink(
-                { kind: "flows", ws: activeWs, ...(activeProject ? { project: activeProject } : {}) },
-                route.kind === "flows",
-                <><GitBranch size={14} /> Flows ({space?.flows.length ?? 0})</>,
-              )}
-              {navLink(
-                {
-                  kind: "plans",
-                  ws: activeWs,
-                  ...(activeProject ? { project: activeProject } : {}),
-                  ...(space?.plans[0] ? { plan: space.plans[0].slug } : {}),
-                },
-                route.kind === "plans",
-                <><FileCode2 size={14} /> Plans ({space?.plans.length ?? 0})</>,
-              )}
-              {navLink(
-                { kind: "gaps", ws: activeWs, ...(activeProject ? { project: activeProject } : {}) },
-                route.kind === "gaps",
-                <><AlertTriangle size={14} /> Gaps ({space?.gaps.length ?? 0})</>,
-              )}
-            </nav>
-          )}
+          {activeWs && (() => {
+            const fmtCount = (n: number | undefined) => {
+              if (!n || n <= 0) return null;
+              const label = n >= 1000 ? `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k` : String(n);
+              return <span className="nav-tab-count">{label}</span>;
+            };
+            return (
+              <nav className="nav-tabs" aria-label="Primary">
+                {navLink(
+                  { kind: "map", ws: activeWs, ...(activeProject ? { project: activeProject } : {}) },
+                  route.kind === "map" || route.kind === "entity",
+                  <><MapIcon size={13} /> System Map</>,
+                )}
+                {navLink(
+                  { kind: "flows", ws: activeWs, ...(activeProject ? { project: activeProject } : {}) },
+                  route.kind === "flows",
+                  <><GitBranch size={13} /> Flows {fmtCount(space?.flows.length)}</>,
+                )}
+                {navLink(
+                  {
+                    kind: "plans",
+                    ws: activeWs,
+                    ...(activeProject ? { project: activeProject } : {}),
+                    ...(space?.plans[0] ? { plan: space.plans[0].slug } : {}),
+                  },
+                  route.kind === "plans",
+                  <><FileCode2 size={13} /> Plans {fmtCount(space?.plans.length)}</>,
+                )}
+                {navLink(
+                  { kind: "gaps", ws: activeWs, ...(activeProject ? { project: activeProject } : {}) },
+                  route.kind === "gaps",
+                  <><AlertTriangle size={13} /> Gaps {fmtCount(space?.gaps.length)}</>,
+                )}
+              </nav>
+            );
+          })()}
 
           <div className="topbar-right">
             {activeWs && (
-              <button className="cmd-btn" onClick={() => setCmdOpen(true)}>
-                <Search size={13} /> Search… <kbd>⌘K</kbd>
+              <button className="cmd-btn" onClick={() => setCmdOpen(true)} title="Command Palette (⌘K)">
+                <Search size={13} />
+                <span className="cmd-btn-label">Search…</span>
+                <kbd>⌘K</kbd>
               </button>
             )}
             <ThemeToggle />
@@ -475,6 +478,17 @@ export function App() {
                 componentCodeInfo={space.component_code_info}
                 selectedId={selectedMapId}
                 onSelect={(id) => navigate({ ...route, select: id }, false)}
+                onClearSelection={() =>
+                  navigate(
+                    {
+                      kind: "map",
+                      ws: route.ws,
+                      ...(route.project ? { project: route.project } : {}),
+                      ...(route.focus ? { focus: route.focus } : {}),
+                    },
+                    true,
+                  )
+                }
                 focusedSystemId={route.focus ?? null}
                 onFocusSystem={(sysId) =>
                   navigate(
