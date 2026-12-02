@@ -20,6 +20,18 @@ npm run serve
 
 Then open **http://localhost:3456** (plain `http://`) to explore the bundled workspaces (`acme-org` enterprise org with a full 4-pillar plan, and `personal` multi-project workspace).
 
+### Connect an Existing Workspace Repo
+
+To add a shared GroundWork workspace hosted in GitHub (or locally on disk):
+
+```bash
+npm run groundwork -- workspace add owner/repo
+# or a full Git URL / local path:
+npm run groundwork -- workspace add https://github.com/owner/repo
+```
+
+This clones the workspace into `workspaces/<id>/` (gitignored by GroundWork), validates `workspace.yaml`, builds the local SQLite index, and makes it immediately browsable in the UI and queryable via `groundwork map`.
+
 For hot-reloading UI development alongside the local API server:
 
 ```bash

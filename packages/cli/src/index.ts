@@ -33,6 +33,7 @@ import {
 import { exportJsonSchemas, generateSchemaMarkdown, type PlanGate } from "@groundwork/schema";
 import { checkCiteAnchors, scanRepository } from "@groundwork/scanner";
 import { startServer } from "./server.js";
+import { addWorkspace } from "./workspace-add.js";
 
 function printHelp(): void {
   console.log(`Groundwork CLI
@@ -41,6 +42,7 @@ Usage:
   groundwork serve [--port 3456]
 
   groundwork workspace list [--json]
+  groundwork workspace add <repo-or-path> [--name <dir>] [--branch <branch>] [--json]
   groundwork workspace init <dir> [--id <id>] [--name <name>] [--mode org|projects]
   groundwork workspace check <ws> [--project <id>] [--json]
   groundwork workspace status <ws> [--project <id>] [--fetch] [--repo <key>] [--json]
@@ -184,6 +186,25 @@ async function main(): Promise<void> {
         for (const ws of list) {
           console.log(`${ws.id}  (${ws.mode}, ${ws.source})  ${ws.root_dir}${ws.projects.length ? `  projects: ${ws.projects.join(", ")}` : ""}`);
         }
+        return;
+      }
+
+      if (sub === "add") {
+        const source = args[2];
+        if (!source) {
+          throw new Error("Usage: groundwork workspace add <owner/repo | git-url | local-dir> [--name <dir>] [--branch <branch>] [--json]");
+        }
+        const dirName = getFlag(args, "--name");
+        const branch = getFlag(args, "--branch");
+        const result = addWorkspace({ groundworkRoot: root, source, dirName, branch });
+        if (asJson) {
+          console.log(JSON.stringify(result, null, 2));
+          return;
+        }
+        const verb = result.cloned ? "Cloned" : "Registered";
+        console.log(`${verb} workspace ${result.id} (${result.name}) at ${result.root_dir}`);
+        console.log(`  Systems: ${result.systems_count}  |  Repos: ${result.repos_count}  |  Mode: ${result.mode}`);
+        console.log(`  Next: npm run serve   or   groundwork map find <query> --workspace ${result.id}`);
         return;
       }
 

@@ -7,7 +7,22 @@ description: Bootstrap a new GroundWork workspace, register systems and reposito
 
 Use this skill when onboarding a new repository or multi-repo workspace into GroundWork.
 
-## Workflow
+## Connecting an Existing Workspace Repo
+
+When the user asks to create, add, or connect a workspace from an existing GroundWork workspace repository (e.g., `owner/repo`, a GitHub URL, or a local workspace path):
+
+```bash
+groundwork workspace add <owner/repo | git-url | local-dir> [--name <dir>] [--branch <branch>] [--json]
+```
+
+This clones the repo into `workspaces/<workspace-id>/` (which is gitignored in GroundWork) — or registers a pointer for a local path — validates `workspace.yaml`, warms `.groundwork/index.db`, and makes the workspace immediately available in the UI (`groundwork serve`) and CLI (`groundwork map ...`). Verify with:
+
+```bash
+groundwork workspace list
+groundwork workspace check <ws>
+```
+
+## Bootstrapping a Brand-New Workspace
 
 1. **Initialize the workspace** (or confirm an existing `workspace.yaml` / `space.yaml`):
    ```bash
