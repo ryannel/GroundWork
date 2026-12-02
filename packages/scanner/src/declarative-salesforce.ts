@@ -1,10 +1,27 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { SurfaceRecord } from "@groundwork/schema";
+import type { PackageRoot, SurfaceRecord } from "@groundwork/schema";
+import { resolvePackageRoot } from "./package-roots.js";
+
+function decodeXmlEntities(text: string): string {
+  return text
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
 
 function extractXmlTag(xml: string, tag: string): string | undefined {
   const m = xml.match(new RegExp(`<${tag}>([^<]+)</${tag}>`));
-  return m?.[1]?.trim();
+  return m?.[1] ? decodeXmlEntities(m[1].trim()) : undefined;
+}
+
+/** Matches a direct child tag of the root Salesforce metadata element (2-4 spaces indent) before nested blocks. */
+function extractTopLevelXmlTag(xml: string, tag: string): string | undefined {
+  const m = xml.match(new RegExp(`^[ \\t]{1,4}<${tag}>([^<]+)</${tag}>`, "m"));
+  return m?.[1] ? decodeXmlEntities(m[1].trim()) : extractXmlTag(xml, tag);
 }
 
 function extractAllXmlTags(xml: string, tag: string): string[] {
@@ -18,9 +35,24 @@ function extractAllXmlTags(xml: string, tag: string): string[] {
   return out;
 }
 
+function extractXmlBlock(xml: string, tag: string): string | undefined {
+  const m = xml.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`));
+  return m?.[1];
+}
+
+function extractAllXmlBlocks(xml: string, tag: string): string[] {
+  const out: string[] = [];
+  const rx = new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`, "g");
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(xml)) !== null) {
+    if (m[1]) out.push(m[1]);
+  }
+  return out;
+}
+
 /**
- * Extracts Salesforce SObject schemas (`*.object-meta.xml`) and Global Value Sets
- * (`*.globalValueSet-meta.xml`) as deterministic `table` surfaces.
+ * Extracts Salesforce SObject schemas (`*.object-meta.xml`), Platform Events (`*__e.object-meta.xml`),
+ * Global Value Sets (`*.globalValueSet-meta.xml`), and Flows (`*.flow-meta.xml`).
  */
 export function extractSalesforceMetadataSurfaces(
   absFile: string,
@@ -40,6 +72,29 @@ export function extractSalesforceMetadataSurfaces(
     if (!objName) return [];
     const label = extractXmlTag(raw, "label");
     const description = extractXmlTag(raw, "description");
+
+    // Salesforce Platform Events end with `__e` -> emit as `topic` instead of `table`
+    if (objName.endsWith("__e")) {
+      return [
+        {
+          surface_id: `topic:${objName}`,
+          kind: "topic",
+          facet: "messages_published",
+          package_root: pkgRoot,
+          denominator: "declarative_spec",
+          extractor: "salesforce-platform-event",
+          file: relFile,
+          symbol: objName,
+          details: {
+            channel: objName,
+            broker: "salesforce-platform-event",
+            ...(label ? { label } : {}),
+            ...(description ? { summary: description.slice(0, 200) } : {}),
+          },
+        },
+      ];
+    }
+
     return [
       {
         surface_id: `table:${objName}`,
@@ -89,5 +144,212 @@ export function extractSalesforceMetadataSurfaces(
     ];
   }
 
+  if (base.endsWith(".flow-meta.xml")) {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(absFile, "utf8");
+    } catch {
+      return [];
+    }
+    const status = extractXmlTag(raw, "status");
+    if (status && /^(?:Obsolete|InvalidDraft)$/i.test(status)) return [];
+
+    const flowName = base.replace(/\.flow-meta\.xml$/i, "");
+    const label = extractTopLevelXmlTag(raw, "label");
+    const description = extractTopLevelXmlTag(raw, "description");
+    const processType = extractTopLevelXmlTag(raw, "processType");
+    const startBlock = extractXmlBlock(raw, "start") ?? "";
+    const triggerObj = extractXmlTag(startBlock, "object");
+    const triggerType = extractXmlTag(startBlock, "triggerType");
+    const recordTriggerType = extractXmlTag(startBlock, "recordTriggerType");
+    const scheduleBlock = extractXmlBlock(startBlock, "schedule");
+    const frequency = scheduleBlock ? extractXmlTag(scheduleBlock, "frequency") : undefined;
+    const startTime = scheduleBlock ? extractXmlTag(scheduleBlock, "startTime") : undefined;
+
+    const reads = new Set<string>();
+    const writes = new Set<string>();
+    for (const blk of extractAllXmlBlocks(raw, "recordLookups")) {
+      const obj = extractXmlTag(blk, "object");
+      if (obj) reads.add(obj);
+    }
+    for (const tag of ["recordCreates", "recordUpdates", "recordDeletes"]) {
+      for (const blk of extractAllXmlBlocks(raw, tag)) {
+        const obj = extractXmlTag(blk, "object");
+        if (obj) writes.add(obj);
+      }
+    }
+
+    const commonDetails: Record<string, unknown> = {
+      ...(label ? { label } : {}),
+      ...(description ? { summary: description.slice(0, 200) } : {}),
+      ...(status ? { status } : {}),
+      ...(processType ? { process_type: processType } : {}),
+      ...(triggerObj ? { object: triggerObj } : {}),
+      ...(triggerType ? { trigger_type: triggerType } : {}),
+      ...(recordTriggerType ? { record_trigger_type: recordTriggerType } : {}),
+      ...(reads.size > 0 ? { reads: [...reads].sort() } : {}),
+      ...(writes.size > 0 ? { writes: [...writes].sort() } : {}),
+    };
+
+    if (scheduleBlock || triggerType === "Scheduled") {
+      return [
+        {
+          surface_id: `job:flow:${flowName}`,
+          kind: "job",
+          facet: "jobs",
+          package_root: pkgRoot,
+          denominator: "declarative_spec",
+          extractor: "salesforce-flow",
+          file: relFile,
+          symbol: flowName,
+          details: {
+            ...commonDetails,
+            ...(frequency ? { every: frequency } : {}),
+            ...(startTime ? { start_time: startTime } : {}),
+          },
+        },
+      ];
+    }
+
+    if (triggerObj && triggerType) {
+      return [
+        {
+          surface_id: `subscription:flow:${flowName}`,
+          kind: "subscription",
+          facet: "messages_consumed",
+          package_root: pkgRoot,
+          denominator: "declarative_spec",
+          extractor: "salesforce-flow",
+          file: relFile,
+          symbol: flowName,
+          details: {
+            channel: `${triggerObj}:${recordTriggerType ?? triggerType}`,
+            ...commonDetails,
+          },
+        },
+      ];
+    }
+
+    if (reads.size > 0 || writes.size > 0) {
+      return [
+        {
+          surface_id: `job:flow:${flowName}`,
+          kind: "job",
+          facet: "jobs",
+          package_root: pkgRoot,
+          denominator: "declarative_spec",
+          extractor: "salesforce-flow",
+          file: relFile,
+          symbol: flowName,
+          details: commonDetails,
+        },
+      ];
+    }
+  }
+
   return [];
+}
+
+const HIGH_SIGNAL_MDT_FIELD_RX =
+  /(?:retention|ttl|expir|period|days|months|years|duration|interval|cron|schedule|frequency|batch|limit|status|decision|object|country|market|nsc|active|enabled)/i;
+
+/**
+ * Groups Salesforce Custom Metadata records (`<Type>.<Record>.md-meta.xml`) by metadata type
+ * into one compact `table` surface per type, preserving record counts, field names, and distinct
+ * values for retention/schedule/config fields without flooding inventory.
+ */
+export function extractSalesforceCustomMetadataSummaries(
+  repoDir: string,
+  allFiles: readonly string[],
+  packageRoots: readonly PackageRoot[],
+): SurfaceRecord[] {
+  interface MdtGroup {
+    pkgRoot: string;
+    firstFile: string;
+    recordCount: number;
+    sampleRecords: string[];
+    fields: Set<string>;
+    fieldValues: Map<string, Set<string>>;
+  }
+
+  const groups = new Map<string, MdtGroup>();
+
+  for (const absFile of allFiles) {
+    const base = path.basename(absFile);
+    if (!base.endsWith(".md-meta.xml")) continue;
+    const stem = base.slice(0, -".md-meta.xml".length);
+    const dotIdx = stem.indexOf(".");
+    if (dotIdx <= 0) continue;
+    const typeName = stem.slice(0, dotIdx);
+    const recName = stem.slice(dotIdx + 1);
+    const relFile = path.relative(repoDir, absFile);
+
+    let grp = groups.get(typeName);
+    if (!grp) {
+      grp = {
+        pkgRoot: resolvePackageRoot(relFile, packageRoots),
+        firstFile: relFile,
+        recordCount: 0,
+        sampleRecords: [],
+        fields: new Set(),
+        fieldValues: new Map(),
+      };
+      groups.set(typeName, grp);
+    }
+
+    grp.recordCount++;
+    if (grp.sampleRecords.length < 10) grp.sampleRecords.push(recName);
+
+    let raw: string;
+    try {
+      raw = fs.readFileSync(absFile, "utf8");
+    } catch {
+      continue;
+    }
+
+    for (const valBlk of extractAllXmlBlocks(raw, "values")) {
+      const field = extractXmlTag(valBlk, "field");
+      if (!field) continue;
+      grp.fields.add(field);
+      if (HIGH_SIGNAL_MDT_FIELD_RX.test(field)) {
+        const val = valBlk.match(/<value[^>]*>([^<]+)<\/value>/)?.[1]?.trim();
+        if (val) {
+          let set = grp.fieldValues.get(field);
+          if (!set) {
+            set = new Set();
+            grp.fieldValues.set(field, set);
+          }
+          if (set.size < 25) set.add(val);
+        }
+      }
+    }
+  }
+
+  const surfaces: SurfaceRecord[] = [];
+  for (const [typeName, grp] of [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const configValues: Record<string, string[]> = {};
+    for (const [f, vals] of grp.fieldValues.entries()) {
+      if (vals.size > 0) configValues[f] = [...vals].sort();
+    }
+    surfaces.push({
+      surface_id: `table:mdt:${typeName}`,
+      kind: "table",
+      facet: "stores",
+      package_root: grp.pkgRoot,
+      denominator: "declarative_spec",
+      extractor: "salesforce-custom-metadata",
+      file: grp.firstFile,
+      symbol: `${typeName}__mdt`,
+      details: {
+        table: `${typeName}__mdt`,
+        store_kind: "custom_metadata",
+        record_count: grp.recordCount,
+        fields: [...grp.fields].sort(),
+        sample_records: grp.sampleRecords,
+        ...(Object.keys(configValues).length > 0 ? { config_values: configValues } : {}),
+      },
+    });
+  }
+
+  return surfaces;
 }

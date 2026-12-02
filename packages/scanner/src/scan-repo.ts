@@ -21,6 +21,7 @@ import { buildCallGraphEvidence } from "./call-graph.js";
 import { buildCiteAnchors } from "./cite-anchors.js";
 import { crossCheckRoutes } from "./cross-check.js";
 import { extractDeclarativeSurfaces } from "./declarative.js";
+import { buildRepoConfigIndex, enrichSurfacesWithConfig } from "./declarative-config.js";
 import { readGitPin, resolveSubmodule } from "./git-pin.js";
 import { extractHeuristicSurfaces } from "./heuristics.js";
 import { detectPackageRoots, walkFiles } from "./package-roots.js";
@@ -99,7 +100,8 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
 
   const declarative = extractDeclarativeSurfaces(absRepo, allFiles, package_roots);
   const heuristics = extractHeuristicSurfaces(absRepo, allFiles, package_roots, readFileCached);
-  const initialSurfaces = [...declarative, ...heuristics];
+  const configIndex = buildRepoConfigIndex(absRepo, allFiles);
+  const initialSurfaces = enrichSurfacesWithConfig([...declarative, ...heuristics], configIndex);
   const { callGraph, propagatedOutbounds, resolvedWrapperSpans } = buildCallGraphEvidence(
     absRepo,
     allFiles,

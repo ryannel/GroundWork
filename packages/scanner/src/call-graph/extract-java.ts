@@ -57,9 +57,13 @@ const JAVA_PUBLISH_RX =
 
 const JAVA_CALL_RX = /\b(?:([a-zA-Z_][a-zA-Z0-9_]*)\.)?([a-zA-Z_][a-zA-Z0-9_]*)\s*\(([^)]*)\)/g;
 
+function lookupDiField(diFields: Record<string, string>, receiver: string): string | undefined {
+  return Object.prototype.hasOwnProperty.call(diFields, receiver) ? diFields[receiver] : undefined;
+}
+
 function isRepoOrDbReceiver(receiver: string, diFields: Record<string, string>): boolean {
   const rLower = receiver.toLowerCase();
-  const tLower = (diFields[receiver] ?? "").toLowerCase();
+  const tLower = (lookupDiField(diFields, receiver) ?? "").toLowerCase();
   return (
     /(?:repo|repository|dao|store|jdbc|entitymanager|dsl|db|mapper|template)$/.test(rLower) ||
     /(?:repository|dao|store|jdbctemplate|entitymanager|dslcontext|mapper|mongotemplate)$/.test(tLower)
@@ -68,7 +72,7 @@ function isRepoOrDbReceiver(receiver: string, diFields: Record<string, string>):
 
 function isMessagingReceiver(receiver: string, diFields: Record<string, string>): boolean {
   const rLower = receiver.toLowerCase();
-  const tLower = (diFields[receiver] ?? "").toLowerCase();
+  const tLower = (lookupDiField(diFields, receiver) ?? "").toLowerCase();
   return (
     /(?:kafka|rabbit|jms|event|publisher|producer|bus|topic|queue|sqs|sns|pubsub|stream)/.test(rLower) ||
     /(?:kafkatemplate|rabbittemplate|jmstemplate|eventpublisher|producer|servicebus|sqs|sns|streambridge)/.test(tLower)
@@ -463,7 +467,7 @@ function recordJavaOrKotlinCall(
   }
 
   if (!emittedSql && receiver && isRepoOrDbReceiver(receiver, diFields)) {
-    const typeName = diFields[receiver] ?? receiver;
+    const typeName = lookupDiField(diFields, receiver) ?? receiver;
     if (JAVA_DB_WRITE_METHOD_RX.test(method)) {
       nodes.push({ kind: "db_write", line: lineNo, target: `${typeName}.${method}` });
     } else if (JAVA_DB_READ_METHOD_RX.test(method)) {

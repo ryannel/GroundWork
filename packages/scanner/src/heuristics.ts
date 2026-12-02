@@ -1720,6 +1720,15 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
     const line = lines[i]!;
     if (line.trim().startsWith("//")) continue;
 
+    // Core OpenFeign @RequestLine("POST /v1/quotes?foo={bar}")
+    const mRequestLine = line.match(/@RequestLine\(\s*"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+([^"\s?]+)/i);
+    if (mRequestLine) {
+      const method = mRequestLine[1]!.toUpperCase();
+      const routePath = joinPaths(classPrefix, mRequestLine[2]!);
+      emitJavaOutbound(method, routePath, i + 1, "java-feign", { client_kind: "openfeign-requestline" });
+      continue;
+    }
+
     let mSpring = line.match(springMapping);
     if (mSpring && mSpring[2] === undefined && line.includes("(") && !line.includes(")")) {
       const joined = collectMultiLineExpr(lines, i, 6, false);

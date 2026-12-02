@@ -3,8 +3,18 @@ import fs from "node:fs";
 import path from "node:path";
 import yaml from "js-yaml";
 import type { PackageRoot, SurfaceRecord } from "@groundwork/schema";
+import { extractApiSpecSurfaces, isApiSpecExtension } from "./declarative-api-specs.js";
+import {
+  extractAvroSchemaSurfaces,
+  extractOcelotGatewaySurfaces,
+  extractSqlDdlSurfaces,
+} from "./declarative-data-and-gateway.js";
 import { extractK8sAndHelmSurfaces } from "./declarative-k8s.js";
-import { extractSalesforceMetadataSurfaces } from "./declarative-salesforce.js";
+import {
+  extractSalesforceCustomMetadataSummaries,
+  extractSalesforceMetadataSurfaces,
+} from "./declarative-salesforce.js";
+import { extractTerraformSurfaces } from "./declarative-terraform.js";
 import { resolvePackageRoot } from "./package-roots.js";
 
 const HTTP_METHODS = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
@@ -1148,8 +1158,8 @@ export function extractDeclarativeSurfaces(
     const base = path.basename(absFile).toLowerCase();
     const pkgRoot = resolvePackageRoot(relFile, packageRoots);
 
-    if (ext === ".sql") {
-      surfaces.push(...extractSqlTableSurfaces(absFile, relFile, pkgRoot));
+    if (ext === ".sql" && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+      surfaces.push(...extractSqlDdlSurfaces(absFile, relFile, pkgRoot));
       continue;
     }
 
@@ -1163,8 +1173,32 @@ export function extractDeclarativeSurfaces(
       continue;
     }
 
-    if (base.endsWith(".object-meta.xml") || base.endsWith(".globalvalueset-meta.xml")) {
+    if (
+      base.endsWith(".object-meta.xml") ||
+      base.endsWith(".globalvalueset-meta.xml") ||
+      base.endsWith(".flow-meta.xml")
+    ) {
       surfaces.push(...extractSalesforceMetadataSurfaces(absFile, relFile, pkgRoot));
+      continue;
+    }
+
+    if (isApiSpecExtension(ext) && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+      surfaces.push(...extractApiSpecSurfaces(absFile, relFile, pkgRoot));
+      continue;
+    }
+
+    if (ext === ".tf" && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+      surfaces.push(...extractTerraformSurfaces(absFile, relFile, pkgRoot));
+      continue;
+    }
+
+    if (ext === ".avsc" && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+      surfaces.push(...extractAvroSchemaSurfaces(absFile, relFile, pkgRoot));
+      continue;
+    }
+
+    if (ext === ".json" && /^ocelot(?:\.[a-z0-9_-]+)?\.json$/i.test(base) && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+      surfaces.push(...extractOcelotGatewaySurfaces(absFile, relFile, pkgRoot));
       continue;
     }
 
@@ -1330,6 +1364,9 @@ export function extractDeclarativeSurfaces(
       surfaces.push(...extractK8sAndHelmSurfaces(absFile, relFile, pkgRoot));
     }
   }
+
+  // Group Salesforce Custom Metadata (*.md-meta.xml) by type into compact summary surfaces
+  surfaces.push(...extractSalesforceCustomMetadataSummaries(repoDir, allFiles, packageRoots));
 
   return surfaces;
 }

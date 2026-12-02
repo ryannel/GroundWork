@@ -1372,4 +1372,294 @@ describe("packages/scanner", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("extracts Protobuf/gRPC, GraphQL schemas, Salesforce Flows/Platform Events/Custom Metadata, Terraform resources, and config-resolved schedules", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-gaps-1-5-"));
+    try {
+      const write = (rel: string, content: string) => {
+        const full = path.join(tmp, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content);
+      };
+
+      // 1. Protobuf / gRPC
+      write(
+        "proto/orders.proto",
+        [
+          `syntax = "proto3";`,
+          `package acme.orders.v1;`,
+          `service OrderService {`,
+          `  rpc CreateOrder (CreateOrderRequest) returns (CreateOrderResponse);`,
+          `  rpc StreamUpdates (StreamRequest) returns (stream UpdateEvent);`,
+          `}`,
+        ].join("\n"),
+      );
+
+      // 2. GraphQL SDL
+      write(
+        "schema/lead.graphql",
+        [
+          `type Query {`,
+          `  leadById(id: ID!): Lead`,
+          `}`,
+          `type Mutation {`,
+          `  anonymizeLead(id: ID!): Boolean!`,
+          `}`,
+          `type Subscription {`,
+          `  leadUpdated: Lead!`,
+          `}`,
+        ].join("\n"),
+      );
+
+      // 3. Salesforce: Platform Event, Scheduled Flow, Record-Triggered Flow, and grouped Custom Metadata
+      write(
+        "sfdc/sfdx-project.json",
+        JSON.stringify({ packageDirectories: [{ path: "force-app", default: true }] }),
+      );
+      write(
+        "sfdc/force-app/main/default/objects/Lead_Event__e/Lead_Event__e.object-meta.xml",
+        `<CustomObject><label>Lead Event</label><description>Lead lifecycle platform event</description></CustomObject>`,
+      );
+      write(
+        "sfdc/force-app/main/default/flows/Nightly_Lead_Retention.flow-meta.xml",
+        [
+          `<Flow>`,
+          `  <label>Nightly Lead Retention</label>`,
+          `  <status>Active</status>`,
+          `  <processType>AutoLaunchedFlow</processType>`,
+          `  <start>`,
+          `    <triggerType>Scheduled</triggerType>`,
+          `    <object>Lead</object>`,
+          `    <schedule><frequency>Daily</frequency><startTime>02:00:00.000Z</startTime></schedule>`,
+          `  </start>`,
+          `  <recordLookups><object>Lead</object></recordLookups>`,
+          `  <recordUpdates><object>Lead</object></recordUpdates>`,
+          `</Flow>`,
+        ].join("\n"),
+      );
+      write(
+        "sfdc/force-app/main/default/flows/On_Lead_Created.flow-meta.xml",
+        [
+          `<Flow>`,
+          `  <label>On Lead Created</label>`,
+          `  <status>Active</status>`,
+          `  <start>`,
+          `    <triggerType>RecordAfterSave</triggerType>`,
+          `    <recordTriggerType>Create</recordTriggerType>`,
+          `    <object>Lead</object>`,
+          `  </start>`,
+          `  <recordCreates><object>Task</object></recordCreates>`,
+          `</Flow>`,
+        ].join("\n"),
+      );
+      write(
+        "sfdc/force-app/main/default/customMetadata/CC_Document_Retention_Rule.SE_Lead.md-meta.xml",
+        [
+          `<CustomMetadata>`,
+          `  <label>SE Lead</label>`,
+          `  <values><field>Market__c</field><value>SE</value></values>`,
+          `  <values><field>Retention_Period__c</field><value>90</value></values>`,
+          `</CustomMetadata>`,
+        ].join("\n"),
+      );
+      write(
+        "sfdc/force-app/main/default/customMetadata/CC_Document_Retention_Rule.DE_Lead.md-meta.xml",
+        [
+          `<CustomMetadata>`,
+          `  <label>DE Lead</label>`,
+          `  <values><field>Market__c</field><value>DE</value></values>`,
+          `  <values><field>Retention_Period__c</field><value>180</value></values>`,
+          `</CustomMetadata>`,
+        ].join("\n"),
+      );
+
+      // 4. Terraform
+      write(
+        "infra/main.tf",
+        [
+          `resource "azurerm_cosmosdb_sql_container" "leads" {`,
+          `  name = "leads-container"`,
+          `}`,
+          `resource "azurerm_servicebus_topic" "lead_events" {`,
+          `  name = "lead-events-topic"`,
+          `}`,
+          `resource "aws_cloudwatch_event_rule" "nightly_cleanup" {`,
+          `  name                = "nightly-cleanup"`,
+          `  schedule_expression = "cron(0 3 * * ? *)"`,
+          `}`,
+        ].join("\n"),
+      );
+
+      // 5. Config-backed schedule placeholder resolution (Spring + Azure Functions)
+      write("svc/pom.xml", `<project><artifactId>retention-svc</artifactId></project>`);
+      write(
+        "svc/src/main/resources/application.yml",
+        `jobs:\n  retention:\n    cron: "0 0 2 * * *"\n`,
+      );
+      write(
+        "svc/src/main/java/com/acme/RetentionJob.java",
+        [
+          `public class RetentionJob {`,
+          `  @Scheduled(cron = "\${jobs.retention.cron}")`,
+          `  public void runRetention() {}`,
+          `}`,
+        ].join("\n"),
+      );
+      write("azfunc/Func.csproj", `<Project Sdk="Microsoft.NET.Sdk"></Project>`);
+      write(
+        "azfunc/local.settings.json",
+        JSON.stringify({ Values: { CleanupCron: "0 0 4 * * *" } }),
+      );
+      write(
+        "azfunc/CleanupFn.cs",
+        [
+          `public class CleanupFn {`,
+          `  [Function("Cleanup")]`,
+          `  public void Run([TimerTrigger("%CleanupCron%")] TimerInfo timer) {}`,
+          `}`,
+        ].join("\n"),
+      );
+
+      const res = await scanRepository(tmp);
+      const surfaces = res.inventory.surfaces;
+      const ids = new Set(surfaces.map((s) => s.surface_id));
+
+      // 1. Protobuf / gRPC
+      expect(ids.has("route:gRPC:/acme.orders.v1.OrderService/CreateOrder")).toBe(true);
+      expect(ids.has("route:gRPC:/acme.orders.v1.OrderService/StreamUpdates")).toBe(true);
+
+      // 2. GraphQL
+      expect(ids.has("route:GQL_QUERY:/graphql#Query.leadById")).toBe(true);
+      expect(ids.has("route:GQL_MUTATION:/graphql#Mutation.anonymizeLead")).toBe(true);
+      expect(ids.has("subscription:gql:leadUpdated")).toBe(true);
+
+      // 3. Salesforce
+      expect(ids.has("topic:Lead_Event__e")).toBe(true);
+      const schedFlow = surfaces.find((s) => s.surface_id === "job:flow:Nightly_Lead_Retention");
+      expect(schedFlow?.details?.every).toBe("Daily");
+      expect(schedFlow?.details?.reads).toEqual(["Lead"]);
+      expect(schedFlow?.details?.writes).toEqual(["Lead"]);
+      const recFlow = surfaces.find((s) => s.surface_id === "subscription:flow:On_Lead_Created");
+      expect(recFlow?.details?.object).toBe("Lead");
+      expect(recFlow?.details?.writes).toEqual(["Task"]);
+      const mdt = surfaces.find((s) => s.surface_id === "table:mdt:CC_Document_Retention_Rule");
+      expect(mdt?.details?.record_count).toBe(2);
+      expect((mdt?.details?.config_values as Record<string, string[]>)?.Retention_Period__c).toEqual(["180", "90"]);
+
+      // 4. Terraform
+      expect(ids.has("table:leads-container")).toBe(true);
+      expect(ids.has("topic:lead-events-topic")).toBe(true);
+      const tfJob = surfaces.find((s) => s.surface_id === "job:nightly-cleanup");
+      expect(tfJob?.details?.cron).toBe("cron(0 3 * * ? *)");
+
+      // 5. Config-resolved schedules
+      const springJob = surfaces.find((s) => s.symbol === "runRetention" && s.kind === "job");
+      expect(springJob?.details?.cron).toBe("0 0 2 * * *");
+      expect(springJob?.details?.cron_placeholder).toBe("${jobs.retention.cron}");
+      const azJob = surfaces.find((s) => s.kind === "job" && s.file.endsWith("CleanupFn.cs"));
+      expect(azJob?.details?.cron).toBe("0 0 4 * * *");
+      expect(azJob?.details?.every_placeholder).toBe("%CleanupCron%");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts OpenFeign @RequestLine, SQL DDL CREATE TABLE, Ocelot gateway routes, and Avro .avsc schemas", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-gaps-extra-"));
+    try {
+      const write = (rel: string, content: string) => {
+        const full = path.join(tmp, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, content);
+      };
+
+      // OpenFeign @RequestLine
+      write("java-client/pom.xml", `<project><artifactId>finance-adapter</artifactId></project>`);
+      write(
+        "java-client/src/main/java/com/acme/QuotesApi.java",
+        [
+          `import feign.RequestLine;`,
+          `public interface QuotesApi {`,
+          `  @RequestLine("POST /v1/quotes?market={market}")`,
+          `  String getQuotes();`,
+          `}`,
+        ].join("\n"),
+      );
+
+      // SQL DDL migrations (ignoring temp table)
+      write(
+        "db/migrations/V1__init.sql",
+        [
+          `-- Lead retention tables`,
+          `CREATE TABLE IF NOT EXISTS public.lead_records (id uuid primary key);`,
+          `CREATE TABLE [dbo].[audit_events] (id int);`,
+          `CREATE TEMPORARY TABLE scratch_tmp (id int);`,
+        ].join("\n"),
+      );
+
+      // Ocelot API Gateway (with UTF-8 BOM)
+      write(
+        "gateway/ocelot.json",
+        `\uFEFF` +
+          JSON.stringify({
+            Routes: [
+              {
+                UpstreamPathTemplate: "/public/prices/{everything}",
+                UpstreamHttpMethod: ["GET", "POST"],
+                DownstreamPathTemplate: "/api/v1/prices/{everything}",
+                DownstreamScheme: "https",
+                DownstreamHostAndPorts: [{ Host: "gpe-price.internal", Port: 443 }],
+              },
+            ],
+          }),
+      );
+
+      // Avro schema
+      write(
+        "events/CustomerMessages.avsc",
+        JSON.stringify({
+          type: "record",
+          name: "CustomerAssigned",
+          namespace: "com.acme.disco.events",
+          doc: "Customer assigned to discount plan",
+          fields: [
+            { name: "Id", type: "string" },
+            { name: "Market", type: "string" },
+          ],
+        }),
+      );
+
+      const res = await scanRepository(tmp);
+      const surfaces = res.inventory.surfaces;
+      const ids = new Set(surfaces.map((s) => s.surface_id));
+
+      // OpenFeign @RequestLine
+      expect(
+        surfaces.some(
+          (s) =>
+            s.extractor === "java-feign" &&
+            s.details?.client_kind === "openfeign-requestline" &&
+            s.details?.method === "POST" &&
+            s.details?.path === "/v1/quotes",
+        ),
+      ).toBe(true);
+
+      // SQL DDL
+      expect(ids.has("table:lead_records")).toBe(true);
+      expect(ids.has("table:audit_events")).toBe(true);
+      expect(ids.has("table:scratch_tmp")).toBe(false);
+
+      // Ocelot
+      expect(ids.has("route:GET:/public/prices/{everything}")).toBe(true);
+      expect(ids.has("route:POST:/public/prices/{everything}")).toBe(true);
+      expect(ids.has("outbound:GET:gpe-price.internal:443/api/v1/prices/{everything}")).toBe(true);
+
+      // Avro
+      const avro = surfaces.find((s) => s.surface_id === "topic:avro:com.acme.disco.events.CustomerAssigned");
+      expect(avro).toBeDefined();
+      expect(avro?.details?.fields).toEqual(["Id", "Market"]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
