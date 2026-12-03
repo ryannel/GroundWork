@@ -1,7 +1,7 @@
 import { Database, Send, Zap } from "lucide-react";
 import type { ReactNode } from "react";
 import { Tooltip } from "../Tooltip";
-import type { EntrypointItem } from "./model";
+import { hasModeledLogic, type EntrypointItem } from "./model";
 
 export type EntrypointTypeFilter = "all" | "http" | "websocket" | "subscription" | "job" | "screen";
 export type EntrypointEffectFilter = "all" | "calls" | "data" | "events" | "unhandled";
@@ -17,7 +17,7 @@ export function matchesEffectFilter(it: EntrypointItem, effectFilter: Entrypoint
   if (effectFilter === "calls") return it.effects.calls.length > 0;
   if (effectFilter === "data") return it.effects.reads.length > 0 || it.effects.writes.length > 0;
   if (effectFilter === "events") return it.effects.publishes.length > 0;
-  if (effectFilter === "unhandled") return !it.handler && !it.triageDisposition;
+  if (effectFilter === "unhandled") return !hasModeledLogic(it) && !it.triageDisposition;
   return true;
 }
 
@@ -132,7 +132,7 @@ export function EntrypointEffectIcons({
   const hasCalls = item.effects.calls.length > 0;
   const hasData = item.effects.reads.length > 0 || item.effects.writes.length > 0;
   const hasPublishes = item.effects.publishes.length > 0;
-  const isUnmodeled = showUnmodeled && !item.handler && !item.triageDisposition;
+  const isUnmodeled = showUnmodeled && !hasModeledLogic(item) && !item.triageDisposition;
 
   return (
     <>

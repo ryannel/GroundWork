@@ -189,7 +189,7 @@ export function EntrypointsDrawerPanel({
         )}
 
         {/* Top-level Execution Spine (procedures collapsed, max 8 rows) */}
-        {activeItem.handler ? (
+        {activeItem.handler && activeItem.handler.steps.length > 0 ? (
           <div className="section-card" style={{ padding: "10px 10px 8px 6px" }}>
             <ExecutionSpine
               steps={activeItem.handler.steps}

@@ -490,7 +490,7 @@ export function buildUnifiedEntrypoints(
   }
 
   const businessTriggers = items.filter((i) => !i.isProcedure && !i.triageDisposition);
-  const modeledTriggerCount = businessTriggers.filter((i) => Boolean(i.handler)).length;
+  const modeledTriggerCount = businessTriggers.filter((i) => hasModeledLogic(i)).length;
   const triagedCount = items.filter((i) => Boolean(i.triageDisposition)).length;
 
   return {
@@ -501,6 +501,11 @@ export function buildUnifiedEntrypoints(
     modeledTriggerCount,
     triagedCount,
   };
+}
+
+/** Returns true only when a handler exists AND has at least one modeled execution step (excludes empty scaffolds). */
+export function hasModeledLogic(item: Pick<EntrypointItem, "handler"> | null | undefined): boolean {
+  return Boolean(item?.handler && item.handler.steps.length > 0);
 }
 
 /** Lightweight adapter for External 3rd-party & Unmapped Stub System views (no handlers). */

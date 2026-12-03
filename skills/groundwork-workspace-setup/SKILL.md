@@ -48,12 +48,12 @@ groundwork workspace check <ws>
    - Run `groundwork sync --all --workspace <ws>` (or `groundwork workspace check <ws> --json`) to discover unmapped package roots and surfaces.
    - Author `systems/<sys>/system.yaml` and `systems/<sys>/components/<comp>/component.yaml` for each service, app, or module.
 
-5. **Verify the workspace**:
+5. **Verify the workspace reaches 0 blocking gates**:
    ```bash
    groundwork workspace check <ws>
    groundwork map gaps --workspace <ws> --blocking
    ```
-   Hand off to `groundwork-orient-component` (for orientation) and `groundwork-map-close-gaps` (for closing unaccounted surfaces and handlers).
+   A mapping pass is **not complete** after `sync --write` or `handlers scaffold --write` alone: scaffolded handlers with `steps: []` fail the blocking `empty_handler_logic` gate (even when `depth: module-boundary`). Hand off to `groundwork-orient-component` (for orientation) and `groundwork-map-close-gaps` (for populating handler `steps:`, wiring connections, and clearing all Tier 1 / Tier 2 / Tier 3 blocking gates to 0).
 
 ## Rules
 

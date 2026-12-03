@@ -19,7 +19,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { EntityNavOptions } from "../../../router";
 import type { InterfaceDef, LoadedComponent, SchemaDef, SpacePayload } from "../../../types";
-import { buildCurlExample } from "../ApiReferenceView";
+import { buildCurlExample, cleanPathParamConstraints, stripGroupPrefix } from "../ApiReferenceView";
 import { CallGraphView } from "../CallGraphView";
 import { RequestSignatureCard, ResponsesSection } from "./ContractSections";
 import {
@@ -34,6 +34,7 @@ import { ExecutionSpine } from "./ExecutionSpine";
 import {
   buildExternalEntrypoints,
   buildUnifiedEntrypoints,
+  hasModeledLogic,
   type EntrypointItem,
   verbClass,
 } from "./model";
@@ -308,7 +309,7 @@ export function EntrypointsExplorer({
 
   const effectiveHighlightOwner = pinnedOwner ?? highlightOwner;
 
-  const isSequenceWide = viewMode === "sequence" && Boolean(activeItem?.handler);
+  const isSequenceWide = viewMode === "sequence" && hasModeledLogic(activeItem);
   const gridClass = `ep-grid ${data.items.length === 1 ? "single-item" : ""} ${isSequenceWide ? "two-pane" : ""}`;
 
   return (
@@ -396,10 +397,13 @@ export function EntrypointsExplorer({
                     </div>
                     {g.items.map((it) => {
                       const isActive = activeItem?.key === it.key;
-                      const displayPath =
+                      const rawDisplay =
                         sharedPrefix && it.pathOrName.startsWith(sharedPrefix)
                           ? it.pathOrName.slice(sharedPrefix.length) || "/"
-                          : it.pathOrName;
+                          : it.kind === "http"
+                            ? stripGroupPrefix(it.pathOrName, g.group)
+                            : it.pathOrName;
+                      const displayPath = cleanPathParamConstraints(rawDisplay);
                       return (
                         <button
                           key={it.key}
@@ -409,26 +413,28 @@ export function EntrypointsExplorer({
                           }}
                           type="button"
                           className={`ep-rail-item ${isActive ? "active" : ""}`}
+                          style={{ alignItems: "flex-start" }}
                           onClick={() => selectEntry(it.key)}
                           title={it.signature}
                         >
-                          <div style={{ display: "flex", alignItems: "center", gap: 7, minWidth: 0, flex: 1 }}>
-                            <span className={`ep-verb ${verbClass(it.verb, it.kind)}`}>{it.verb}</span>
+                          <div style={{ display: "flex", alignItems: "flex-start", gap: 7, minWidth: 0, flex: 1 }}>
+                            <span className={`ep-verb ${verbClass(it.verb, it.kind)}`} style={{ marginTop: 1 }}>{it.verb}</span>
                             <span
                               className="mono"
                               style={{
                                 fontSize: 11.5,
                                 fontWeight: isActive ? 700 : 500,
                                 color: isActive ? "var(--text)" : "var(--text-muted)",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
+                                lineHeight: 1.35,
+                                wordBreak: "break-word",
+                                overflowWrap: "anywhere",
+                                textAlign: "left",
                               }}
                             >
                               <PathTokens path={displayPath} />
                             </span>
                           </div>
-                          <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0, marginTop: 1 }}>
                             <EntrypointEffectIcons item={it} showUnmodeled={Boolean(comp)} showDiff />
                           </div>
                         </button>
@@ -516,9 +522,9 @@ export function EntrypointsExplorer({
                     Docs <ExternalLink size={10} />
                   </a>
                 )}
-                {(activeItem.handler || (comp && space?.component_code_info?.[comp.id]?.call_graph_summary)) && (
+                {(hasModeledLogic(activeItem) || (comp && space?.component_code_info?.[comp.id]?.call_graph_summary)) && (
                   <div className="pill-group" style={{ marginLeft: "auto", display: "inline-flex" }}>
-                    {activeItem.handler && (
+                    {hasModeledLogic(activeItem) && (
                       <>
                         <button
                           type="button"
@@ -771,7 +777,7 @@ export function EntrypointsExplorer({
                     );
                   })()}
                 </div>
-              ) : activeItem.handler ? (
+              ) : activeItem.handler && activeItem.handler.steps.length > 0 ? (
                 <div className="ep-card">
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
                     <div className="section-title" style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: 6 }}>
@@ -818,10 +824,18 @@ export function EntrypointsExplorer({
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
                     <div>
                       <div style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text)", marginBottom: 3 }}>
-                        No execution logic modeled yet
+                        {activeItem.handler ? "Handler scaffolded with 0 execution steps" : "No execution logic modeled yet"}
                       </div>
                       <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                        Contract known from <code className="mono">{activeItem.richEndpoint?.knownFrom ?? "source"}</code>. Scaffold deterministically with:
+                        {activeItem.handler ? (
+                          <>
+                            Handler <code className="mono">{activeItem.handler.id}</code> is currently an empty scaffold (<code className="mono">steps: []</code>). Trace its logic with:
+                          </>
+                        ) : (
+                          <>
+                            Contract known from <code className="mono">{activeItem.richEndpoint?.knownFrom ?? "source"}</code>. Scaffold deterministically with:
+                          </>
+                        )}
                       </div>
                     </div>
                     <button
@@ -829,14 +843,16 @@ export function EntrypointsExplorer({
                       className="secondary-btn"
                       style={{ fontSize: 11.5 }}
                       onClick={() => {
-                        const cmd = `npm run groundwork -- handlers scaffold ${comp.id} --write`;
+                        const cmd = activeItem.handler
+                          ? `npm run groundwork -- handlers brief ${comp.id}`
+                          : `npm run groundwork -- handlers scaffold ${comp.id} --write`;
                         navigator.clipboard?.writeText(cmd).catch(() => {});
                         setCopiedCmd(true);
                         setTimeout(() => setCopiedCmd(false), 1200);
                       }}
                     >
                       {copiedCmd ? <Check size={12} color="var(--emerald)" /> : <Copy size={12} />}
-                      {copiedCmd ? "Copied command" : "Copy scaffold cmd"}
+                      {copiedCmd ? "Copied command" : activeItem.handler ? "Copy brief cmd" : "Copy scaffold cmd"}
                     </button>
                   </div>
                 </div>

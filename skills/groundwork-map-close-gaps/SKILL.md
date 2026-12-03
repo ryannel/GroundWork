@@ -9,11 +9,15 @@ Use this skill to close information gaps surfaced by GroundWork's unified `GapLe
 
 ## Workflow
 
-1. **List blocking gaps first**:
+1. **List blocking gaps by tier first**:
    ```bash
+   groundwork workspace check <ws>
    groundwork map gaps --workspace <ws> --blocking --json
    ```
-   Prioritize in order: `integrity` -> `freshness` -> `coverage` -> `behavior` -> `orientation`.
+   GroundWork enforces **3 blocking tiers** — a scan/mapping pass is **incomplete** until all 3 reach **0 blocking gates**:
+   - **Tier 1 (`scanner_error`)**: Impossible scanner output (`empty_table_schema`, `route_without_call_graph`, `zero_surface_repo`, `empty_screen_blueprint`, `skipped_large_source_file`). Fix the scanner and rescan — never attest away Tier 1.
+   - **Tier 2 (`agent_populate`)**: Incomplete model population (`empty_handler_logic`, `unmodeled_connection`, `unmodeled_trigger`, `unmodeled_store_table`, `unmodeled_topic_message`). **Never stop after `handlers scaffold --write` with `status: scaffold` and `steps: []`** — even on `depth: module-boundary` components, `empty_handler_logic` blocks until concrete, evidence-grounded `steps:` are populated.
+   - **Tier 3 (`red_flag_clearance`)**: Possible-but-rare architectural red flags (`isolated_component`, `dead_end_service`, `disconnected_erd`, `orphan_table`, `screen_without_api_or_nav`, `one_way_topic`, `unused_store`, `orphan_topic`). Wire real missing relationships/FKs first; only add a cited `red_flag_attestations` (`state: verified_exception`, with explicit `target:` for `orphan_table` and `screen_without_api_or_nav`) when the architecture is genuinely standalone or external.
 
 2. **Work one component at a time**:
    ```bash
