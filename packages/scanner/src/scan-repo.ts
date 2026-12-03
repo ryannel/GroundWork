@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import zlib from "node:zlib";
 import {
   deriveSurfaceKeyFromRecord,
   validateCallGraphEvidence,
@@ -464,7 +465,17 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
     fs.writeFileSync(path.join(out, "inventory.json"), JSON.stringify(inventory, null, 2) + "\n");
     fs.writeFileSync(path.join(out, "cite-anchors.json"), JSON.stringify(anchors, null, 2) + "\n");
     fs.writeFileSync(path.join(out, "structure.json"), JSON.stringify(structure, null, 2) + "\n");
-    fs.writeFileSync(path.join(out, "call-graph.json"), JSON.stringify(callGraph, null, 2) + "\n");
+    const cgPlainPath = path.join(out, "call-graph.json");
+    const cgGzPath = path.join(out, "call-graph.json.gz");
+    const cgMinified = JSON.stringify(callGraph);
+    // Keep large call-graph artifacts well under GitHub's 100 MB file limit by gzipping when > 50 MB
+    if (Buffer.byteLength(cgMinified, "utf8") > 50_000_000) {
+      fs.writeFileSync(cgGzPath, zlib.gzipSync(Buffer.from(cgMinified, "utf8")));
+      if (fs.existsSync(cgPlainPath)) fs.rmSync(cgPlainPath);
+    } else {
+      fs.writeFileSync(cgPlainPath, JSON.stringify(callGraph, null, 2) + "\n");
+      if (fs.existsSync(cgGzPath)) fs.rmSync(cgGzPath);
+    }
     if (screens.screens.length > 0) {
       fs.writeFileSync(path.join(out, "screens.json"), JSON.stringify(screens, null, 2) + "\n");
     }

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import zlib from "node:zlib";
 import yaml from "js-yaml";
 
 interface CacheEntry<T> {
@@ -32,17 +33,27 @@ export class IncrementalFileCache {
   }
 
   readJson<T = unknown>(absPath: string): T | undefined {
-    if (!fs.existsSync(absPath)) return undefined;
-    const stat = fs.statSync(absPath);
-    const cached = this.store.get(absPath);
+    let resolvedPath = absPath;
+    if (!fs.existsSync(resolvedPath)) {
+      const gzPath = `${absPath}.gz`;
+      if (fs.existsSync(gzPath)) {
+        resolvedPath = gzPath;
+      } else {
+        return undefined;
+      }
+    }
+    const stat = fs.statSync(resolvedPath);
+    const cached = this.store.get(resolvedPath);
     if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
       this.hits++;
       return cached.value as T;
     }
     this.misses++;
-    const raw = fs.readFileSync(absPath, "utf8");
+    const raw = resolvedPath.endsWith(".gz")
+      ? zlib.gunzipSync(fs.readFileSync(resolvedPath)).toString("utf8")
+      : fs.readFileSync(resolvedPath, "utf8");
     const parsed = JSON.parse(raw) as T;
-    this.store.set(absPath, { mtimeMs: stat.mtimeMs, size: stat.size, value: parsed });
+    this.store.set(resolvedPath, { mtimeMs: stat.mtimeMs, size: stat.size, value: parsed });
     return parsed;
   }
 

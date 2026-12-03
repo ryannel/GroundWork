@@ -959,8 +959,10 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 200, { available: false, reason: "No repository linked to this component." });
           return;
         }
-        const cgPath = path.join(spaceDir, "evidence", repoKey, "call-graph.json");
-        if (!fs.existsSync(cgPath)) {
+        const cgPlainPath = path.join(spaceDir, "evidence", repoKey, "call-graph.json");
+        const cgGzPath = `${cgPlainPath}.gz`;
+        const cgPath = fs.existsSync(cgPlainPath) ? cgPlainPath : fs.existsSync(cgGzPath) ? cgGzPath : null;
+        if (!cgPath) {
           sendJson(res, 200, {
             available: false,
             repo_key: repoKey,
@@ -968,7 +970,9 @@ export function startServer(options: ServeOptions): http.Server {
           });
           return;
         }
-        const raw = fs.readFileSync(cgPath, "utf8");
+        const raw = cgPath.endsWith(".gz")
+          ? zlib.gunzipSync(fs.readFileSync(cgPath)).toString("utf8")
+          : fs.readFileSync(cgPath, "utf8");
         const callGraph = JSON.parse(raw) as CallGraphEvidence;
         const payload = buildCallGraphApiPayload(callGraph, repoKey, {
           pkgRoot,
