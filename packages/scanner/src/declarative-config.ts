@@ -1,9 +1,19 @@
 import fs from "node:fs";
 import path from "node:path";
 import yaml from "js-yaml";
-import type { SurfaceRecord } from "@groundwork/schema";
+import type { PackageRoot, SurfaceRecord } from "@groundwork/schema";
+import { resolvePackageRoot } from "./package-roots.js";
 
 const TEST_DIR_RX = /(^|\/)(?:__tests__|tests?|spec|fixtures?|mocks?|e2e)\//i;
+
+const IGNORED_URL_HOST_RX =
+  /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|example\.com|schema\.org|json-schema\.org|json\.schemastore\.org|www\.w3\.org|schemas\.microsoft\.com|docs\.microsoft\.com|learn\.microsoft\.com|github\.com|raw\.githubusercontent\.com|npmjs\.org|registry\.npmjs\.org|nuget\.org|api\.nuget\.org|pypi\.org|maven\.org|repo\.maven\.apache\.org|login\.microsoftonline\.com|sts\.windows\.net|graph\.microsoft\.com|opentelemetry\.io|prometheus\.io)$/i;
+
+const SERVICE_CONFIG_KEY_RX =
+  /(?:service|client|api|endpoint|baseurl|base_url|baseaddress|host|url|uri|downstream|upstream|gateway|facade|backend|proxy|target|subgraph|router)/i;
+
+const NON_SERVICE_CONFIG_KEY_RX =
+  /(?:schema|swagger|openapi|cors|origin|allowedorigin|redirect|callback|logout|authority|issuer|jwks|metadata|telemetry|otlp|sentry|datadog|appinsights|instrumentation|logging|serilog|license|homepage|repository|docs|documentation|health|liveness|readiness)/i;
 
 function flattenObject(
   node: unknown,
@@ -189,4 +199,135 @@ export function enrichSurfacesWithConfig(
 
     return changed ? { ...s, details } : s;
   });
+}
+
+function inferTargetServiceFromUrlAndKey(url: URL, configKey: string): string | undefined {
+  // 1. Check first meaningful path segment (e.g. https://gpe.volvocars.biz/product-configuration-facade/v1)
+  const pathSegs = url.pathname
+    .replace(/\/(?:swagger|openapi|api-docs)(?:\/.*)?$/i, "")
+    .split("/")
+    .filter(Boolean);
+  for (const seg of pathSegs) {
+    if (/^(?:api|v\d+|graphql|rest|public|private|internal|health|metrics)$/i.test(seg)) continue;
+    if (/^[a-z0-9][a-z0-9-]{2,}$/i.test(seg)) return seg.toLowerCase();
+    break;
+  }
+
+  // 2. Check Kubernetes-style or internal service subdomain (e.g. http://price-core.price.svc.cluster.local)
+  const hostLabels = url.hostname.split(".");
+  const firstLabel = hostLabels[0];
+  if (
+    firstLabel &&
+    /^[a-z0-9][a-z0-9-]{2,}$/i.test(firstLabel) &&
+    !/^(?:www|api|gateway|gw|gpe|dev|staging|stage|qa|test|prod|internal|external)$/i.test(firstLabel)
+  ) {
+    return firstLabel.toLowerCase();
+  }
+
+  // 3. Fallback: extract meaningful service name from config key (e.g. services.product-configuration-facade.baseUrl)
+  const keyParts = configKey.split(".").filter(Boolean);
+  for (let i = keyParts.length - 1; i >= 0; i--) {
+    const part = keyParts[i]!;
+    if (/^(?:url|uri|baseurl|base_url|baseaddress|host|endpoint|address|services?|clients?|downstream|upstream|apis?|http|https|values|env|config)$/i.test(part)) {
+      continue;
+    }
+    if (part.length >= 3) {
+      return part
+        .replace(/([a-z0-9])([A-Z])/g, "$1-$2")
+        .replace(/_/g, "-")
+        .toLowerCase();
+    }
+  }
+  return undefined;
+}
+
+/**
+ * Extracts structured downstream service URLs from `appsettings*.json`, `application*.yml/.properties`,
+ * `local.settings.json`, and Helm `values*.yaml` files (zero regex on source code).
+ */
+export function extractConfigServiceUrlSurfaces(
+  repoDir: string,
+  allFiles: readonly string[],
+  packageRoots: readonly PackageRoot[],
+): SurfaceRecord[] {
+  const surfaces: SurfaceRecord[] = [];
+  const seen = new Set<string>();
+
+  for (const absFile of allFiles) {
+    const relFile = path.relative(repoDir, absFile).replace(/\\/g, "/");
+    if (TEST_DIR_RX.test(relFile)) continue;
+    const base = path.basename(absFile).toLowerCase();
+    const isConfigFile =
+      /^appsettings(?:\.[a-z0-9_-]+)?\.json$/i.test(base) ||
+      base === "local.settings.json" ||
+      /^(?:application|bootstrap)(?:-[a-z0-9_-]+)?\.(?:ya?ml|properties)$/i.test(base) ||
+      /^values(?:[.-][a-z0-9_-]+)?\.ya?ml$/i.test(base);
+    if (!isConfigFile) continue;
+
+    let raw: string;
+    try {
+      raw = fs.readFileSync(absFile, "utf8");
+    } catch {
+      continue;
+    }
+
+    const flat = new Map<string, string>();
+    const ext = path.extname(absFile).toLowerCase();
+    if (ext === ".properties") {
+      parsePropertiesFlat(raw, flat);
+    } else if (ext === ".json") {
+      const doc = parseJsonWithComments(raw);
+      if (doc) flattenObject(doc, "", flat);
+    } else if (ext === ".yml" || ext === ".yaml") {
+      try {
+        const doc = yaml.load(raw);
+        if (doc && typeof doc === "object") flattenObject(doc, "", flat);
+      } catch {
+        continue;
+      }
+    }
+
+    const pkgRoot = resolvePackageRoot(relFile, packageRoots);
+    for (const [key, val] of flat.entries()) {
+      if (!/^https?:\/\/[^\s${}<>]+$/i.test(val)) continue;
+      if (NON_SERVICE_CONFIG_KEY_RX.test(key)) continue;
+      if (!SERVICE_CONFIG_KEY_RX.test(key) && !val.includes(".svc.") && !val.includes(".volvocars.")) continue;
+
+      let parsed: URL;
+      try {
+        parsed = new URL(val);
+      } catch {
+        continue;
+      }
+      if (IGNORED_URL_HOST_RX.test(parsed.hostname)) continue;
+
+      const targetService = inferTargetServiceFromUrlAndKey(parsed, key);
+      const normPath = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname.replace(/\/+$/, "") : "/";
+      const dedupeKey = `${pkgRoot}|${parsed.host}|${normPath}|${targetService ?? ""}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      surfaces.push({
+        surface_id: `outbound:HTTP:config:${targetService ?? parsed.host}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "declarative_spec",
+        extractor: "config-service-url",
+        file: relFile,
+        symbol: targetService ?? key,
+        details: {
+          method: "HTTP",
+          path: normPath,
+          url: val,
+          host: parsed.host,
+          config_key: key,
+          ...(targetService ? { target_service: targetService } : {}),
+          client_kind: "config-service-url",
+        },
+      });
+    }
+  }
+
+  return surfaces;
 }

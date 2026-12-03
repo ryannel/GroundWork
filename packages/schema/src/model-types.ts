@@ -178,6 +178,24 @@ export interface FacetAttestation {
   readonly reason: string;
 }
 
+export interface RedFlagAttestation {
+  readonly code:
+    | "isolated_component"
+    | "disconnected_erd"
+    | "orphan_table"
+    | "dead_end_service"
+    | "unused_store"
+    | "unused_external"
+    | "one_way_topic"
+    | "orphan_topic"
+    | "screen_without_api_or_nav";
+  /** Optional sub-target (e.g. table name for orphan_table, screen ID for screen_without_api_or_nav). */
+  readonly target?: string;
+  readonly state: "verified_exception";
+  readonly checked: readonly string[];
+  readonly reason: string;
+}
+
 export interface ObservedEdge {
   readonly id: string;
   readonly to: string;
@@ -221,6 +239,7 @@ export interface ComponentFile {
   readonly cites?: readonly Cite[];
   readonly triage?: readonly TriageRule[];
   readonly attestations?: readonly FacetAttestation[];
+  readonly red_flag_attestations?: readonly RedFlagAttestation[];
   readonly observed_edges?: readonly ObservedEdge[];
 }
 
@@ -241,6 +260,7 @@ export interface SchemaField {
   readonly type: FieldType;
   readonly db_type?: string;
   readonly required?: boolean;
+  readonly references?: string;
   readonly summary?: string;
   readonly note?: string;
   readonly sensitivity?: "public" | "internal" | "secret";
@@ -351,6 +371,7 @@ export interface StoreFile {
   readonly retention?: DataRetention;
   readonly cites?: readonly Cite[];
   readonly records?: readonly SchemaDef[];
+  readonly red_flag_attestations?: readonly RedFlagAttestation[];
 }
 
 export interface MessageDef {
@@ -380,6 +401,7 @@ export interface TopicFile {
   readonly retention?: DataRetention;
   readonly cites?: readonly Cite[];
   readonly messages?: readonly MessageDef[];
+  readonly red_flag_attestations?: readonly RedFlagAttestation[];
 }
 
 export interface ScreenRegion {
@@ -412,6 +434,7 @@ export interface ExternalFile {
   readonly doc_root?: string;
   /** Optional canonical component/service ID when this external shadows an internally modeled component */
   readonly same_as?: string;
+  readonly red_flag_attestations?: readonly RedFlagAttestation[];
 }
 
 // ── Handlers & Reusable Procedures ──────────────────────────────────────────

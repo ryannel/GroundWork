@@ -1,13 +1,17 @@
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import zlib from "node:zlib";
 import {
   applyPlan,
+  buildComponentBindings,
   buildIndex,
+  buildStepGraph,
   checkPlanDrift,
   compileDtcgTokens,
   computeCompleteness,
   computeTriggerReachability,
+  defaultFileCache,
   deriveSurfaceCountsByModule,
   discoverWorkspaces,
   evaluateComponentHandlers,
@@ -44,6 +48,53 @@ const MIME_TYPES: Record<string, string> = {
   ".png": "image/png",
   ".ico": "image/x-icon",
 };
+
+function countSubdirs(dir: string): number {
+  if (!fs.existsSync(dir)) return 0;
+  let count = 0;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) count += 1;
+  }
+  return count;
+}
+
+function summarizeSpaceFast(spaceDir: string): {
+  name?: string;
+  description: string;
+  systems_count: number;
+  components_count: number;
+  plans_count: number;
+  repos_count: number;
+} {
+  let config: { name?: string; description?: string; repos?: Record<string, unknown> } | undefined;
+  for (const candidate of ["space.yaml", "workspace.yaml", "project.yaml"]) {
+    const p = path.join(spaceDir, candidate);
+    if (fs.existsSync(p)) {
+      config = defaultFileCache.readYaml<{ name?: string; description?: string; repos?: Record<string, unknown> }>(p);
+      if (config) break;
+    }
+  }
+  const systemsDir = path.join(spaceDir, "systems");
+  let systems_count = 0;
+  let components_count = 0;
+  if (fs.existsSync(systemsDir)) {
+    for (const entry of fs.readdirSync(systemsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      systems_count += 1;
+      components_count += countSubdirs(path.join(systemsDir, entry.name, "components"));
+    }
+  }
+  const plans_count = countSubdirs(path.join(spaceDir, "plans"));
+  const repos_count = Object.keys(config?.repos ?? {}).length;
+  return {
+    name: config?.name,
+    description: config?.description ?? "",
+    systems_count,
+    components_count,
+    plans_count,
+    repos_count,
+  };
+}
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload);
@@ -112,6 +163,8 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
   });
 
   const component_code_info: Record<string, unknown> = {};
+  const stepGraph = buildStepGraph(space);
+  const symbolIndexCache = new Map<string, Map<string, CallGraphSymbol>>();
   for (const sys of space.systems) {
     for (const comp of sys.components) {
       const resolved = resolveComponentEvidence(space, sys, comp);
@@ -179,7 +232,12 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
         workspace_harnesses: resolved.workspace_harnesses,
         surface_counts_by_module: Object.fromEntries(surfaceCounts.entries()),
         matched_surfaces: resolved.surfaces,
-        handlers_coverage: evaluateComponentHandlers(space, sys, comp),
+        handlers_coverage: evaluateComponentHandlers(
+          space,
+          sys,
+          comp,
+          buildComponentBindings(space, sys, comp, stepGraph, symbolIndexCache as never),
+        ),
         ...(call_graph_summary ? { call_graph_summary } : {}),
         ...(screens_summary ? { screens_summary } : {}),
       };
@@ -490,6 +548,7 @@ export function startServer(options: ServeOptions): http.Server {
   const { groundworkRoot, port, uiDistDir } = options;
   const sseClients = new Set<http.ServerResponse>();
   const storePool = new Map<string, SpaceStore>();
+  const spaceResponseCache = new Map<string, { json: Buffer; gzip: Buffer }>();
 
   const getStoreForSpaceDir = (spaceDir: string): SpaceStore => {
     const abs = path.resolve(spaceDir);
@@ -519,6 +578,7 @@ export function startServer(options: ServeOptions): http.Server {
   let debounceTimer: ReturnType<typeof setTimeout> | undefined;
   let syncingStores = false;
   const broadcastReload = () => {
+    spaceResponseCache.clear();
     clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
       if (syncingStores) return;
@@ -605,19 +665,23 @@ export function startServer(options: ServeOptions): http.Server {
         return;
       }
 
+      if (req.method && req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
+        spaceResponseCache.clear();
+      }
+
       if (pathname === "/api/workspaces") {
         const workspaces = discoverWorkspaces(groundworkRoot);
         const enriched = workspaces.map((ws) => {
           if (ws.mode === "single-space") {
             try {
-              const space = loadSpace(ws.root_dir);
+              const summary = summarizeSpaceFast(ws.root_dir);
               return {
                 ...ws,
-                description: space.config.description ?? "",
-                systems_count: space.systems.length,
-                components_count: space.systems.reduce((a, s) => a + s.components.length, 0),
-                plans_count: space.plans.length,
-                repos_count: Object.keys(space.config.repos ?? {}).length,
+                description: summary.description,
+                systems_count: summary.systems_count,
+                components_count: summary.components_count,
+                plans_count: summary.plans_count,
+                repos_count: summary.repos_count,
                 project_summaries: [],
               };
             } catch {
@@ -627,15 +691,15 @@ export function startServer(options: ServeOptions): http.Server {
           const project_summaries = ws.projects.map((pid) => {
             try {
               const pDir = resolveSpaceDir(ws, pid);
-              const space = loadSpace(pDir);
+              const summary = summarizeSpaceFast(pDir);
               return {
                 id: pid,
-                name: space.config.name,
-                description: space.config.description ?? "",
-                systems_count: space.systems.length,
-                components_count: space.systems.reduce((a, s) => a + s.components.length, 0),
-                plans_count: space.plans.length,
-                repos_count: Object.keys(space.config.repos ?? {}).length,
+                name: summary.name ?? pid.replace(/^project:/, ""),
+                description: summary.description,
+                systems_count: summary.systems_count,
+                components_count: summary.components_count,
+                plans_count: summary.plans_count,
+                repos_count: summary.repos_count,
               };
             } catch {
               return { id: pid, name: pid.replace(/^project:/, ""), description: "", systems_count: 0, components_count: 0, plans_count: 0, repos_count: 0 };
@@ -664,8 +728,23 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 404, { error: "No workspaces registered" });
           return;
         }
-        const payload = serializeSpace(groundworkRoot, chosenId, projectId);
-        sendJson(res, 200, payload);
+        const cacheKey = `${chosenId}::${projectId ?? ""}`;
+        let cached = spaceResponseCache.get(cacheKey);
+        if (!cached) {
+          const payload = serializeSpace(groundworkRoot, chosenId, projectId);
+          const json = Buffer.from(JSON.stringify(payload), "utf8");
+          const gzip = zlib.gzipSync(json, { level: 1 });
+          cached = { json, gzip };
+          spaceResponseCache.set(cacheKey, cached);
+        }
+        const acceptsGzip = typeof req.headers["accept-encoding"] === "string" && req.headers["accept-encoding"].includes("gzip");
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "no-store",
+          ...(acceptsGzip ? { "Content-Encoding": "gzip" } : {}),
+        });
+        res.end(acceptsGzip ? cached.gzip : cached.json);
         return;
       }
 

@@ -1,6 +1,7 @@
 import { ExternalLink, Eye, EyeOff, Search } from "lucide-react";
 import { useMemo, useState } from "react";
 import type { InterfaceDef, ScannedSurface } from "../../types";
+import { extractRouteGroup } from "./ApiReferenceView";
 import { EntityLink } from "./EntityLink";
 
 export interface TriageRuleRef {
@@ -73,12 +74,6 @@ function methodBadgeClass(method: string): string {
   }
 }
 
-function extractGroup(routePath: string): string {
-  const clean = routePath.replace(/^\/v\d+\//, "/").replace(/^\//, "");
-  const first = clean.split("/")[0] || "root";
-  return `/${first}`;
-}
-
 export function buildNormalizedRoutes(
   interfaces: readonly InterfaceDef[],
   scannedRoutes: readonly ScannedSurface[] = [],
@@ -111,7 +106,7 @@ export function buildNormalizedRoutes(
         response: ep.response,
         docUrl,
         source: "authored",
-        group: extractGroup(fullPath),
+        group: extractRouteGroup(fullPath),
       });
     }
   }
@@ -140,7 +135,7 @@ export function buildNormalizedRoutes(
       summary: typeof s.details?.summary === "string" ? s.details.summary : undefined,
       knownFrom: s.extractor,
       source: "scanned",
-      group: extractGroup(routePath),
+      group: extractRouteGroup(routePath),
       triageDisposition: disposition,
     });
   }

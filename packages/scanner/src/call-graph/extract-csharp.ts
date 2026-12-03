@@ -872,6 +872,29 @@ function extractCSharpFromTree(
 
   visitContainer(tree.rootNode);
 
+  // Support C# top-level statements (e.g. ASP.NET Core Minimal API Program.cs with `app.MapGet(...)`)
+  const globalStmts = tree.rootNode.namedChildren.filter((c) => c.type === "global_statement");
+  if (globalStmts.length > 0 && symbols.length === 0) {
+    const startLine = nodeStartLine(globalStmts[0]!);
+    const endLine = nodeEndLine(globalStmts[globalStmts.length - 1]!);
+    const symId = `${relFile}::Program.Main`;
+    symbols.push({
+      id: symId,
+      name: "Main",
+      kind: "function",
+      parent_class: "Program",
+      file: relFile,
+      package_root: pkgRoot,
+      lines: [startLine, endLine],
+      exported: true,
+    });
+    const topLogic: CallGraphLogicNode[] = [];
+    for (const gs of globalStmts) {
+      topLogic.push(...walkCsMethodNodes(gs, symId, "Main", [], {}, 0));
+    }
+    if (topLogic.length > 0) logic[symId] = topLogic;
+  }
+
   return {
     symbols,
     edges,
@@ -886,7 +909,10 @@ export const csharpCallGraphExtractor: LanguageCallGraphExtractor = {
   extensions: new Set([".cs"]),
   extract(ctx: FileExtractionContext): FileExtractionResult {
     if (ctx.tree) {
-      return extractCSharpFromTree(ctx.tree, ctx.relFile, ctx.pkgRoot, ctx.surfaceIdx);
+      const res = extractCSharpFromTree(ctx.tree, ctx.relFile, ctx.pkgRoot, ctx.surfaceIdx);
+      if (res.symbols.length > 0 || !ctx.tree.rootNode.hasError) {
+        return res;
+      }
     }
     return extractCSharpFile(ctx.relFile, ctx.content, ctx.pkgRoot, ctx.surfaceIdx);
   },

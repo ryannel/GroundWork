@@ -12,7 +12,7 @@ export interface WorkspaceSummary {
   readonly id: string;
   readonly name: string;
   readonly root_dir: string;
-  readonly source: "pointer" | "example" | "env";
+  readonly source: "cloned" | "pointer" | "example" | "env";
   readonly mode: "single-space" | "multi-project";
   readonly projects: readonly string[];
   readonly description?: string;

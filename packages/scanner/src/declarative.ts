@@ -5,9 +5,12 @@ import yaml from "js-yaml";
 import type { PackageRoot, SurfaceRecord } from "@groundwork/schema";
 import { extractApiSpecSurfaces, isApiSpecExtension } from "./declarative-api-specs.js";
 import {
+  applySqlForeignKeysToSurfaces,
   extractAvroSchemaSurfaces,
   extractOcelotGatewaySurfaces,
+  extractSqlAlterForeignKeys,
   extractSqlDdlSurfaces,
+  type SqlForeignKeyClause,
 } from "./declarative-data-and-gateway.js";
 import { extractK8sAndHelmSurfaces } from "./declarative-k8s.js";
 import {
@@ -145,20 +148,66 @@ function extractSchemaFields(doc: Record<string, unknown>, raw: unknown): Extrac
 const CLIENT_SPEC_DIR_RX = /(^|\/)(?:[^/]*(?:provider|proxy|proxies|client|sdk)s?|openapis?)\//i;
 const TEST_SPEC_DIR_RX = /(^|\/)([^/]*\.tests?|testcommon|testproducer|fixtures?|mocks?|__mocks__)\//i;
 
+function dirHasAspNetController(dir: string): boolean {
+  try {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.isFile() && entry.name.endsWith(".cs")) {
+        const text = fs.readFileSync(path.join(dir, entry.name), "utf8");
+        if (/\[ApiController\]|\b:\s*(?:ControllerBase|Controller)\b/.test(text)) return true;
+      } else if (entry.isDirectory() && entry.name.toLowerCase() === "controllers") {
+        return true;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
+
 function isCsprojOpenApiClientDir(absFile: string): boolean {
   try {
     const fileName = path.basename(absFile).toLowerCase();
-    let dir = path.dirname(absFile);
+    const specDir = path.dirname(absFile);
+    let dir = specDir;
     for (let depth = 0; depth < 2; depth++) {
       const entries = fs.readdirSync(dir);
       for (const e of entries) {
         if (e.endsWith(".csproj")) {
           const text = fs.readFileSync(path.join(dir, e), "utf8");
-          // Match explicit <OpenApiReference Include="...fileName..."> rather than any Refit/NSwag package
+          // 1. Explicit <OpenApiReference Include="...fileName...">
           const refRx = /<OpenApiReference\b[^>]*Include\s*=\s*["']([^"']+)["']/gi;
           let rm: RegExpExecArray | null;
           while ((rm = refRx.exec(text)) !== null) {
-            if (rm[1]!.toLowerCase().endsWith(fileName)) return true;
+            const normalized = rm[1]!.replace(/\\/g, "/").toLowerCase();
+            if (normalized === fileName || normalized.endsWith(`/${fileName}`)) return true;
+          }
+          // 2. Non-Web SDK library project in the exact spec directory referencing client-only OpenAPI codegen packages
+          if (depth === 0) {
+            const isWebOrHostSdk = /<Project\b[^>]*Sdk\s*=\s*["']Microsoft\.NET\.Sdk\.(?:Web|Worker)["']/i.test(text);
+            const hasClientCodegenPkg =
+              /<PackageReference\b[^>]*Include\s*=\s*["'](?:NSwag\.ApiDescription\.Client|Microsoft\.Extensions\.ApiDescription\.Client)["']/i.test(
+                text,
+              );
+            if (!isWebOrHostSdk && hasClientCodegenPkg && !dirHasAspNetController(dir)) {
+              return true;
+            }
+          }
+        } else if (e.endsWith(".nswag")) {
+          // 3. Sibling .nswag generating a C# client from this spec file
+          const doc = parseStructuredDoc(path.join(dir, e));
+          const codeGens = doc?.codeGenerators as Record<string, unknown> | undefined;
+          const hasCSharpClient = Boolean(codeGens?.openApiToCSharpClient && typeof codeGens.openApiToCSharpClient === "object");
+          const hasCSharpController = Boolean(
+            codeGens?.openApiToCSharpController && typeof codeGens.openApiToCSharpController === "object",
+          );
+          if (hasCSharpClient && !hasCSharpController) {
+            const docGen = doc?.documentGenerator as Record<string, unknown> | undefined;
+            const fromDoc = docGen?.fromDocument as Record<string, unknown> | undefined;
+            const rawUrl = typeof fromDoc?.url === "string" ? fromDoc.url.replace(/\\/g, "/").toLowerCase() : "";
+            if (rawUrl && (rawUrl === fileName || rawUrl.endsWith(`/${fileName}`))) {
+              return true;
+            }
           }
         }
       }
@@ -1126,21 +1175,94 @@ export function extractDeclarativeSurfaces(
   const surfaces: SurfaceRecord[] = [];
   const seenSpecHashes = new Set<string>();
 
-  // 1. Emit workspace-internal module dependency surfaces from Cargo.toml (declarative!)
+  // 1. Emit workspace-internal / org-internal module dependency surfaces from package manifests (declarative!)
+  const seenModDep = new Set<string>();
+  const pushModDep = (pkg: PackageRoot, depName: string, extractor: string) => {
+    const cleanDep = depName.trim();
+    if (!cleanDep || cleanDep === pkg.name) return;
+    const key = `${pkg.path}|${pkg.name}->${cleanDep}`;
+    if (seenModDep.has(key)) return;
+    seenModDep.add(key);
+    surfaces.push({
+      surface_id: `module_dep:${pkg.name}->${cleanDep}`,
+      kind: "module_dep",
+      facet: "outbound_calls",
+      package_root: pkg.path,
+      ...(pkg.repo_name ? { repo_name: pkg.repo_name } : {}),
+      denominator: "declarative_spec",
+      extractor,
+      file: pkg.manifest,
+      details: { from: pkg.name, to: cleanDep },
+    });
+  };
+
   for (const pkg of packageRoots) {
     if (pkg.language === "rust" && pkg.workspace_dependencies) {
       for (const dep of pkg.workspace_dependencies) {
-        surfaces.push({
-          surface_id: `module_dep:${pkg.name}->${dep}`,
-          kind: "module_dep",
-          facet: "outbound_calls",
-          package_root: pkg.path,
-          ...(pkg.repo_name ? { repo_name: pkg.repo_name } : {}),
-          denominator: "declarative_spec",
-          extractor: "cargo-toml",
-          file: pkg.manifest,
-          details: { from: pkg.name, to: dep },
-        });
+        pushModDep(pkg, dep, "cargo-toml");
+      }
+      continue;
+    }
+
+    const absManifest = path.join(repoDir, pkg.manifest);
+    let raw: string;
+    try {
+      raw = fs.readFileSync(absManifest, "utf8");
+    } catch {
+      continue;
+    }
+
+    if (pkg.language === "csharp" && pkg.manifest.toLowerCase().endsWith(".csproj")) {
+      // Internal project references (<ProjectReference Include="..\Foo\Foo.csproj" />)
+      const projRefRx = /<ProjectReference\s+[^>]*Include="([^"]+)"/gi;
+      let m: RegExpExecArray | null;
+      while ((m = projRefRx.exec(raw)) !== null) {
+        const refName = path.basename(m[1]!.replace(/\\/g, "/"), ".csproj");
+        if (refName) pushModDep(pkg, refName, "csproj-ref");
+      }
+      // Same-org NuGet packages (matching prefix of this project's root namespace, e.g. VolvoCars.*)
+      const nsPrefix = pkg.name.includes(".") ? pkg.name.split(".")[0]! : undefined;
+      if (nsPrefix && nsPrefix.length >= 4 && !/^(?:System|Microsoft|Azure|Google|Amazon)$/i.test(nsPrefix)) {
+        const pkgRefRx = /<PackageReference\s+[^>]*Include="([^"]+)"/gi;
+        while ((m = pkgRefRx.exec(raw)) !== null) {
+          if (m[1]!.startsWith(`${nsPrefix}.`)) {
+            pushModDep(pkg, m[1]!, "csproj-pkg");
+          }
+        }
+      }
+    } else if ((pkg.language === "typescript" || pkg.language === "javascript") && pkg.manifest.endsWith("package.json")) {
+      try {
+        const doc = JSON.parse(raw) as Record<string, unknown>;
+        const ownScope = pkg.name.startsWith("@") ? pkg.name.split("/")[0] : undefined;
+        for (const section of ["dependencies", "peerDependencies"]) {
+          const deps = doc[section];
+          if (!deps || typeof deps !== "object") continue;
+          for (const [depName, depVer] of Object.entries(deps as Record<string, unknown>)) {
+            const verStr = typeof depVer === "string" ? depVer : "";
+            const isWorkspace = /^(?:workspace:|file:|link:)/i.test(verStr);
+            const isSameScope = Boolean(ownScope && depName.startsWith(`${ownScope}/`));
+            if (isWorkspace || isSameScope) {
+              pushModDep(pkg, depName, "package-json-dep");
+            }
+          }
+        }
+      } catch {
+        // ignore invalid package.json
+      }
+    } else if (pkg.language === "go" && pkg.manifest.endsWith("go.mod")) {
+      const modMatch = raw.match(/^module\s+(\S+)/m);
+      const modParts = modMatch?.[1]?.split("/") ?? [];
+      const orgPrefix = modParts.length >= 2 ? `${modParts[0]}/${modParts[1]}/` : undefined;
+      if (orgPrefix) {
+        const reqRx = /^\s*(?:require\s+)?([a-zA-Z0-9._\-/]+)\s+v[0-9]/gm;
+        let m: RegExpExecArray | null;
+        while ((m = reqRx.exec(raw)) !== null) {
+          const dep = m[1]!;
+          if (dep.startsWith(orgPrefix) && dep !== modMatch?.[1]) {
+            const shortName = dep.slice(orgPrefix.length).split("/")[0] ?? dep;
+            pushModDep(pkg, shortName, "go-mod-dep");
+          }
+        }
       }
     }
   }
@@ -1152,6 +1274,8 @@ export function extractDeclarativeSurfaces(
     return aIsDocs - bIsDocs || a.localeCompare(b);
   });
 
+  const crossFileSqlFks: SqlForeignKeyClause[] = [];
+
   for (const absFile of sortedFiles) {
     const relFile = path.relative(repoDir, absFile);
     const ext = path.extname(absFile).toLowerCase();
@@ -1160,6 +1284,12 @@ export function extractDeclarativeSurfaces(
 
     if (ext === ".sql" && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
       surfaces.push(...extractSqlDdlSurfaces(absFile, relFile, pkgRoot));
+      try {
+        const rawSql = fs.readFileSync(absFile, "utf8");
+        crossFileSqlFks.push(...extractSqlAlterForeignKeys(rawSql));
+      } catch {
+        // ignore unreadable SQL file
+      }
       continue;
     }
 
@@ -1259,14 +1389,29 @@ export function extractDeclarativeSurfaces(
           const rawUrl = typeof fromDoc?.url === "string" ? fromDoc.url.trim() : "";
           const className = typeof csharpGen.className === "string" ? csharpGen.className : path.basename(relFile, ".nswag");
           let host: string | undefined;
+          let basePath = "/";
+          let targetService: string | undefined;
           try {
-            if (/^https?:\/\//i.test(rawUrl)) host = new URL(rawUrl).host;
+            if (/^https?:\/\//i.test(rawUrl)) {
+              const parsed = new URL(rawUrl);
+              host = parsed.host;
+              const stripped = parsed.pathname
+                .replace(/\/(?:swagger|openapi|api-docs)(?:\/.*)?$/i, "")
+                .replace(/\/+$/, "");
+              if (stripped && stripped !== "/") {
+                basePath = stripped.startsWith("/") ? stripped : `/${stripped}`;
+                const firstSeg = stripped.replace(/^\/+/, "").split("/")[0];
+                if (firstSeg && /^[a-z0-9][a-z0-9-]{2,}$/i.test(firstSeg) && !/^v\d+$/i.test(firstSeg) && firstSeg.toLowerCase() !== "api") {
+                  targetService = firstSeg.toLowerCase();
+                }
+              }
+            }
           } catch {
             // ignore
           }
           if (className) {
             surfaces.push({
-              surface_id: `outbound:HTTP:nswag:${className}`,
+              surface_id: `outbound:HTTP:nswag:${targetService ?? className}`,
               kind: "outbound_call",
               facet: "outbound_calls",
               package_root: pkgRoot,
@@ -1276,9 +1421,10 @@ export function extractDeclarativeSurfaces(
               symbol: className,
               details: {
                 method: "HTTP",
-                path: "/",
+                path: basePath,
                 ...(rawUrl ? { url: rawUrl } : {}),
                 ...(host ? { host } : {}),
+                ...(targetService ? { target_service: targetService } : {}),
                 client_class: className,
                 client_kind: "nswag-client",
               },
@@ -1364,6 +1510,9 @@ export function extractDeclarativeSurfaces(
       surfaces.push(...extractK8sAndHelmSurfaces(absFile, relFile, pkgRoot));
     }
   }
+
+  // Attach cross-file ALTER TABLE ... FOREIGN KEY constraints to SQL DDL tables
+  applySqlForeignKeysToSurfaces(surfaces, crossFileSqlFks);
 
   // Group Salesforce Custom Metadata (*.md-meta.xml) by type into compact summary surfaces
   surfaces.push(...extractSalesforceCustomMetadataSummaries(repoDir, allFiles, packageRoots));

@@ -695,15 +695,57 @@ function extractJavaOrKotlinFromTree(
   const logic: Record<string, CallGraphLogicNode[]> = {};
 
   function visitClass(classNode: Parser.SyntaxNode): void {
-    if (classNode.type === "interface_declaration") return;
-    const isInterfaceText = isKotlin && /^\s*(?:[a-z]+\s+)*interface\b/.test(classNode.text);
-    if (isInterfaceText) return;
+    const isInterface =
+      classNode.type === "interface_declaration" ||
+      (isKotlin && /^\s*(?:[a-z]+\s+)*interface\b/.test(classNode.text));
 
     const nameNode =
       classNode.childForFieldName("name") ??
       classNode.namedChildren.find((c) => c.type === "type_identifier" || c.type === "identifier");
     if (!nameNode) return;
     const className = nameNode.text;
+
+    if (isInterface) {
+      symbols.push({
+        id: `${relFile}::${className}`,
+        name: className,
+        kind: "interface",
+        file: relFile,
+        lines: [nodeStartLine(classNode), nodeEndLine(classNode)],
+        package_root: pkgRoot,
+        exported: true,
+      });
+      const ifaceBody =
+        classNode.childForFieldName("body") ??
+        classNode.namedChildren.find((c) => c.type === "interface_body" || c.type === "class_body");
+      if (ifaceBody) {
+        for (const member of ifaceBody.namedChildren) {
+          if (member.type === "method_declaration" || member.type === "function_declaration") {
+            const mName =
+              member.childForFieldName("name")?.text ??
+              member.namedChildren.find((c) => c.type === "simple_identifier" || c.type === "identifier")?.text;
+            if (!mName || JAVA_KEYWORDS.has(mName)) continue;
+            const symId = `${relFile}::${className}.${mName}`;
+            symbols.push({
+              id: symId,
+              name: mName,
+              kind: "method",
+              parent_class: className,
+              file: relFile,
+              lines: [nodeStartLine(member), nodeEndLine(member)],
+              package_root: pkgRoot,
+              exported: true,
+            });
+            const mBody = member.childForFieldName("body");
+            if (mBody) {
+              const bodyNodes = walkJavaOrKotlinAstNodes(mBody, isKotlin, relFile, symId, {}, surfaceIdx, edges, 0);
+              if (bodyNodes.length > 0) logic[symId] = bodyNodes;
+            }
+          }
+        }
+      }
+      return;
+    }
 
     const impls: string[] = [];
     if (isKotlin) {
@@ -826,14 +868,24 @@ function extractJavaOrKotlinFromTree(
             ? [{ kind: "transaction", line: nodeStartLine(member), then: bodyNodes }]
             : bodyNodes;
         }
-      } else if (member.type === "class_declaration" || member.type === "record_declaration" || member.type === "object_declaration") {
+      } else if (
+        member.type === "class_declaration" ||
+        member.type === "interface_declaration" ||
+        member.type === "record_declaration" ||
+        member.type === "object_declaration"
+      ) {
         visitClass(member);
       }
     }
   }
 
   for (const top of tree.rootNode.namedChildren) {
-    if (top.type === "class_declaration" || top.type === "record_declaration" || top.type === "object_declaration") {
+    if (
+      top.type === "class_declaration" ||
+      top.type === "interface_declaration" ||
+      top.type === "record_declaration" ||
+      top.type === "object_declaration"
+    ) {
       visitClass(top);
     } else if (isKotlin && top.type === "function_declaration") {
       // Top-level Kotlin function

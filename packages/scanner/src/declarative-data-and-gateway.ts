@@ -12,9 +12,249 @@ function unquoteSqlIdent(ident: string): string {
   return ident.replace(/^["`\[]|["`\]]$/g, "").trim();
 }
 
+export interface SqlColumnDef {
+  name: string;
+  type: string;
+  required?: boolean;
+  primary_key?: boolean;
+  references?: string;
+}
+
+export interface SqlForeignKeyClause {
+  readonly sourceTable: string;
+  readonly sourceColumn: string;
+  readonly targetTable: string;
+  readonly targetColumn: string;
+}
+
+function splitTopLevelSqlClauses(body: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    if (quote) {
+      if (ch === quote && body[i - 1] !== "\\") {
+        // Handle SQL doubled single-quote escape ''
+        if (ch === "'" && body[i + 1] === "'") {
+          i++;
+          continue;
+        }
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth = Math.max(0, depth - 1);
+    } else if (ch === "," && depth === 0) {
+      const piece = body.slice(start, i).trim();
+      if (piece) parts.push(piece);
+      start = i + 1;
+    }
+  }
+  const tail = body.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+function extractBalancedParenBlock(text: string, openParenIdx: number): { body: string; endIdx: number } | null {
+  if (text[openParenIdx] !== "(") return null;
+  let depth = 0;
+  let quote: string | null = null;
+  for (let i = openParenIdx; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (ch === quote && text[i - 1] !== "\\") {
+        if (ch === "'" && text[i + 1] === "'") {
+          i++;
+          continue;
+        }
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+    } else if (ch === "(") {
+      depth++;
+    } else if (ch === ")") {
+      depth--;
+      if (depth === 0) {
+        return { body: text.slice(openParenIdx + 1, i), endIdx: i };
+      }
+    }
+  }
+  return null;
+}
+
+function parseSqlTableBody(body: string): SqlColumnDef[] {
+  const clauses = splitTopLevelSqlClauses(body);
+  const cols: SqlColumnDef[] = [];
+  const colByLower = new Map<string, SqlColumnDef>();
+  const pkCols = new Set<string>();
+  const fkAssignments: Array<{ col: string; ref: string }> = [];
+
+  for (const rawClause of clauses) {
+    const clause = rawClause.replace(/\s+/g, " ").trim();
+    if (!clause) continue;
+
+    // Table-level PRIMARY KEY (col1, col2)
+    const tblPk = clause.match(/^(?:CONSTRAINT\s+\S+\s+)?PRIMARY\s+KEY\s*(?:CLUSTERED|NONCLUSTERED)?\s*\(([^)]+)\)/i);
+    if (tblPk?.[1]) {
+      for (const c of tblPk[1].split(",")) {
+        const cleaned = unquoteSqlIdent(c.trim().split(/\s+/)[0] ?? "");
+        if (cleaned) pkCols.add(cleaned.toLowerCase());
+      }
+      continue;
+    }
+
+    // Table-level FOREIGN KEY (col) REFERENCES [schema.]target[(target_col)]
+    const tblFk = clause.match(
+      /^(?:CONSTRAINT\s+\S+\s+)?FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+(?:([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)\s*\.\s*)?([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)(?:\s*\(([^)]+)\))?/i,
+    );
+    if (tblFk?.[1] && tblFk[3]) {
+      const srcCols = tblFk[1].split(",").map((c) => unquoteSqlIdent(c.trim()));
+      const targetTbl = unquoteSqlIdent(tblFk[3]);
+      const targetCols = tblFk[4]
+        ? tblFk[4].split(",").map((c) => unquoteSqlIdent(c.trim()))
+        : ["id"];
+      for (let i = 0; i < srcCols.length; i++) {
+        const sc = srcCols[i];
+        if (sc) {
+          fkAssignments.push({
+            col: sc.toLowerCase(),
+            ref: `${targetTbl}.${targetCols[i] ?? targetCols[0] ?? "id"}`,
+          });
+        }
+      }
+      continue;
+    }
+
+    // Skip other table-level constraints (UNIQUE, CHECK, INDEX, KEY, EXCLUDE, PERIOD, LIKE)
+    if (/^(?:CONSTRAINT|UNIQUE|CHECK|INDEX|KEY|FULLTEXT|SPATIAL|EXCLUDE|PERIOD|LIKE)\b/i.test(clause)) {
+      continue;
+    }
+
+    // Column definition: <ident> <type...> [NOT NULL] [PRIMARY KEY] [REFERENCES target(col)]
+    const colStart = clause.match(/^([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)\s+(.+)$/);
+    if (!colStart?.[1] || !colStart[2]) continue;
+
+    const colName = unquoteSqlIdent(colStart[1]);
+    const rest = colStart[2];
+
+    // Extract SQL data type up to first column constraint keyword
+    const typeMatch = rest.match(
+      /^((?:character\s+varying|double\s+precision|timestamp(?:\s*\(\d+\))?(?:\s+with(?:out)?\s+time\s+zone)?|time(?:\s*\(\d+\))?(?:\s+with(?:out)?\s+time\s+zone)?|bit\s+varying|[A-Za-z_][A-Za-z0-9_ ]*?(?:\s*\([^)]+\))?(?:\s*\[\])?))(?=\s+(?:NOT\s+NULL|NULL|PRIMARY\s+KEY|UNIQUE|DEFAULT|REFERENCES|CHECK|CONSTRAINT|GENERATED|COLLATE|IDENTITY|AUTO_INCREMENT|COMMENT|ON\s+UPDATE)\b|$)/i,
+    );
+    const colType = (typeMatch?.[1] ?? rest.split(/\s+/)[0] ?? "sql").trim();
+    const isPk = /\bPRIMARY\s+KEY\b/i.test(rest);
+    const isRequired = isPk || /\bNOT\s+NULL\b/i.test(rest);
+
+    const inlineRef = rest.match(
+      /\bREFERENCES\s+(?:([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)\s*\.\s*)?([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)(?:\s*\(([^)]+)\))?/i,
+    );
+    const refStr = inlineRef?.[2]
+      ? `${unquoteSqlIdent(inlineRef[2])}.${inlineRef[3] ? unquoteSqlIdent(inlineRef[3].split(",")[0]!) : "id"}`
+      : undefined;
+
+    const def: SqlColumnDef = {
+      name: colName,
+      type: colType,
+      ...(isRequired ? { required: true } : {}),
+      ...(isPk ? { primary_key: true } : {}),
+      ...(refStr ? { references: refStr } : {}),
+    };
+    cols.push(def);
+    colByLower.set(colName.toLowerCase(), def);
+  }
+
+  for (const pk of pkCols) {
+    const col = colByLower.get(pk);
+    if (col) {
+      col.primary_key = true;
+      col.required = true;
+    }
+  }
+  for (const fk of fkAssignments) {
+    const col = colByLower.get(fk.col);
+    if (col && !col.references) {
+      col.references = fk.ref;
+    }
+  }
+
+  return cols;
+}
+
 /**
- * Extracts SQL `CREATE TABLE` definitions from `.sql` migration/DDL files.
- * Skips temporary tables (`TEMP`/`TEMPORARY`/`#...`).
+ * Extracts `ALTER TABLE ... ADD [CONSTRAINT ...] FOREIGN KEY (...) REFERENCES ...` clauses
+ * from a SQL migration file so cross-file foreign keys can be attached to `CREATE TABLE` surfaces.
+ */
+export function extractSqlAlterForeignKeys(raw: string): SqlForeignKeyClause[] {
+  if (!/\balter\b/i.test(raw) || !/\breferences\b/i.test(raw)) return [];
+  const cleaned = stripSqlComments(raw);
+  const fks: SqlForeignKeyClause[] = [];
+  const alterFkRx =
+    /\bALTER\s+TABLE\s+(?:ONLY\s+)?(?:IF\s+EXISTS\s+)?(?:([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)\s*\.\s*)?([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)\s+ADD\s+(?:CONSTRAINT\s+\S+\s+)?FOREIGN\s+KEY\s*\(([^)]+)\)\s*REFERENCES\s+(?:([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)\s*\.\s*)?([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)(?:\s*\(([^)]+)\))?/gi;
+  let m: RegExpExecArray | null;
+  while ((m = alterFkRx.exec(cleaned)) !== null) {
+    const sourceTable = unquoteSqlIdent(m[2]!);
+    const srcCols = m[3]!.split(",").map((c) => unquoteSqlIdent(c.trim()));
+    const targetTable = unquoteSqlIdent(m[5]!);
+    const tgtCols = m[6] ? m[6].split(",").map((c) => unquoteSqlIdent(c.trim())) : ["id"];
+    for (let i = 0; i < srcCols.length; i++) {
+      const sc = srcCols[i];
+      if (sc && sourceTable && targetTable) {
+        fks.push({
+          sourceTable,
+          sourceColumn: sc,
+          targetTable,
+          targetColumn: tgtCols[i] ?? tgtCols[0] ?? "id",
+        });
+      }
+    }
+  }
+  return fks;
+}
+
+/**
+ * Attaches cross-file `ALTER TABLE ... FOREIGN KEY` clauses onto matching `sql-ddl` table surfaces.
+ */
+export function applySqlForeignKeysToSurfaces(
+  surfaces: SurfaceRecord[],
+  fks: readonly SqlForeignKeyClause[],
+): void {
+  if (fks.length === 0) return;
+  const byTableLower = new Map<string, SurfaceRecord[]>();
+  for (const s of surfaces) {
+    if (s.kind !== "table") continue;
+    const tName = String(s.details?.table ?? s.symbol ?? "").split(".").pop()?.toLowerCase();
+    if (!tName) continue;
+    const list = byTableLower.get(tName) ?? [];
+    list.push(s);
+    byTableLower.set(tName, list);
+  }
+  for (const fk of fks) {
+    const matches = byTableLower.get(fk.sourceTable.toLowerCase());
+    if (!matches) continue;
+    for (const surf of matches) {
+      const colDefs = surf.details?.column_defs as SqlColumnDef[] | undefined;
+      if (!Array.isArray(colDefs)) continue;
+      const col = colDefs.find((c) => c.name.toLowerCase() === fk.sourceColumn.toLowerCase());
+      if (col && !col.references) {
+        col.references = `${fk.targetTable}.${fk.targetColumn}`;
+      }
+    }
+  }
+}
+
+/**
+ * Extracts SQL `CREATE TABLE` definitions with full columns, primary keys, and foreign keys
+ * from `.sql` migration/DDL files. Skips temporary tables (`TEMP`/`TEMPORARY`/`#...`).
  */
 export function extractSqlDdlSurfaces(
   absFile: string,
@@ -35,7 +275,7 @@ export function extractSqlDdlSurfaces(
   const seen = new Set<string>();
 
   const createTableRx =
-    /\bCREATE\s+(?:(GLOBAL|LOCAL|TEMP|TEMPORARY|UNLOGGED)\s+)*TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)\s*\.\s*)?([A-Za-z_#"`\[][A-Za-z0-9_#$`"\]]*)/gi;
+    /\bCREATE\s+(?:(GLOBAL|LOCAL|TEMP|TEMPORARY|UNLOGGED)\s+)*TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)\s*\.\s*)?([A-Za-z_#"`\[][A-Za-z0-9_#$`"\]]*)\s*\(/gi;
   let m: RegExpExecArray | null;
   while ((m = createTableRx.exec(cleaned)) !== null) {
     const qualifier = (m[1] ?? "").toUpperCase();
@@ -47,6 +287,10 @@ export function extractSqlDdlSurfaces(
     const surfaceId = `table:${tableName}`;
     if (seen.has(surfaceId)) continue;
     seen.add(surfaceId);
+
+    const openParenIdx = m.index + m[0].length - 1;
+    const block = extractBalancedParenBlock(cleaned, openParenIdx);
+    const columnDefs = block ? parseSqlTableBody(block.body) : [];
 
     const lineIdx = lines.findIndex((l) =>
       new RegExp(`\\bTABLE\\b[^\\n]*\\b${tableName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(l),
@@ -65,9 +309,19 @@ export function extractSqlDdlSurfaces(
         table: tableName,
         ...(rawSchema ? { schema: rawSchema } : {}),
         store_kind: "sql",
+        ...(columnDefs.length > 0
+          ? {
+              columns: columnDefs.map((c) => c.name),
+              column_defs: columnDefs,
+            }
+          : {}),
       },
     });
   }
+
+  // Apply any same-file ALTER TABLE ... FOREIGN KEY constraints
+  const sameFileFks = extractSqlAlterForeignKeys(raw);
+  applySqlForeignKeysToSurfaces(surfaces, sameFileFks);
 
   return surfaces;
 }

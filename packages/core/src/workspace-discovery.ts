@@ -12,7 +12,7 @@ export interface DiscoveredWorkspace {
   readonly id: string;
   readonly name: string;
   readonly root_dir: string;
-  readonly source: "pointer" | "example" | "env";
+  readonly source: "cloned" | "pointer" | "example" | "env";
   readonly mode: "single-space" | "multi-project";
   readonly projects: readonly string[];
 }
@@ -70,7 +70,7 @@ export function discoverWorkspaces(
           addIfUnique(inspectWorkspaceDir(resolvedRoot, "pointer", cache));
         }
       } else if (entry.isDirectory()) {
-        addIfUnique(inspectWorkspaceDir(path.join(pointersDir, entry.name), "pointer", cache));
+        addIfUnique(inspectWorkspaceDir(path.join(pointersDir, entry.name), "cloned", cache));
       }
     }
   }

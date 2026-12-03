@@ -245,6 +245,13 @@ export function checkWorkspaceRepos(
  * Optionally fast-forward pulls clean checkouts on their default branch (`pull: true`)
  * and runs deterministic `syncSpaceFromEvidence(..., { write: true })` afterwards (`sync: true`).
  */
+export interface RepoRefreshProgress {
+  readonly index: number;
+  readonly total: number;
+  readonly item: RepoRefreshItem;
+  readonly duration_ms: number;
+}
+
 export async function refreshWorkspaceRepos(
   space: SpaceModel,
   opts: {
@@ -253,6 +260,7 @@ export async function refreshWorkspaceRepos(
     sync?: boolean;
     force?: boolean;
     repos?: readonly string[];
+    onProgress?: (progress: RepoRefreshProgress) => void;
   } = {},
 ): Promise<WorkspaceRefreshResult> {
   const statuses = checkWorkspaceRepos(space, {
@@ -264,11 +272,19 @@ export async function refreshWorkspaceRepos(
   let rescanned = 0;
   let skipped = 0;
   let errors = 0;
+  const total = statuses.length;
 
-  for (const entry of statuses) {
+  for (let i = 0; i < statuses.length; i++) {
+    const entry = statuses[i]!;
+    const t0 = Date.now();
+    const recordItem = (item: RepoRefreshItem) => {
+      items.push(item);
+      opts.onProgress?.({ index: i + 1, total, item, duration_ms: Date.now() - t0 });
+    };
+
     if (entry.status === "missing_path" || entry.status === "not_git_repo") {
       skipped++;
-      items.push({
+      recordItem({
         repo_key: entry.repo_key,
         action: "skipped",
         status_before: entry.status,
@@ -286,7 +302,7 @@ export async function refreshWorkspaceRepos(
 
     if (!needsScan) {
       skipped++;
-      items.push({
+      recordItem({
         repo_key: entry.repo_key,
         action: "skipped",
         status_before: entry.status,
@@ -319,7 +335,7 @@ export async function refreshWorkspaceRepos(
       const outDir = path.join(space.root_dir, "evidence", entry.repo_key);
       const scanRes = await scanRepository(entry.path, { outDir });
       rescanned++;
-      items.push({
+      recordItem({
         repo_key: entry.repo_key,
         action: "rescanned",
         status_before: entry.status,
@@ -334,7 +350,7 @@ export async function refreshWorkspaceRepos(
       });
     } catch (err) {
       errors++;
-      items.push({
+      recordItem({
         repo_key: entry.repo_key,
         action: "error",
         status_before: entry.status,

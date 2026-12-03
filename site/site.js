@@ -1,17 +1,18 @@
-/* Groundwork — Multi-page static site script
- * Handles theme toggle, accessible mobile nav, ARIA tabs, video controls,
- * prefers-reduced-motion, and copy-to-clipboard with live announcements.
+/* Groundwork — Unified static site interactions
+ * Theme toggle (synced with @groundwork/ui via `gw-theme`), mobile nav,
+ * accessible ARIA tabs, showcase video controls, reduced-motion, copy & CLI filter.
  */
 (function () {
   "use strict";
 
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
-  // ---- Theme toggle ----
+  // ---- Theme toggle (shared `gw-theme` key with @groundwork/ui) ----
   const themeBtn = document.getElementById("theme-toggle");
   function syncThemeButton() {
     if (!themeBtn) return;
-    const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+    const isDark = document.documentElement.dataset.theme === "dark";
+    themeBtn.textContent = isDark ? "Light" : "Dark";
     themeBtn.setAttribute("aria-pressed", String(isDark));
     themeBtn.setAttribute(
       "aria-label",
@@ -21,13 +22,11 @@
   syncThemeButton();
   if (themeBtn) {
     themeBtn.addEventListener("click", () => {
-      const next =
-        document.documentElement.getAttribute("data-theme") === "dark"
-          ? "light"
-          : "dark";
-      document.documentElement.setAttribute("data-theme", next);
+      const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+      document.documentElement.dataset.theme = next;
+      document.documentElement.style.colorScheme = next;
       try {
-        localStorage.setItem("gw-site-theme", next);
+        localStorage.setItem("gw-theme", next);
       } catch {}
       syncThemeButton();
     });
@@ -39,15 +38,11 @@
   if (navToggle && navMenu) {
     function setNavOpen(open) {
       navToggle.setAttribute("aria-expanded", String(open));
-      navToggle.setAttribute(
-        "aria-label",
-        open ? "Close navigation menu" : "Open navigation menu"
-      );
+      navToggle.setAttribute("aria-label", open ? "Close navigation menu" : "Open navigation menu");
       navMenu.classList.toggle("is-open", open);
     }
     navToggle.addEventListener("click", () => {
-      const isOpen = navToggle.getAttribute("aria-expanded") === "true";
-      setNavOpen(!isOpen);
+      setNavOpen(navToggle.getAttribute("aria-expanded") !== "true");
     });
     navMenu.querySelectorAll("a").forEach((link) => {
       link.addEventListener("click", () => setNavOpen(false));
@@ -82,9 +77,7 @@
         const panelId = t.getAttribute("aria-controls");
         if (panelId) {
           const panel = document.getElementById(panelId);
-          if (panel) {
-            panel.hidden = !selected;
-          }
+          if (panel) panel.hidden = !selected;
         }
       });
       if (moveFocus) tab.focus();
@@ -148,9 +141,7 @@
 
       if (!reducedMotion.matches) {
         const p = showcaseVideo.play();
-        if (p && typeof p.catch === "function") {
-          p.catch(() => updatePlayBtn());
-        }
+        if (p && typeof p.catch === "function") p.catch(() => updatePlayBtn());
       } else {
         showcaseVideo.pause();
       }
@@ -167,7 +158,7 @@
     });
     showcaseVideo.addEventListener("error", () => {
       if (showcaseStatus) {
-        showcaseStatus.textContent = "Preview video unavailable — open the interactive demo to explore live.";
+        showcaseStatus.textContent = "Preview video unavailable — open the live demo to explore.";
       }
       updatePlayBtn();
     });
@@ -201,11 +192,9 @@
 
   // ---- Q&A tab panels ----
   const qaTablist = document.querySelector(".qa-questions");
-  if (qaTablist) {
-    initTablist(qaTablist);
-  }
+  if (qaTablist) initTablist(qaTablist);
 
-  // ---- Copy-to-clipboard buttons with live region ----
+  // ---- Copy-to-clipboard with live announcements ----
   const liveRegion = document.getElementById("a11y-live");
   function announce(msg) {
     if (!liveRegion) return;
@@ -251,7 +240,7 @@
           sel.addRange(range);
         }
         btn.textContent = "Selected";
-        announce("Clipboard unavailable. Command text is selected; press Control C or Command C to copy.");
+        announce("Command text selected; press Command C or Control C to copy.");
         copyTimers.set(
           btn,
           window.setTimeout(() => {
@@ -262,7 +251,7 @@
     });
   });
 
-  // ---- Optional CLI filter on cli.html ----
+  // ---- CLI filter ----
   const cliSearch = document.getElementById("cli-filter");
   if (cliSearch) {
     const cards = Array.from(document.querySelectorAll(".cli-card"));

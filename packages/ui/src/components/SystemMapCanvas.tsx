@@ -27,7 +27,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DerivedEdge, LoadedExternal, LoadedSystem, SpacePayload, StoreFile, TopicFile } from "../types";
 import { computeSystemGrouping, getComponentPartition, type DockedInfraItem } from "../utils/mapGrouping";
 import { computeMapSpotlight, edgeSelectionId } from "../utils/mapSpotlight";
-import { isServedApiSurface } from "../utils/spaceLookup";
+import { getStoreTables, isServedApiSurface } from "../utils/spaceLookup";
 import { buildRichEndpoints } from "./shared/ApiReferenceView";
 import { InteractiveViewport, type ContentBounds, type MinimapItem, type ViewportFocusTarget } from "./shared/InteractiveViewport";
 
@@ -230,6 +230,15 @@ export function SystemMapCanvas({
   fullscreenSide,
 }: Props) {
   const [nodes, setNodes] = useState<PositionedNode[]>([]);
+  const [displayNodes, setDisplayNodes] = useState<PositionedNode[]>([]);
+  const displayNodesRef = useRef<PositionedNode[]>([]);
+  const [enteringNodeIds, setEnteringNodeIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [enteringNodeOpacity, setEnteringNodeOpacity] = useState(1);
+  const [edgeTransitionOpacity, setEdgeTransitionOpacity] = useState(1);
+  const [recentToggledId, setRecentToggledId] = useState<string | null>(null);
+  const layoutAnimRafRef = useRef<number | null>(null);
+  const recentToggleTimerRef = useRef<number | null>(null);
+  const pendingAnchorRef = useRef<{ id: string; mode: "expand" | "collapse" } | null>(null);
   const [routedEdges, setRoutedEdges] = useState<PositionedEdge[]>([]);
   const [localFocusedSystemId, setLocalFocusedSystemId] = useState<string | null>(null);
   const focusedSystemId = onFocusSystem ? (controlledFocusedSystemId ?? null) : localFocusedSystemId;
@@ -256,7 +265,13 @@ export function SystemMapCanvas({
   const [searchMatchIdx, setSearchMatchIdx] = useState(-1);
   const [focusTarget, setFocusTarget] = useState<ViewportFocusTarget | null>(null);
   const [fitSeq, setFitSeq] = useState(0);
+  const nextFocusSeqRef = useRef(0);
+  const nextFocusSeq = useCallback(() => {
+    nextFocusSeqRef.current += 1;
+    return nextFocusSeqRef.current;
+  }, []);
   const pendingFocusIdRef = useRef<string | null>(null);
+  const lastCanvasClickIdRef = useRef<string | null>(null);
   const needsAutoFitRef = useRef(true);
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
   const [legendMenuOpen, setLegendMenuOpen] = useState(false);
@@ -294,27 +309,20 @@ export function SystemMapCanvas({
     }
   }, [systems, focusedSystemId]);
 
+  const triggerHighlight = useCallback((id: string) => {
+    setRecentToggledId(id);
+    if (recentToggleTimerRef.current !== null) window.clearTimeout(recentToggleTimerRef.current);
+    recentToggleTimerRef.current = window.setTimeout(() => {
+      recentToggleTimerRef.current = null;
+      setRecentToggledId(null);
+    }, 700);
+  }, []);
+
   // Auto-fit viewport on workspace switch or entering/exiting Focus mode,
   // but preserve pan & zoom when expanding/collapsing individual nodes or toggling display options.
   useEffect(() => {
     needsAutoFitRef.current = true;
   }, [systems, focusedSystemId]);
-
-  // If a system or child entity is selected externally (e.g., from Domain Inspector or Search),
-  // ensure its containing domain is expanded so it is visible on the canvas.
-  useEffect(() => {
-    if (!selectedId || selectedId.startsWith("edge:") || selectedId.startsWith("domain:") || selectedId.startsWith("unit:")) return;
-    const ownerSys = systems.find(
-      (s) =>
-        s.id === selectedId ||
-        s.components.some((c) => c.id === selectedId) ||
-        s.stores.some((st) => st.id === selectedId) ||
-        s.topics.some((t) => t.id === selectedId),
-    );
-    if (!ownerSys) return;
-    const domId = ownerSys.system.domain ?? "domain:general";
-    setExpandedDomains((curr) => (curr.has(domId) ? curr : new Set([...curr, domId])));
-  }, [selectedId, systems]);
 
   // Reset hover and 1-hop state when selection is cleared
   useEffect(() => {
@@ -361,7 +369,18 @@ export function SystemMapCanvas({
     });
   };
 
+  useEffect(() => {
+    return () => {
+      if (layoutAnimRafRef.current !== null) cancelAnimationFrame(layoutAnimRafRef.current);
+      if (recentToggleTimerRef.current !== null) window.clearTimeout(recentToggleTimerRef.current);
+    };
+  }, []);
+
   const toggleDomain = (domId: string) => {
+    pendingAnchorRef.current = {
+      id: domId,
+      mode: expandedDomains.has(domId) ? "collapse" : "expand",
+    };
     setExpandedDomains((prev) => {
       const next = new Set(prev);
       if (next.has(domId)) next.delete(domId);
@@ -369,6 +388,17 @@ export function SystemMapCanvas({
       return next;
     });
   };
+
+  const handleToggleExpand = useCallback(
+    (sysId: string) => {
+      pendingAnchorRef.current = {
+        id: sysId,
+        mode: expandedSystems.has(sysId) ? "collapse" : "expand",
+      };
+      onToggleExpand(sysId);
+    },
+    [expandedSystems, onToggleExpand],
+  );
 
   // Prune stale domain IDs on workspace change
   useEffect(() => {
@@ -385,15 +415,31 @@ export function SystemMapCanvas({
   }, [systems]);
 
   // If a system is expanded externally (e.g., via InspectorDrawer selection), ensure its domain is expanded
+  // and anchor the layout transition to that system if no anchor is already pending.
   const prevExpandedSystemsRef = useRef<ReadonlySet<string>>(expandedSystems);
   useEffect(() => {
     const prev = prevExpandedSystemsRef.current;
     prevExpandedSystemsRef.current = expandedSystems;
+    const addedSystems: string[] = [];
+    const removedSystems: string[] = [];
     const newlyExpandedDomains: string[] = [];
     for (const sysId of expandedSystems) {
       if (!prev.has(sysId)) {
+        addedSystems.push(sysId);
         const sys = systems.find((s) => s.id === sysId);
         if (sys) newlyExpandedDomains.push(sys.system.domain ?? "domain:general");
+      }
+    }
+    for (const sysId of prev) {
+      if (!expandedSystems.has(sysId)) {
+        removedSystems.push(sysId);
+      }
+    }
+    if (!pendingAnchorRef.current && !pendingFocusIdRef.current) {
+      if (addedSystems.length === 1 && removedSystems.length === 0) {
+        pendingAnchorRef.current = { id: addedSystems[0]!, mode: "expand" };
+      } else if (removedSystems.length === 1 && addedSystems.length === 0) {
+        pendingAnchorRef.current = { id: removedSystems[0]!, mode: "collapse" };
       }
     }
     if (newlyExpandedDomains.length > 0) {
@@ -405,6 +451,10 @@ export function SystemMapCanvas({
   }, [expandedSystems, systems]);
 
   const toggleUnit = (unitId: string) => {
+    pendingAnchorRef.current = {
+      id: unitId,
+      mode: expandedUnits.has(unitId) ? "collapse" : "expand",
+    };
     setExpandedUnits((prev) => {
       const next = new Set(prev);
       if (next.has(unitId)) next.delete(unitId);
@@ -433,15 +483,10 @@ export function SystemMapCanvas({
     };
   }, [nodes]);
 
-  const scannedTableNames = useMemo(() => {
-    const set = new Set<string>();
-    for (const ev of Object.values(evidence ?? {})) {
-      for (const s of ev.inventory?.surfaces ?? []) {
-        if (s.kind === "table") set.add(s.symbol ?? s.surface_id);
-      }
-    }
-    return set;
-  }, [evidence]);
+  const spaceLikeForStores = useMemo(
+    () => ({ systems, evidence } as SpacePayload),
+    [systems, evidence],
+  );
 
   const incomingCountByComp = useMemo(() => {
     const counts = new Map<string, Set<string>>();
@@ -772,16 +817,13 @@ export function SystemMapCanvas({
         const visibleStores = grouping ? grouping.standaloneStores : sys.stores;
         for (const s of visibleStores) {
           compToVisible.set(s.id, s.id);
-          const mergedTables = new Set<string>([
-            ...(s.records ?? []).map((r) => r.table ?? r.id),
-            ...(s.form === "database" ? [...scannedTableNames] : []),
-          ]);
+          const storeTableCount = getStoreTables(spaceLikeForStores, s).length;
           metaById.set(s.id, {
             id: s.id,
             kind: "store",
             title: s.name,
             subtitle: `${s.form}${s.tech ? ` · ${s.tech}` : ""}`,
-            badge: plural(mergedTables.size, "table"),
+            badge: storeTableCount > 0 ? plural(storeTableCount, "table") : undefined,
             diffKind: diffByEntity?.get(s.id),
           });
           innerChildren.push({
@@ -824,6 +866,7 @@ export function SystemMapCanvas({
             "elk.spacing.nodeNode": "22",
             "elk.layered.spacing.nodeNodeBetweenLayers": "48",
             "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
+            "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
             "elk.nodeSize.constraints": "MINIMUM_SIZE",
             "elk.nodeSize.minimum": "(320,160)",
           },
@@ -887,6 +930,7 @@ export function SystemMapCanvas({
               "elk.spacing.nodeNode": "24",
               "elk.layered.spacing.nodeNodeBetweenLayers": "52",
               "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
+              "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
             },
             children: domChildren,
           });
@@ -1031,7 +1075,7 @@ export function SystemMapCanvas({
     }
 
     return { metaById, compToVisible, dockedOwnerById, elkChildren, elkEdges, hiddenSupportCount, useDomainContainers };
-  }, [systems, externals, unassignedStores, unassignedTopics, edges, expandedDomains, expandedSystems, expandedUnits, focusedSystemId, focusedNeighborIds, showExternals, hideSupportModules, connectedEntityIds, compactInfra, hideLibraries, hiddenEdgeLayers, diffByEntity, scannedTableNames, componentCodeInfo, incomingCountByComp, directDepsOnly]);
+  }, [systems, externals, unassignedStores, unassignedTopics, edges, expandedDomains, expandedSystems, expandedUnits, focusedSystemId, focusedNeighborIds, showExternals, hideSupportModules, connectedEntityIds, compactInfra, hideLibraries, hiddenEdgeLayers, diffByEntity, spaceLikeForStores, componentCodeInfo, incomingCountByComp, directDepsOnly]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1050,6 +1094,7 @@ export function SystemMapCanvas({
         "elk.layered.spacing.nodeNodeBetweenLayers": "64",
         "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
         "elk.layered.crossingMinimization.strategy": "LAYER_SWEEP",
+        "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
       },
       children: visibleModel.elkChildren,
       edges: visibleModel.elkEdges.map((e) => ({ id: e.id, sources: e.sources, targets: e.targets })),
@@ -1122,21 +1167,166 @@ export function SystemMapCanvas({
       };
       collectEdges(laidOut as never, 0, 0);
 
+      const prevNodes = displayNodesRef.current;
+      const prevById = new Map(prevNodes.map((n) => [n.id, n]));
+      const anchorReq = pendingAnchorRef.current;
+      pendingAnchorRef.current = null;
+
+      const prefersReduced =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const isInitialOrAutoFit = needsAutoFitRef.current;
+      const shouldAnimate = !prefersReduced && !isInitialOrAutoFit && prevNodes.length > 0 && positioned.length > 0;
+      const durationMs = 280;
+      const startedAt = performance.now();
+
       setNodes(positioned);
       setRoutedEdges(routed);
-      if (needsAutoFitRef.current && positioned.length > 0) {
-        needsAutoFitRef.current = false;
-        setFitSeq((s) => s + 1);
+
+      if (layoutAnimRafRef.current !== null) {
+        cancelAnimationFrame(layoutAnimRafRef.current);
+        layoutAnimRafRef.current = null;
       }
+
       if (pendingFocusIdRef.current) {
         const wantId = pendingFocusIdRef.current;
         const resolvedId = visibleModel.dockedOwnerById.get(wantId) ?? visibleModel.compToVisible.get(wantId) ?? wantId;
-        const matchNode = positioned.find((n) => n.id === resolvedId);
-        if (matchNode) {
-          pendingFocusIdRef.current = null;
-          setFocusTarget({ x: matchNode.x, y: matchNode.y, width: matchNode.width, height: matchNode.height, seq: Date.now() });
+        if (resolvedId.startsWith("unit:") && !expandedUnits.has(resolvedId)) {
+          // Entity is inside a collapsed service group — expand the service group and focus on the next layout pass
+          setExpandedUnits((curr) => (curr.has(resolvedId) ? curr : new Set([...curr, resolvedId])));
+        } else {
+          const matchNode = positioned.find((n) => n.id === resolvedId);
+          const isExactOrDocked =
+            Boolean(matchNode) &&
+            (matchNode!.id === wantId || visibleModel.dockedOwnerById.get(wantId) === matchNode!.id);
+          if (matchNode && isExactOrDocked) {
+            pendingFocusIdRef.current = null;
+            needsAutoFitRef.current = false;
+            setFocusTarget({
+              x: matchNode.x,
+              y: matchNode.y,
+              width: matchNode.width,
+              height: matchNode.height,
+              animate: !isInitialOrAutoFit && !prefersReduced,
+              startedAt,
+              durationMs,
+              seq: nextFocusSeq(),
+            });
+            triggerHighlight(matchNode.id);
+          } else if (isInitialOrAutoFit && positioned.length > 0 && !matchNode) {
+            // Fallback if wantId isn't in this workspace at all
+            pendingFocusIdRef.current = null;
+            needsAutoFitRef.current = false;
+            setFitSeq((s) => s + 1);
+          }
+        }
+      } else if (isInitialOrAutoFit && positioned.length > 0) {
+        needsAutoFitRef.current = false;
+        setFitSeq((s) => s + 1);
+      } else if (anchorReq) {
+        const oldNode = prevById.get(anchorReq.id);
+        const newNode = positioned.find((n) => n.id === anchorReq.id);
+        if (oldNode && newNode) {
+          // On expand, anchor center so siblings radiate symmetrically outward and frame the opened box.
+          // On collapse, anchor top-left so the card shrinks right back under the header/Collapse button.
+          const oldAnchorX = anchorReq.mode === "expand" ? oldNode.x + oldNode.width / 2 : oldNode.x;
+          const oldAnchorY = anchorReq.mode === "expand" ? oldNode.y + oldNode.height / 2 : oldNode.y;
+          const newAnchorX = anchorReq.mode === "expand" ? newNode.x + newNode.width / 2 : newNode.x;
+          const newAnchorY = anchorReq.mode === "expand" ? newNode.y + newNode.height / 2 : newNode.y;
+          setFocusTarget({
+            x: newNode.x,
+            y: newNode.y,
+            width: newNode.width,
+            height: newNode.height,
+            anchor: {
+              oldX: oldAnchorX,
+              oldY: oldAnchorY,
+              newX: newAnchorX,
+              newY: newAnchorY,
+              ensureVisible: true,
+            },
+            animate: shouldAnimate,
+            startedAt,
+            durationMs,
+            seq: nextFocusSeq(),
+          });
+          triggerHighlight(anchorReq.id);
         }
       }
+
+      if (!shouldAnimate) {
+        displayNodesRef.current = positioned;
+        setDisplayNodes(positioned);
+        setEnteringNodeIds(new Set());
+        setEnteringNodeOpacity(1);
+        setEdgeTransitionOpacity(1);
+        return;
+      }
+
+      const newIds = new Set<string>();
+      for (const n of positioned) {
+        if (!prevById.has(n.id)) newIds.add(n.id);
+      }
+      const anchorOldNode = anchorReq ? prevById.get(anchorReq.id) : undefined;
+      const anchorOrigin = anchorOldNode
+        ? { x: anchorOldNode.x + anchorOldNode.width / 2, y: anchorOldNode.y + anchorOldNode.height / 2 }
+        : null;
+
+      // Compute frame-0 interpolated start state so there is zero 1-frame jump
+      const computeFrame = (rawT: number): PositionedNode[] => {
+        const e = 1 - Math.pow(1 - rawT, 3); // easeOutCubic
+        return positioned.map((target) => {
+          const prev = prevById.get(target.id);
+          if (prev) {
+            return {
+              ...target,
+              x: prev.x + (target.x - prev.x) * e,
+              y: prev.y + (target.y - prev.y) * e,
+              width: prev.width + (target.width - prev.width) * e,
+              height: prev.height + (target.height - prev.height) * e,
+            };
+          }
+          if (anchorOrigin) {
+            const startX = target.x + (anchorOrigin.x - (target.x + target.width / 2)) * 0.22;
+            const startY = target.y + (anchorOrigin.y - (target.y + target.height / 2)) * 0.22;
+            return {
+              ...target,
+              x: startX + (target.x - startX) * e,
+              y: startY + (target.y - startY) * e,
+            };
+          }
+          return target;
+        });
+      };
+
+      setEnteringNodeIds(newIds);
+      const initialFrame = computeFrame(0);
+      displayNodesRef.current = initialFrame;
+      setDisplayNodes(initialFrame);
+      setEnteringNodeOpacity(0);
+      setEdgeTransitionOpacity(0.18);
+
+      const tick = (now: number) => {
+        if (cancelled) return;
+        const rawT = Math.max(0, Math.min(1, (now - startedAt) / durationMs));
+        if (rawT >= 1) {
+          layoutAnimRafRef.current = null;
+          displayNodesRef.current = positioned;
+          setDisplayNodes(positioned);
+          setEnteringNodeIds(new Set());
+          setEnteringNodeOpacity(1);
+          setEdgeTransitionOpacity(1);
+          return;
+        }
+        const frame = computeFrame(rawT);
+        displayNodesRef.current = frame;
+        setDisplayNodes(frame);
+        setEnteringNodeOpacity(Math.max(0, Math.min(1, (rawT - 0.18) / 0.82)));
+        setEdgeTransitionOpacity(rawT < 0.55 ? 0.18 : 0.18 + 0.82 * ((rawT - 0.55) / 0.45));
+        layoutAnimRafRef.current = requestAnimationFrame(tick);
+      };
+      layoutAnimRafRef.current = requestAnimationFrame(tick);
     });
 
     return () => {
@@ -1216,20 +1406,106 @@ export function SystemMapCanvas({
     return visibleModel.dockedOwnerById.get(selectedId) ?? selectedId;
   }, [selectedId, visibleModel.dockedOwnerById]);
 
-  // If the Inspector Drawer opens and covers a right-side selected card, gently pan it back into view
+  // Keep refs of latest layout/expansion state for unified selection handling
+  const latestNodesRef = useRef<PositionedNode[]>([]);
+  latestNodesRef.current = nodes;
+  const latestExpandedDomainsRef = useRef(expandedDomains);
+  latestExpandedDomainsRef.current = expandedDomains;
+  const latestExpandedSystemsRef = useRef(expandedSystems);
+  latestExpandedSystemsRef.current = expandedSystems;
+  const latestExpandedUnitsRef = useRef(expandedUnits);
+  latestExpandedUnitsRef.current = expandedUnits;
+  const latestShowExternalsRef = useRef(showExternals);
+  latestShowExternalsRef.current = showExternals;
+  const latestHideSupportRef = useRef(hideSupportModules);
+  latestHideSupportRef.current = hideSupportModules;
+
+  // Handle selection changes cleanly:
+  // - Direct canvas clicks: gentle onlyIfOffscreen nudge (if covered by Inspector Drawer) without hijacking zoom.
+  // - External selections (URL ?select=, Inspector Drawer "Used by"/"Calls", Command Palette, Back/Forward):
+  //   auto-expand containing domain/system/unit (and reveal hidden externals/support modules) and smoothly frame the entity.
   useEffect(() => {
-    if (!effectiveSelectedId || effectiveSelectedId.startsWith("edge:")) return;
-    const node = nodes.find((n) => n.id === effectiveSelectedId);
-    if (!node) return;
-    setFocusTarget({
-      x: node.x,
-      y: node.y,
-      width: node.width,
-      height: node.height,
-      onlyIfOffscreen: true,
-      seq: Date.now(),
-    });
-  }, [effectiveSelectedId]);
+    if (!selectedId || selectedId.startsWith("edge:")) return;
+
+    if (lastCanvasClickIdRef.current === selectedId) {
+      lastCanvasClickIdRef.current = null;
+      if (pendingAnchorRef.current || pendingFocusIdRef.current) return;
+      const resolvedId = visibleModel.dockedOwnerById.get(selectedId) ?? selectedId;
+      const node = latestNodesRef.current.find((n) => n.id === resolvedId);
+      if (node) {
+        setFocusTarget({
+          x: node.x,
+          y: node.y,
+          width: node.width,
+          height: node.height,
+          onlyIfOffscreen: true,
+          animate: true,
+          seq: nextFocusSeq(),
+        });
+      }
+      return;
+    }
+
+    // External selection (URL deep link, sidebar "Used by" / "Calls", Command Palette, browser history)
+    pendingAnchorRef.current = null;
+    let needsReveal = false;
+
+    const ownerSys = systems.find(
+      (s) =>
+        s.id === selectedId ||
+        s.components.some((c) => c.id === selectedId) ||
+        s.stores.some((st) => st.id === selectedId) ||
+        s.topics.some((t) => t.id === selectedId),
+    );
+    if (ownerSys) {
+      const domId = ownerSys.system.domain ?? "domain:general";
+      if (!latestExpandedDomainsRef.current.has(domId)) {
+        needsReveal = true;
+        setExpandedDomains((curr) => (curr.has(domId) ? curr : new Set([...curr, domId])));
+      }
+      const isChildOfSystem = ownerSys.id !== selectedId;
+      if (isChildOfSystem && !latestExpandedSystemsRef.current.has(ownerSys.id) && focusedSystemId !== ownerSys.id) {
+        needsReveal = true;
+        onToggleExpand(ownerSys.id);
+      }
+      if (isChildOfSystem && latestHideSupportRef.current) {
+        const comp = ownerSys.components.find((c) => c.id === selectedId);
+        if (comp && comp.component.kind === "module") {
+          needsReveal = true;
+          setHideSupportModules(false);
+        }
+      }
+    } else if (externals.some((e) => e.id === selectedId) && !latestShowExternalsRef.current) {
+      needsReveal = true;
+      setShowExternals(true);
+    }
+
+    const resolvedId = visibleModel.dockedOwnerById.get(selectedId) ?? visibleModel.compToVisible.get(selectedId) ?? selectedId;
+    if (resolvedId.startsWith("unit:") && !latestExpandedUnitsRef.current.has(resolvedId)) {
+      needsReveal = true;
+      setExpandedUnits((curr) => (curr.has(resolvedId) ? curr : new Set([...curr, resolvedId])));
+    }
+
+    const existing = latestNodesRef.current.find((n) => n.id === resolvedId);
+    const isExactOrDocked =
+      Boolean(existing) &&
+      (existing!.id === selectedId || visibleModel.dockedOwnerById.get(selectedId) === existing!.id);
+
+    if (!needsReveal && !needsAutoFitRef.current && isExactOrDocked && existing) {
+      pendingFocusIdRef.current = null;
+      setFocusTarget({
+        x: existing.x,
+        y: existing.y,
+        width: existing.width,
+        height: existing.height,
+        animate: true,
+        seq: nextFocusSeq(),
+      });
+      triggerHighlight(existing.id);
+    } else {
+      pendingFocusIdRef.current = selectedId;
+    }
+  }, [selectedId, systems, externals, focusedSystemId, nextFocusSeq, onToggleExpand, triggerHighlight]);
 
   const egoSet = useMemo(() => {
     if (!isolateEgo || !effectiveSelectedId || effectiveSelectedId.startsWith("edge:")) return null;
@@ -1268,8 +1544,8 @@ export function SystemMapCanvas({
     [routedEdges, edgeBadgePositions],
   );
 
-  const containerNodes = useMemo(() => nodes.filter((n) => n.isContainer), [nodes]);
-  const leafNodes = useMemo(() => nodes.filter((n) => !n.isContainer), [nodes]);
+  const containerNodes = useMemo(() => displayNodes.filter((n) => n.isContainer), [displayNodes]);
+  const leafNodes = useMemo(() => displayNodes.filter((n) => !n.isContainer), [displayNodes]);
 
   const handleZoomChange = useCallback((z: number) => {
     const compact = z < 0.44;
@@ -1299,8 +1575,10 @@ export function SystemMapCanvas({
   const selectOrToggle = useCallback(
     (id: string) => {
       if (selectedId === id && onClearSelection) {
+        lastCanvasClickIdRef.current = null;
         onClearSelection();
       } else {
+        lastCanvasClickIdRef.current = id;
         onSelect(id);
       }
     },
@@ -1389,7 +1667,8 @@ export function SystemMapCanvas({
     onSelect(hit.id);
     const existing = nodes.find((n) => n.id === hit.visibleId && (!hit.systemId || n.id === hit.id || visibleModel.dockedOwnerById.get(hit.id) === n.id));
     if (existing) {
-      setFocusTarget({ x: existing.x, y: existing.y, width: existing.width, height: existing.height, seq: Date.now() });
+      setFocusTarget({ x: existing.x, y: existing.y, width: existing.width, height: existing.height, animate: true, seq: nextFocusSeq() });
+      triggerHighlight(existing.id);
     } else {
       pendingFocusIdRef.current = hit.id;
     }
@@ -1530,7 +1809,11 @@ export function SystemMapCanvas({
               {hasCollapsibleDomains && !allDomainsExpanded ? (
                 <button
                   className="icon-btn"
-                  onClick={() => setExpandedDomains(new Set(allDomainIds))}
+                  onClick={() => {
+                    pendingAnchorRef.current = null;
+                    needsAutoFitRef.current = true;
+                    setExpandedDomains(new Set(allDomainIds));
+                  }}
                   title="Expand all domains to show systems"
                 >
                   <ChevronsUpDown size={13} />
@@ -1540,6 +1823,8 @@ export function SystemMapCanvas({
                 <button
                   className="icon-btn"
                   onClick={() => {
+                    pendingAnchorRef.current = null;
+                    needsAutoFitRef.current = true;
                     if (hasCollapsibleDomains) setExpandedDomains(new Set(allDomainIds));
                     onExpandAll();
                   }}
@@ -1553,6 +1838,8 @@ export function SystemMapCanvas({
                 <button
                   className="icon-btn"
                   onClick={() => {
+                    pendingAnchorRef.current = null;
+                    needsAutoFitRef.current = true;
                     setExpandedDomains(new Set());
                     onCollapseAll?.();
                   }}
@@ -1834,9 +2121,11 @@ export function SystemMapCanvas({
             {containerNodes.map((n) => {
                 const isDomain = Boolean(n.meta.isDomain);
                 const isUnit = Boolean(n.meta.isUnit);
+                const isRecentToggle = recentToggledId === n.id;
+                const isEntering = enteringNodeIds.has(n.id);
                 const headerH = isDomain ? 38 : isUnit && n.meta.docked?.length ? 64 : 46;
                 return (
-                  <g key={n.id}>
+                  <g key={n.id} opacity={isEntering ? enteringNodeOpacity : 1}>
                     <rect
                       x={n.x}
                       y={n.y}
@@ -1846,7 +2135,7 @@ export function SystemMapCanvas({
                       fill={isDomain ? "var(--canvas-domain-bg, rgba(99, 102, 241, 0.035))" : isUnit ? "var(--surface)" : "var(--canvas-container)"}
                       fillOpacity={isUnit ? 0.55 : 1}
                       stroke={
-                        selectedId === n.id
+                        selectedId === n.id || isRecentToggle
                           ? "var(--accent)"
                           : isDomain
                             ? "var(--border-strong)"
@@ -1854,9 +2143,10 @@ export function SystemMapCanvas({
                               ? "var(--accent)"
                               : "var(--border-strong)"
                       }
-                      strokeOpacity={isDomain ? 0.6 : isUnit && selectedId !== n.id ? 0.5 : 1}
-                      strokeWidth={selectedId === n.id ? 2 : isDomain ? 1.25 : 1.5}
+                      strokeOpacity={isRecentToggle ? 0.95 : isDomain ? 0.6 : isUnit && selectedId !== n.id ? 0.5 : 1}
+                      strokeWidth={selectedId === n.id || isRecentToggle ? 2.25 : isDomain ? 1.25 : 1.5}
                       strokeDasharray={isDomain ? "none" : isUnit ? "4 3" : "6 4"}
+                      style={isRecentToggle ? { filter: "drop-shadow(0 0 10px rgba(99, 102, 241, 0.28))" } : undefined}
                     />
                     <foreignObject x={n.x} y={n.y} width={n.width} height={headerH}>
                       {isDomain ? (
@@ -1952,7 +2242,7 @@ export function SystemMapCanvas({
                                   e.stopPropagation();
                                   if (isUnit) toggleUnit(n.id);
                                   else if (focusedSystemId === n.id) setFocusedSystemId(null);
-                                  else onToggleExpand(n.id);
+                                  else handleToggleExpand(n.id);
                                 }}
                               >
                                 {focusedSystemId === n.id ? "Exit Focus" : "Collapse"}
@@ -1968,6 +2258,7 @@ export function SystemMapCanvas({
                                   className={`dock-pill kind-${item.kind} ${selectedId === item.id ? "selected" : ""}`}
                                   onClick={(e) => {
                                     e.stopPropagation();
+                                    lastCanvasClickIdRef.current = item.id;
                                     onSelect(item.id);
                                   }}
                                   onDoubleClick={(e) => {
@@ -2090,7 +2381,7 @@ export function SystemMapCanvas({
               });
 
               return (
-                <>
+                <g opacity={edgeTransitionOpacity}>
                   {baseLayer}
                   {overlayEdges.length > 0 && (
                     <g style={{ pointerEvents: "none" }}>
@@ -2173,7 +2464,7 @@ export function SystemMapCanvas({
                       ))}
                     </g>
                   )}
-                </>
+                </g>
               );
             })()}
 
@@ -2185,10 +2476,13 @@ export function SystemMapCanvas({
                 const isSearchMatch = searchMatchIds !== null && searchMatchIds.has(n.id);
                 const dimmed = egoDimmed || hoverDimmed || searchDimmed;
                 const hasSelectedDocked = Boolean(n.meta.docked?.some((d) => d.id === selectedId));
+                const isEntering = enteringNodeIds.has(n.id);
+                const isRecentToggle = recentToggledId === n.id;
                 const classes = [
                   "node-card",
                   isCompactLod ? "lod-compact" : "",
                   selectedId === n.id || hasSelectedDocked ? "selected" : "",
+                  isRecentToggle ? "just-toggled" : "",
                   isSearchMatch ? "search-match" : "",
                   dimmed ? "dimmed" : "",
                   n.meta.kind === "domain" ? "kind-domain" : "",
@@ -2203,7 +2497,14 @@ export function SystemMapCanvas({
                   .join(" ");
 
                 return (
-                  <foreignObject key={n.id} x={n.x} y={n.y} width={n.width} height={n.height}>
+                  <foreignObject
+                    key={n.id}
+                    x={n.x}
+                    y={n.y}
+                    width={n.width}
+                    height={n.height}
+                    style={isEntering ? { opacity: enteringNodeOpacity } : undefined}
+                  >
                     <div
                       className={classes}
                       data-node-id={n.id}
@@ -2214,7 +2515,7 @@ export function SystemMapCanvas({
                         } else if (n.meta.isUnit) {
                           toggleUnit(n.id);
                         } else if (n.meta.kind === "system" && n.meta.expandable) {
-                          onToggleExpand(n.id);
+                          handleToggleExpand(n.id);
                         } else {
                           onOpenFullView?.(n.id);
                         }
@@ -2249,7 +2550,7 @@ export function SystemMapCanvas({
                                   e.stopPropagation();
                                   if (n.meta.isDomain) toggleDomain(n.id);
                                   else if (n.meta.isUnit) toggleUnit(n.id);
-                                  else onToggleExpand(n.id);
+                                  else handleToggleExpand(n.id);
                                 }}
                                 title="Expand"
                               >
@@ -2313,7 +2614,7 @@ export function SystemMapCanvas({
                                 e.stopPropagation();
                                 if (n.meta.isDomain) toggleDomain(n.id);
                                 else if (n.meta.isUnit) toggleUnit(n.id);
-                                else onToggleExpand(n.id);
+                                else handleToggleExpand(n.id);
                               }}
                             >
                               Expand

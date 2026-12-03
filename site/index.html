@@ -3,25 +3,25 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AI Codebase Architecture Maps for Multi-Repo Teams | Groundwork</title>
+    <title>Groundwork — Map large codebases, plan changes with agents, keep humans in control</title>
     <meta
       name="description"
-      content="Map multi-repo codebases into a local-first, code-cited architecture map. Give engineers and AI coding agents instant blast-radius analysis, dependency traces, and living architecture documentation."
+      content="Groundwork lets engineers use AI for software engineering at a level of ambition that wasn't possible before. Code scanning, an interactive UI, and structured planning for enterprise-scale systems."
     />
     <link rel="canonical" href="https://ryannel.github.io/GroundWork/" />
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="AI Codebase Architecture Maps for Multi-Repo Teams | Groundwork" />
+    <meta property="og:title" content="Groundwork — Map large codebases. Plan changes with agents. Keep humans in control." />
     <meta
       property="og:description"
-      content="Map your multi-repo codebase into a code-cited architecture model so engineers and AI coding agents know what a change touches before editing code."
+      content="Drop into massive enterprise systems at speed, trace how information moves and rests across repos, and turn complex changes into verifiable increments."
     />
     <meta property="og:url" content="https://ryannel.github.io/GroundWork/" />
     <meta property="og:image" content="https://ryannel.github.io/GroundWork/media/showcase-map.png" />
     <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="AI Codebase Architecture Maps for Multi-Repo Teams | Groundwork" />
+    <meta name="twitter:title" content="Groundwork — Map large codebases. Plan changes with agents. Keep humans in control." />
     <meta
       name="twitter:description"
-      content="Local-first, code-cited architecture intelligence for multi-repo engineering teams and AI coding agents."
+      content="Local-first code scanning, interactive system maps, and 4-pillar change planning for engineers and AI agents."
     />
     <meta name="twitter:image" content="https://ryannel.github.io/GroundWork/media/showcase-map.png" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
@@ -39,9 +39,9 @@
         "author": {
           "@type": "Person",
           "name": "Ryan Nel",
-          "url": "https://github.com/ryannel"
+          "url": "https://ryannel.dev"
         },
-        "description": "Local-first architecture intelligence for multi-repo codebases. Scans repositories into a Git-versioned, code-cited architecture map for engineers and AI coding agents.",
+        "description": "Local-first framework to scan large collections of codebases, map relationships, and create, vet, and execute AI-assisted architectural plans at scale.",
         "offers": {
           "@type": "Offer",
           "price": "0",
@@ -49,55 +49,13 @@
         }
       }
     </script>
-    <script type="application/ld+json">
-      {
-        "@context": "https://schema.org",
-        "@type": "FAQPage",
-        "mainEntity": [
-          {
-            "@type": "Question",
-            "name": "What breaks if we change orders-api checkout?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Groundwork traces one-hop and multi-hop blast radius across upstream callers, downstream services, data stores, and event topics, with commit-pinned code citations."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "Which databases store PII or financial data, and who owns them?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Groundwork queries data stores classified with PII or financial data tags across every system, returning owning services, retention policies, and any unassigned legacy databases."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "How does a checkout click in storefront-web reach warehouse-wms-api?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Groundwork computes the shortest cross-system dependency path across REST APIs, async event topics, and background workers using the local SQLite architecture graph."
-            }
-          },
-          {
-            "@type": "Question",
-            "name": "What parts of our architecture are still unmapped or unowned?",
-            "acceptedAnswer": {
-              "@type": "Answer",
-              "text": "Groundwork keeps unknowns explicit as tracked coverage gaps—flagging stubbed services, unassigned databases, and missing orientation instead of letting AI agents guess."
-            }
-          }
-        ]
-      }
-    </script>
     <script>
       (() => {
         try {
-          const saved = localStorage.getItem("gw-site-theme");
-          if (saved === "light" || saved === "dark") {
-            document.documentElement.setAttribute("data-theme", saved);
-          } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
-            document.documentElement.setAttribute("data-theme", "dark");
-          }
+          const pref = localStorage.getItem("gw-theme") || "system";
+          const dark = pref === "dark" || (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+          document.documentElement.style.colorScheme = dark ? "dark" : "light";
         } catch {}
       })();
     </script>
@@ -109,12 +67,16 @@
     <header class="topbar">
       <div class="container topbar-inner">
         <a class="brand" href="./">
-          <svg class="brand-mark" width="26" height="26" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-            <rect width="32" height="32" rx="7" fill="#09090b" />
-            <rect x="6" y="7" width="8" height="6" rx="1.5" stroke="#ffffff" stroke-width="1.75" />
-            <rect x="18" y="7" width="8" height="6" rx="1.5" stroke="#ffffff" stroke-width="1.75" />
-            <rect x="12" y="19" width="8" height="6" rx="1.5" fill="#4f46e5" stroke="#818cf8" stroke-width="1.5" />
-            <path d="M10 13V16H16V19M22 13V16H16" stroke="#a1a1aa" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          <svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
+            <defs>
+              <linearGradient id="gw-logo-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#4f46e5" />
+                <stop offset="100%" stop-color="#0d9488" />
+              </linearGradient>
+            </defs>
+            <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#gw-logo-bg)" />
+            <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1" />
+            <path d="M21.8 11.2 A7.5 7.5 0 1 0 23.5 16 L16.8 16" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
           <span>Groundwork</span>
         </a>
@@ -124,60 +86,40 @@
             <a href="./getting-started.html">Getting Started</a>
             <a href="./skills.html">Agent Skills</a>
             <a href="./cli.html">CLI Reference</a>
-            <a class="nav-demo" href="./demo/">Live Demo &rarr;</a>
+            <a class="nav-demo" href="./demo/#/w/workspace%3Aacme-studios">Live Demo &rarr;</a>
             <a href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">GitHub</a>
           </nav>
-          <button id="theme-toggle" class="theme-btn" type="button" aria-label="Switch color theme" aria-pressed="false">Theme</button>
+          <button id="theme-toggle" class="theme-btn" type="button" aria-label="Switch color theme" aria-pressed="false">Dark</button>
           <button id="nav-toggle" class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Open navigation menu">Menu</button>
         </div>
       </div>
     </header>
 
     <main id="main-content">
-      <!-- HERO -->
+      <!-- HERO + INTERACTIVE PRODUCT STAGE -->
       <section class="hero">
         <div class="container">
-          <p class="trust-line">
-            <span><strong>Local-first</strong> · Git YAML + SQLite</span>
-            <span><strong>Code-cited</strong> · Commit-pinned references</span>
-            <span><strong>Open source</strong> · MIT License</span>
-          </p>
-          <h1>Map your multi-repo architecture so AI agents stop guessing.</h1>
-          <p class="lead">
-            AI can read a single file, but it can't reliably see how a change ripples across dozens of services, databases, and queues. Groundwork uses <strong>Tree-sitter static analysis</strong> to scan your repositories into one code-cited architecture map—so staff engineers, platform teams, and AI coding agents know what a change touches before anyone edits six repos.
-          </p>
-          <div class="cta-row">
-            <a class="btn primary" href="./demo/">Open Interactive Demo</a>
-            <a class="btn secondary" href="./getting-started.html">Get Started Locally</a>
-          </div>
-
-          <div class="value-strip">
-            <div class="value-pill">
-              <strong>Cross-repository impact analysis</strong>
-              <span>See every upstream caller, downstream service, database table, and event topic affected by a change—with exact file and line citations.</span>
+          <div class="hero-inner">
+            <div class="eyebrow-row">
+              <span class="badge indigo">Local-first · Git YAML + SQLite</span>
+              <span class="badge teal">Open Source · MIT</span>
+              <span class="badge">Brownfield &amp; Greenfield</span>
             </div>
-            <div class="value-pill">
-              <strong>Review changes before writing code</strong>
-              <span>Inspect the architecture diff, interactive UI prototype, sequenced work plan, and test specs in one place before implementation starts.</span>
-            </div>
-            <div class="value-pill">
-              <strong>Living architecture documentation</strong>
-              <span>Every claim is pinned to a Git commit and content hash. When code drifts, Groundwork flags stale citations instead of silently rotting.</span>
+            <h1>Map large codebases.<br />Plan changes with agents.<br />Keep humans in control.</h1>
+            <p class="lead">
+              <strong>Groundwork</strong> lets engineers use AI for software engineering at a level of ambition
+              that wasn't possible before. Code scanning, an interactive UI and structured planning help you
+              explore, understand and change enterprise-scale systems with confidence.
+            </p>
+            <div class="cta-row">
+              <a class="btn primary" href="./demo/#/w/workspace%3Aacme-studios">Explore Live Demo &rarr;</a>
+              <a class="btn secondary" href="./getting-started.html">Get Started Locally</a>
+              <a class="btn ghost" href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">View on GitHub</a>
             </div>
           </div>
-        </div>
-      </section>
 
-      <!-- UI SHOWCASE -->
-      <section class="section alt" id="showcase">
-        <div class="container">
-          <p class="eyebrow">Product Walkthrough</p>
-          <h2>See the software architecture map in action</h2>
-          <p class="section-lead">
-            Recorded directly from Groundwork's UI running on the <strong>bundled Acme Studios sample workspace</strong>—an example 16-system enterprise model with 55 components, 286 derived edges, and 0 validation errors. Switch views below, or jump into the live browser demo anytime.
-          </p>
-
-          <div class="showcase-shell">
+          <!-- LIVE UI WALKTHROUGH -->
+          <div class="showcase-wrap" id="showcase">
             <div class="showcase-tabs" role="tablist" aria-label="Groundwork UI views">
               <button
                 id="tab-map"
@@ -191,7 +133,7 @@
                 data-poster="./media/showcase-map.png"
               >
                 <span class="tab-title">1. System Map</span>
-                <span class="tab-sub">Blast radius &amp; domains</span>
+                <span class="tab-sub">Domains &amp; blast radius</span>
               </button>
               <button
                 id="tab-plan"
@@ -205,7 +147,7 @@
                 data-poster="./media/showcase-plan.png"
               >
                 <span class="tab-title">2. Plan Studio</span>
-                <span class="tab-sub">Review before coding</span>
+                <span class="tab-sub">4-pillar change plans</span>
               </button>
               <button
                 id="tab-xray"
@@ -219,7 +161,7 @@
                 data-poster="./media/showcase-xray.png"
               >
                 <span class="tab-title">3. UI X-Ray</span>
-                <span class="tab-sub">Mockups &rarr; live APIs</span>
+                <span class="tab-sub">Prototypes &rarr; live APIs</span>
               </button>
               <button
                 id="tab-flows"
@@ -233,7 +175,7 @@
                 data-poster="./media/showcase-flows.png"
               >
                 <span class="tab-title">4. End-to-End Flows</span>
-                <span class="tab-sub">Step-by-step traces</span>
+                <span class="tab-sub">Information in flight</span>
               </button>
               <button
                 id="tab-schema"
@@ -247,15 +189,15 @@
                 data-poster="./media/showcase-schema.png"
               >
                 <span class="tab-title">5. Data &amp; Schemas</span>
-                <span class="tab-sub">ER diagrams &amp; contracts</span>
+                <span class="tab-sub">Data at rest &amp; contracts</span>
               </button>
             </div>
 
             <div class="browser-frame">
               <div class="browser-chrome">
                 <div class="chrome-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-                <div class="chrome-url">groundwork.local / acme-studios (bundled sample)</div>
-                <a class="chrome-open" href="./demo/">Open live demo &rarr;</a>
+                <div class="chrome-url">localhost:3456 / w / workspace:acme-studios</div>
+                <a class="chrome-open" href="./demo/#/w/workspace%3Aacme-studios">Open interactive demo &rarr;</a>
               </div>
 
               <div class="showcase-stage">
@@ -278,115 +220,133 @@
                 <div>
                   <div id="panel-map" role="tabpanel" tabindex="0" aria-labelledby="tab-map">
                     <h3>Interactive System Map &amp; Blast Radius</h3>
-                    <p>Expand domains to inspect 55 services, databases, queues, and external providers. Click any node to highlight upstream callers, downstream dependencies, and code citations.</p>
+                    <p>Expand domains to explore 55 services, databases, queues, and external providers. Click any node to trace upstream callers, downstream dependencies, and exact code citations.</p>
                   </div>
                   <div id="panel-plan" role="tabpanel" tabindex="0" aria-labelledby="tab-plan" hidden>
-                    <h3>Plan Studio: Architecture, UI, Work Plan &amp; Tests</h3>
-                    <p>Review a cross-service change across four aligned views—architecture diff, UI prototype, sequenced implementation steps, and test specs—and leave inline review comments for your AI agent.</p>
+                    <h3>Plan Studio: Architecture, Design, Execution &amp; Proof</h3>
+                    <p>Inspect a cross-system change before writing code—architecture diffs, interactive UI prototypes, sequenced work increments, and Given/When/Then proofs—with inline review notes for your agent.</p>
                   </div>
                   <div id="panel-xray" role="tabpanel" tabindex="0" aria-labelledby="tab-xray" hidden>
-                    <h3>Interactive UI Prototype + Architecture X-Ray</h3>
-                    <p>Inspect real HTML mockups side-by-side with the backend APIs, Kafka topics, and database tables each UI button or section triggers.</p>
+                    <h3>Interactive Prototypes with Architecture X-Ray</h3>
+                    <p>Click through sandboxed HTML prototypes side-by-side with the backend endpoints, Kafka topics, and database tables each interaction touches.</p>
                   </div>
                   <div id="panel-flows" role="tabpanel" tabindex="0" aria-labelledby="tab-flows" hidden>
-                    <h3>Cross-System User &amp; Event Flows</h3>
-                    <p>Step through real journeys—such as mixed-cart checkout, order cancellation, or trade onboarding—from browser click through APIs, queues, and ERP syncs.</p>
+                    <h3>End-to-End Flows: Follow Information in Flight</h3>
+                    <p>Step through real journeys—mixed-cart checkout, cancellations, trade onboarding—from browser click through APIs, queues, and downstream ERP syncs.</p>
                   </div>
                   <div id="panel-schema" role="tabpanel" tabindex="0" aria-labelledby="tab-schema" hidden>
-                    <h3>Schema Explorer &amp; ER Diagrams</h3>
-                    <p>Browse REST, GraphQL, gRPC, and event contracts alongside auto-generated entity-relationship diagrams, PII tags, and retention metadata.</p>
+                    <h3>Data at Rest, ER Diagrams &amp; Contracts</h3>
+                    <p>Browse REST, GraphQL, gRPC, and event contracts alongside auto-generated entity-relationship diagrams, PII classifications, and retention rules.</p>
                   </div>
                 </div>
                 <button id="showcase-toggle" class="btn ghost small" type="button" aria-label="Pause showcase video clip">Pause clip</button>
               </div>
             </div>
 
-            <p class="sample-note">
-              <strong>Bundled sample workspace metrics (Acme Studios):</strong> included in the repository so you can test the UI and CLI immediately.
-            </p>
-            <div class="stats-grid" aria-label="Acme Studios sample workspace statistics">
-              <div class="stat"><strong>8</strong><span>Domains</span></div>
-              <div class="stat"><strong>16</strong><span>Systems</span></div>
-              <div class="stat"><strong>55</strong><span>Components</span></div>
-              <div class="stat"><strong>286</strong><span>Derived Edges</span></div>
-              <div class="stat"><strong>22</strong><span>Data Stores</span></div>
-              <div class="stat"><strong>11</strong><span>Event Topics</span></div>
-              <div class="stat"><strong>10</strong><span>Externals</span></div>
-              <div class="stat"><strong>6</strong><span>E2E Flows</span></div>
+            <div class="sample-strip">
+              <div class="sample-strip-label">
+                <strong>Bundled Acme Studios workspace</strong> — live in your browser with zero install
+              </div>
+              <div class="sample-metrics" aria-label="Acme Studios sample workspace statistics">
+                <span class="sample-metric"><strong>8</strong> domains</span>
+                <span class="sample-metric"><strong>16</strong> systems</span>
+                <span class="sample-metric"><strong>55</strong> components</span>
+                <span class="sample-metric"><strong>286</strong> edges</span>
+                <span class="sample-metric"><strong>22</strong> stores</span>
+                <span class="sample-metric"><strong>11</strong> topics</span>
+                <span class="sample-metric"><strong>6</strong> flows</span>
+              </div>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- WITHOUT / WITH COMPARISON -->
-      <section class="section" id="compare">
+      <!-- THE UNLOCK: THREE ACTS -->
+      <section class="section" id="workflow">
         <div class="container">
-          <p class="eyebrow">Why Not Just Grep or a Wiki?</p>
-          <h2>Built for the gap between raw code search and stale diagrams</h2>
+          <p class="eyebrow">What Groundwork Unlocks</p>
+          <h2>Operate across enterprise-scale systems at a speed that wasn't possible before</h2>
           <p class="section-lead">
-            Code search only sees strings in one repo. Wikis and manual C4 diagrams rot the week they're drawn. Service catalogs list owners, not cross-service call chains.
+            In large organisations, great engineers get slowed down by boundaries—missing docs, unfamiliar stacks, and changes that span six teams. Groundwork gives you the map, the planning surface, and the verification loop to move independently and ambitiously.
           </p>
 
-          <div class="compare-grid">
-            <div class="compare-col negative">
-              <h3>Without Groundwork</h3>
-              <ul class="compare-list">
-                <li><strong>Agents guess across repos:</strong> Copilot or Claude Code edits an API without seeing the 3 downstream workers or 2 Kafka consumers that depend on it.</li>
-                <li><strong>Diagrams rot silently:</strong> Lucidchart and Confluence pages drift out of sync with production code and lose team trust.</li>
-                <li><strong>Slow onboarding &amp; audits:</strong> Answering &ldquo;which databases store PII?&rdquo; or &ldquo;what breaks if we change checkout?&rdquo; takes hours of Slack archaeology.</li>
-                <li><strong>Hidden unknowns:</strong> Legacy services and unowned databases vanish from docs until an incident hits.</li>
-              </ul>
-            </div>
+          <div class="acts-grid">
+            <article class="act-card">
+              <div class="act-num">01 · EXPLORE AT SPEED</div>
+              <h3>Drop into massive systems with just repo links</h3>
+              <p>
+                Point Groundwork at a set of repositories and deterministically scan their services, APIs, databases, queues, and UI screens. Working in one domain? Explore adjacent systems independently in minutes—without chasing other teams for outdated docs or decoding five different wiki formats.
+              </p>
+              <div class="act-foot">workspace add &rarr; scan &rarr; interactive map</div>
+            </article>
 
-            <div class="compare-col positive">
-              <h3>With Groundwork</h3>
-              <ul class="compare-list">
-                <li><strong>Fast local cross-repo context:</strong> Engineers and AI agents query one local SQLite graph of services, APIs, databases, and queues.</li>
-                <li><strong>Commit-pinned citations with rot detection:</strong> Modeled facts link to exact files and lines; <code>cites check</code> flags drift automatically in CI.</li>
-                <li><strong>Review before implementation:</strong> Inspect the architecture impact, UI mockup, sequenced work plan, and test specs before anyone opens six PRs.</li>
-                <li><strong>Unknowns stay explicit:</strong> Stubbed services and unassigned databases are tracked openly as coverage gaps—never silently guessed.</li>
-              </ul>
-            </div>
+            <article class="act-card">
+              <div class="act-num">02 · ENGINEER ACROSS BOUNDARIES</div>
+              <h3>Understand information in flight and at rest</h3>
+              <p>
+                Do the real engineering work before touching production code. Step through every hop of a cross-system flow, inspect schemas and storage ownership at rest, and reason confidently across services—even in languages and frameworks you haven't worked in before.
+              </p>
+              <div class="act-foot">flows &rarr; schemas &rarr; commit-pinned citations</div>
+            </article>
+
+            <article class="act-card">
+              <div class="act-num">03 · PLAN &amp; FAN OUT</div>
+              <h3>Break changes into increments with proofs</h3>
+              <p>
+                Turn a complex brief into a structured 4-pillar plan: architecture diffs, interactive prototypes, a dependency DAG of increments, and Given/When/Then proofs. Vet it visually in Plan Studio, then fan the work out to GitHub Issues, coding agents, or whatever delivery process you run.
+              </p>
+              <div class="act-foot">4-pillar plan &rarr; human sign-off &rarr; delivery</div>
+            </article>
           </div>
         </div>
       </section>
 
-      <!-- DETERMINISTIC TREE-SITTER SCANNER -->
-      <section class="section alt" id="scanner">
+      <!-- 4-PILLAR PLANNING -->
+      <section class="section alt" id="planning">
         <div class="container">
-          <p class="eyebrow">Static Code Analysis · Zero LLM Cost</p>
-          <h2>A fast, deterministic Tree-sitter scanner under the hood</h2>
+          <p class="eyebrow">Structured Planning · Plan Studio</p>
+          <h2>Four aligned pillars so humans stay in control of ambitious changes</h2>
           <p class="section-lead">
-            Instead of burning tokens asking an LLM to guess your architecture from scratch, Groundwork parses real ASTs and declarative infrastructure locally—pulling together rich structural evidence across polyglot codebases in seconds.
+            Whether you are modifying a 16-system brownfield platform or designing something greenfield from scratch, Groundwork keeps architecture, UI, execution order, and verification in one inspectable plan—and lets reviewers pin file-backed comments directly for agents to address.
           </p>
 
-          <div class="cards-grid three">
-            <div class="card">
-              <div class="card-kicker">Tree-sitter AST Call Graphs</div>
-              <h3>7 languages parsed deterministically</h3>
-              <p>Extracts symbols, HTTP/RPC handlers, outbound calls, and internal call graphs across <strong>TypeScript/JavaScript, Go, Python, Rust, Java, C#, and Salesforce Apex</strong>—no compiler toolchain required.</p>
+          <div class="pillars-grid">
+            <div class="pillar-card">
+              <span class="pillar-tag arch">01 · Architecture</span>
+              <h3>Diffs &amp; walkable flows</h3>
+              <p>See proposed new services, contract changes, schema edits, and updated cross-system flows overlaid directly on the live system map.</p>
             </div>
-            <div class="card">
-              <div class="card-kicker">Declarative &amp; Infra Extractors</div>
-              <h3>APIs, schemas, UI screens &amp; cloud</h3>
-              <p>Reads <strong>OpenAPI, AsyncAPI, GraphQL, SQL DDL, Kubernetes manifests, Terraform modules, Salesforce metadata, UI routes/screens, and cron schedules</strong> into one unified model.</p>
+            <div class="pillar-card">
+              <span class="pillar-tag design">02 · Design</span>
+              <h3>Prototypes + X-Ray</h3>
+              <p>Click through sandboxed UI mockups with Architecture X-Ray highlighting the exact APIs, queues, and stores wired behind each screen.</p>
             </div>
-            <div class="card">
-              <div class="card-kicker">Git Commit Pinning</div>
-              <h3>Verifiable citations, not stale docs</h3>
-              <p>Pins extracted evidence to exact Git commits, line ranges, and content hashes—so <code>cites check</code> catches drift in CI and <code>cites reanchor</code> repairs shifted lines automatically.</p>
+            <div class="pillar-card">
+              <span class="pillar-tag exec">03 · Execution</span>
+              <h3>Sequenced increments</h3>
+              <p>Break multi-repo delivery into a validated dependency DAG of small, shippable increments ready to export to GitHub Issues or agent runs.</p>
             </div>
+            <div class="pillar-card">
+              <span class="pillar-tag proof">04 · Proof</span>
+              <h3>Given / When / Then</h3>
+              <p>Define concrete acceptance scenarios tied to endpoints, events, and data invariants before implementation begins—and verify as work lands.</p>
+            </div>
+          </div>
+
+          <div class="cta-row">
+            <a class="btn primary" href="./demo/#/w/workspace%3Aacme-studios/plans/mixed-cart-split-fulfillment">Walk a Real 4-Pillar Plan &rarr;</a>
+            <a class="btn secondary" href="./skills.html">See the <code>groundwork-plan</code> Skill</a>
           </div>
         </div>
       </section>
 
-      <!-- INTERACTIVE Q&A ON THE MODEL -->
+      <!-- ASK THE SYSTEM (INTERACTIVE WORKBENCH) -->
       <section class="section" id="ask">
         <div class="container">
-          <p class="eyebrow">Beyond the UI · Ask the Model</p>
-          <h2>Answer hard cross-system questions from your terminal or AI agent</h2>
+          <p class="eyebrow">Ask the Model · CLI &amp; Agents</p>
+          <h2>Real answers across every repository in milliseconds</h2>
           <p class="section-lead">
-            Groundwork links services, endpoints, data stores, and events in one local graph so answers trace directly back to code. Below are real queries against the <strong>bundled Acme Studios sample workspace</strong>—or <a href="./demo/" style="color: var(--accent); font-weight: 600;">explore the same model in the live demo &rarr;</a>
+            Both engineers and AI coding agents query the exact same local SQLite graph—so answers trace back to pinned commits instead of guesswork. Every example below is a real query against the <a href="./demo/#/w/workspace%3Aacme-studios">Acme Studios workspace</a>.
           </p>
 
           <div class="qa-shell">
@@ -395,13 +355,13 @@
                 <span class="qa-tag">Blast Radius</span>
                 <strong>&ldquo;What breaks if we change orders-api checkout?&rdquo;</strong>
               </button>
-              <button id="qa-tab-pii" class="qa-q" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="qa-panel-pii">
-                <span class="qa-tag">Privacy &amp; Compliance</span>
-                <strong>&ldquo;Which databases store PII or financial data, and who owns them?&rdquo;</strong>
-              </button>
               <button id="qa-tab-trace" class="qa-q" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="qa-panel-trace">
-                <span class="qa-tag">Dependency Trace</span>
-                <strong>&ldquo;How does a checkout click in storefront-web reach warehouse-wms-api?&rdquo;</strong>
+                <span class="qa-tag">Information in Flight</span>
+                <strong>&ldquo;How does a checkout click reach warehouse-wms-api?&rdquo;</strong>
+              </button>
+              <button id="qa-tab-pii" class="qa-q" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="qa-panel-pii">
+                <span class="qa-tag">Data at Rest</span>
+                <strong>&ldquo;Which databases store PII or financial data, and who owns them?&rdquo;</strong>
               </button>
               <button id="qa-tab-gaps" class="qa-q" type="button" role="tab" tabindex="-1" aria-selected="false" aria-controls="qa-panel-gaps">
                 <span class="qa-tag">Known Unknowns</span>
@@ -412,15 +372,15 @@
             <div>
               <div id="qa-panel-impact" class="qa-panel" role="tabpanel" tabindex="0" aria-labelledby="qa-tab-impact">
                 <div>
-                  <div class="qa-label">Question asked to your AI agent (or teammate)</div>
+                  <div class="qa-label">Question</div>
                   <div class="qa-prompt">&ldquo;I need to change the checkout payload on orders-api. What upstream callers, downstream services, databases, and topics are affected?&rdquo;</div>
                 </div>
                 <div>
-                  <div class="qa-label">Deterministic command executed</div>
+                  <div class="qa-label">Command</div>
                   <pre class="code-block compact-code"><code>npm run groundwork -- map impact orders-api --hops 1 --workspace acme-studios</code></pre>
                 </div>
                 <div>
-                  <div class="qa-label">Sample output (Acme Studios workspace)</div>
+                  <div class="qa-label">Cited result</div>
                   <pre class="qa-output">orders-api (Orders API · Kotlin / Spring Boot)
   Inbound callers (3): storefront-web, showroom-pos-api, fulfillment-coordinator
   Outbound deps (10):  cart-service, pricing-engine, payment-orchestrator,
@@ -431,37 +391,17 @@
                 </div>
               </div>
 
-              <div id="qa-panel-pii" class="qa-panel" role="tabpanel" tabindex="0" aria-labelledby="qa-tab-pii" hidden>
-                <div>
-                  <div class="qa-label">Question asked to your AI agent (or teammate)</div>
-                  <div class="qa-prompt">&ldquo;Audit every data store that holds PII or financial data across all domains, including retention periods and any unowned legacy databases.&rdquo;</div>
-                </div>
-                <div>
-                  <div class="qa-label">Deterministic command executed</div>
-                  <pre class="code-block compact-code"><code>npm run groundwork -- map find "pii" --workspace acme-studios --json</code></pre>
-                </div>
-                <div>
-                  <div class="qa-label">Sample output (Acme Studios workspace)</div>
-                  <pre class="qa-output">Matched 11 classified data stores across 8 domains:
-  - orders-db (PostgreSQL · commerce)            [pii, financial] · 7-year retention
-  - payment-ledger-db (PostgreSQL · payments)    [pii, financial] · 7-year retention
-  - trade-applications-db (trade-financing)      [pii, financial] · 7-year retention
-  - identity-db (PostgreSQL · identity)          [pii]            · active + 30d
-  - legacy-showroom-reporting-db (UNASSIGNED)    [pii, financial] · flagged as open gap</pre>
-                </div>
-              </div>
-
               <div id="qa-panel-trace" class="qa-panel" role="tabpanel" tabindex="0" aria-labelledby="qa-tab-trace" hidden>
                 <div>
-                  <div class="qa-label">Question asked to your AI agent (or teammate)</div>
+                  <div class="qa-label">Question</div>
                   <div class="qa-prompt">&ldquo;Trace the exact path from a customer clicking checkout in storefront-web all the way to warehouse-wms-api.&rdquo;</div>
                 </div>
                 <div>
-                  <div class="qa-label">Deterministic command executed</div>
+                  <div class="qa-label">Command</div>
                   <pre class="code-block compact-code"><code>npm run groundwork -- map trace storefront-web warehouse-wms-api --workspace acme-studios</code></pre>
                 </div>
                 <div>
-                  <div class="qa-label">Sample output (Acme Studios workspace)</div>
+                  <div class="qa-label">Cited result</div>
                   <pre class="qa-output">Shortest path (3 hops):
   storefront-web
     --[POST /v1/orders]--> orders-api
@@ -471,22 +411,42 @@
                 </div>
               </div>
 
+              <div id="qa-panel-pii" class="qa-panel" role="tabpanel" tabindex="0" aria-labelledby="qa-tab-pii" hidden>
+                <div>
+                  <div class="qa-label">Question</div>
+                  <div class="qa-prompt">&ldquo;Audit every data store that holds PII or financial data across all domains, including retention periods and any unowned legacy databases.&rdquo;</div>
+                </div>
+                <div>
+                  <div class="qa-label">Command</div>
+                  <pre class="code-block compact-code"><code>npm run groundwork -- map find "pii" --workspace acme-studios --json</code></pre>
+                </div>
+                <div>
+                  <div class="qa-label">Cited result</div>
+                  <pre class="qa-output">Matched 11 classified data stores across 8 domains:
+  - orders-db (PostgreSQL · commerce)            [pii, financial] · 7-year retention
+  - payment-ledger-db (PostgreSQL · payments)    [pii, financial] · 7-year retention
+  - trade-applications-db (trade-financing)      [pii, financial] · 7-year retention
+  - identity-db (PostgreSQL · identity)          [pii]            · active + 30d
+  - legacy-showroom-reporting-db (UNASSIGNED)    [pii, financial] · flagged as open gap</pre>
+                </div>
+              </div>
+
               <div id="qa-panel-gaps" class="qa-panel" role="tabpanel" tabindex="0" aria-labelledby="qa-tab-gaps" hidden>
                 <div>
-                  <div class="qa-label">Question asked to your AI agent (or teammate)</div>
+                  <div class="qa-label">Question</div>
                   <div class="qa-prompt">&ldquo;Before we plan Q3 work, which systems or databases are still unmapped, stubbed, or missing an owning team?&rdquo;</div>
                 </div>
                 <div>
-                  <div class="qa-label">Deterministic command executed</div>
+                  <div class="qa-label">Command</div>
                   <pre class="code-block compact-code"><code>npm run groundwork -- map gaps --workspace acme-studios</code></pre>
                 </div>
                 <div>
-                  <div class="qa-label">Sample output (Acme Studios workspace)</div>
+                  <div class="qa-label">Cited result</div>
                   <pre class="qa-output">3 explicit coverage gaps tracked in acme-studios:
   1. regional-erp (stubbed external ERP — awaiting SOAP spec export)
   2. showroom-pos (partial depth — offline sync worker not yet scanned)
   3. legacy-showroom-reporting-db (unassigned store — needs owning team)
-  Result: Agents surface these unknowns explicitly instead of inventing dependencies.</pre>
+  Result: Unknowns stay explicit instead of being silently guessed.</pre>
                 </div>
               </div>
             </div>
@@ -494,75 +454,120 @@
         </div>
       </section>
 
-      <!-- WHY I BUILT GROUNDWORK (ENTERPRISE TECHNICAL LEADERSHIP) -->
-      <section class="section alt" id="builder">
+      <!-- ENGINEERING DISCIPLINE / PRINCIPLES -->
+      <section class="section alt" id="principles">
         <div class="container">
-          <div class="story-split">
-            <div class="story-copy">
-              <p class="eyebrow">Why I Built Groundwork</p>
-              <h2>Technical leadership at enterprise scale is about how teams decide</h2>
+          <p class="eyebrow">Architecture &amp; Discipline</p>
+          <h2>Built for real engineering organisations, not toy demos</h2>
+          <p class="section-lead">
+            Every design choice in Groundwork exists so the model stays trustworthy as real codebases evolve.
+          </p>
+
+          <div class="principles-grid">
+            <div class="principle-card">
+              <div class="principle-kicker">Tree-sitter + Declarative Extractors</div>
+              <h3>Deterministic scanning, zero LLM cost</h3>
+              <p>Parses real AST call graphs across TypeScript/JS, Go, Python, Rust, Java, C#, and Salesforce Apex alongside OpenAPI, AsyncAPI, GraphQL, SQL DDL, Kubernetes, Terraform, and UI routes.</p>
+            </div>
+            <div class="principle-card">
+              <div class="principle-kicker">Commit-Pinned Evidence</div>
+              <h3>Code-cited with automatic rot detection</h3>
+              <p>Every modeled fact anchors to a Git commit, line range, and content hash. <code>cites check</code> flags drift in CI, and <code>cites reanchor</code> repairs shifted lines automatically.</p>
+            </div>
+            <div class="principle-card">
+              <div class="principle-kicker">Canonical YAML + SQLite</div>
+              <h3>One fact, one home</h3>
+              <p>Components, contracts, stores, and topics are declared once in plain Git-versioned YAML. Call edges, callers, producers, consumers, and gaps are derived on read into local SQLite.</p>
+            </div>
+            <div class="principle-card">
+              <div class="principle-kicker">Unified Gap Ledger</div>
+              <h3>Unknowns stay explicit</h3>
+              <p>Unmapped partner systems, unowned legacy databases, and unresolved calls are tracked as typed, counted coverage gaps—never papered over or invented by an agent.</p>
+            </div>
+            <div class="principle-card">
+              <div class="principle-kicker">Bi-Directional Review Surface</div>
+              <h3>Humans steer, agents execute</h3>
+              <p>Reviewers pin one-file-per-note annotations directly onto handlers, schemas, or prototype elements so agents can address architectural feedback cleanly in the next pass.</p>
+            </div>
+            <div class="principle-card">
+              <div class="principle-kicker">Local-First &amp; Open</div>
+              <h3>Zero lock-in, works with your stack</h3>
+              <p>No SaaS backend, no telemetry, no external database. Runs on your laptop or CI runner and plugs into Copilot, Claude Code, Codex, Cursor, and GitHub Issues via standard <code>SKILL.md</code> workflows.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- PERSPECTIVE: WHY IT EXISTS & WHO BUILT IT -->
+      <section class="section" id="perspective">
+        <div class="container">
+          <div class="perspective-grid">
+            <div class="perspective-copy">
+              <p class="eyebrow">Perspective</p>
+              <h2>Why I built Groundwork</h2>
               <p>
-                In large engineering organizations, the hardest failures rarely come from bad code inside a single service—they come from teams and AI agents making architectural decisions without seeing the whole system. Critical context lives in people's heads, outdated slide decks, and scattered repositories.
+                Across large engineering organisations, the hardest bottleneck is rarely writing code inside a single service—it is <strong>understanding how a whole estate of systems actually fits together</strong> and coordinating changes across boundaries without losing weeks to tribal knowledge and stale documentation.
               </p>
               <p>
-                I built Groundwork to change <strong>how the people who design, review, and evolve systems actually work</strong>: replacing tribal knowledge and static diagrams with a living, evidence-backed map that engineers, architects, and AI agents share before writing code.
+                AI coding agents make writing code dramatically faster, but speed without architectural clarity just creates bigger messes faster. I built Groundwork to close that gap: give engineers and agents a shared, evidence-backed map of the system, a structured way to design and vet changes across every layer before code is written, and a clean path to break ambitious work into verifiable increments.
               </p>
               <p>
-                Created and built end-to-end by <strong>Ryan Nel</strong>—from Tree-sitter static analyzers and commit-pinned citation checking to the interactive planning UI, CLI, and agent skills.
+                Groundwork is designed and built end-to-end by <strong>Ryan Nel</strong>—combining deterministic static analysis, a formal JSON Schema &amp; SQLite graph engine, an interactive planning studio, and open agent skills into one local-first tool.
               </p>
-              <div class="text-links">
-                <a href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">View Source on GitHub &rarr;</a>
-                <a href="https://github.com/ryannel/GroundWork/blob/main/docs/GROUNDWORK-ARCHITECTURE.md" target="_blank" rel="noreferrer">Architecture Spec &rarr;</a>
-                <a href="https://github.com/ryannel/GroundWork/blob/main/docs/SCHEMA.md" target="_blank" rel="noreferrer">Schema Docs &rarr;</a>
+              <div class="perspective-links">
+                <a href="https://github.com/ryannel/GroundWork/blob/main/docs/architecture.md" target="_blank" rel="noreferrer">Architecture Spec &rarr;</a>
+                <a href="https://github.com/ryannel/GroundWork/blob/main/docs/SCHEMA.md" target="_blank" rel="noreferrer">Schema Reference &rarr;</a>
+                <a href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">GitHub Repository &rarr;</a>
+                <a href="https://ryannel.dev" target="_blank" rel="noreferrer">ryannel.dev &rarr;</a>
               </div>
             </div>
 
-            <aside class="story-aside">
-              <p class="eyebrow">The Shift in Practice</p>
-              <h3>From tribal knowledge to verifiable clarity</h3>
-              <p>
-                Most architecture tools fail because they ask busy engineers to maintain separate documentation by hand. Groundwork flips the workflow: deterministic static analysis extracts the facts from real code, pins them to Git commits, and surfaces unknowns openly.
-              </p>
-              <p>
-                That gives technical leaders a shared surface for design reviews, lets new engineers trace end-to-end flows on day one, and equips AI coding agents with the same cross-system judgment a staff engineer brings to the room.
-              </p>
+            <aside class="perspective-aside">
+              <p class="eyebrow">System Overview</p>
+              <h3>What's inside the monorepo</h3>
+              <ul class="build-list">
+                <li><strong><code>@groundwork/scanner</code></strong> — Multi-language Tree-sitter call-graph &amp; declarative infra/API extractors with commit pinning.</li>
+                <li><strong><code>@groundwork/schema</code></strong> — Draft 2020-12 JSON Schemas &amp; validators for systems, contracts, flows, and 4-pillar plans.</li>
+                <li><strong><code>@groundwork/core</code></strong> — Incremental workspace loader, SQLite graph index, Gap Ledger, copy-on-write plan overlays, and maturity gates.</li>
+                <li><strong><code>@groundwork/cli</code></strong> — Local HTTP/SSE server, deterministic query commands, citation checker, and skill sync.</li>
+                <li><strong><code>@groundwork/ui</code></strong> — React 19 interactive System Map, Plan Studio, sandboxed UI X-Ray, and ER/contract explorers.</li>
+              </ul>
             </aside>
           </div>
         </div>
       </section>
 
-      <!-- EXPLORE DOCS ROUTER -->
-      <section class="section">
+      <!-- DOCUMENTATION & NEXT STEPS -->
+      <section class="section alt">
         <div class="container">
-          <p class="eyebrow">Dive Deeper</p>
+          <p class="eyebrow">Documentation</p>
           <h2>Everything you need to run Groundwork on your own repos</h2>
-          <div class="explore-grid">
+          <div class="cards-grid three">
             <a class="explore-card" href="./getting-started.html">
-              <h3>Getting Started &amp; How It Works</h3>
-              <p>Run the bundled demo in 2 minutes, trace a real scanner &rarr; YAML &rarr; blast-radius query, and review our local-first trust boundary.</p>
+              <h3>Getting Started</h3>
+              <p>Run the bundled Acme Studios workspace locally in two minutes, or point Groundwork at your own repositories with a full trust-boundary breakdown.</p>
               <span class="explore-cta">Read Getting Started &rarr;</span>
             </a>
             <a class="explore-card" href="./skills.html">
-              <h3>Agent Skills (<code>SKILL.md</code>)</h3>
-              <p>Install all 6 bundled workflows for GitHub Copilot, Claude Code, Codex, and Cursor with <code>skills sync</code>.</p>
+              <h3>Agent Skills (7 Workflows)</h3>
+              <p>Install all 7 bundled <code>SKILL.md</code> workflows—including <code>groundwork-plan</code> and <code>groundwork-explore-system</code>—for Copilot, Claude Code, Codex, and Cursor.</p>
               <span class="explore-cta">Explore Agent Skills &rarr;</span>
             </a>
             <a class="explore-card" href="./cli.html">
               <h3>CLI Reference</h3>
-              <p>Filterable reference for <code>map</code>, <code>workspace</code>, <code>scan</code>, <code>cites</code>, <code>plan</code>, and <code>skills</code> with read/write labels.</p>
-              <span class="explore-cta">Browse CLI Commands &rarr;</span>
+              <p>Searchable reference for <code>map</code>, <code>workspace</code>, <code>scan</code>, <code>cites</code>, <code>plan</code>, <code>orient</code>, and <code>skills</code> with read/write labels.</p>
+              <span class="explore-cta">Browse CLI Reference &rarr;</span>
             </a>
           </div>
 
           <div class="bottom-cta">
             <div>
-              <h2>Ready to see Groundwork in action?</h2>
-              <p>Explore the 16-system Acme Studios sample workspace right in your browser, or clone Groundwork locally to scan your own repositories.</p>
+              <h2>See it for yourself in the browser</h2>
+              <p>Explore the 16-system Acme Studios workspace and walk through a live 4-pillar plan—no install, no account.</p>
             </div>
             <div class="cta-row no-margin">
-              <a class="btn primary" href="./demo/">Open Interactive Demo</a>
-              <a class="btn secondary" href="./getting-started.html">Get Started</a>
-              <a class="btn ghost" href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">View on GitHub</a>
+              <a class="btn primary" href="./demo/#/w/workspace%3Aacme-studios">Open Live Demo &rarr;</a>
+              <a class="btn secondary" href="./getting-started.html">Run Locally</a>
             </div>
           </div>
         </div>
@@ -571,12 +576,12 @@
 
     <footer class="footer">
       <div class="container footer-inner">
-        <span>Groundwork · Local-first architecture intelligence · MIT License · Built by Ryan Nel</span>
+        <span>Groundwork · Built by <a href="https://ryannel.dev" target="_blank" rel="noreferrer">Ryan Nel</a> · MIT License</span>
         <div class="footer-links">
           <a href="./getting-started.html">Getting Started</a>
           <a href="./skills.html">Agent Skills</a>
           <a href="./cli.html">CLI Reference</a>
-          <a href="./demo/">Live Demo</a>
+          <a href="./demo/#/w/workspace%3Aacme-studios">Live Demo</a>
           <a href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">GitHub</a>
         </div>
       </div>

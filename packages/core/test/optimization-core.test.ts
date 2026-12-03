@@ -15,6 +15,8 @@ import {
   queryContext,
   queryFind,
   queryImpact,
+  querySchema,
+  querySql,
   queryTrace,
   reanchorMovedCitesInSpace,
   scaffoldComponentHandlers,
@@ -135,10 +137,34 @@ describe("SQLite SpaceStore + AI query primitives", () => {
       expect(first.total).toBe(7);
       expect(first.written.length).toBe(7);
       expect(fs.existsSync(first.lockfile_path)).toBe(true);
+      expect(first.symlinks.map((s) => s.link_path)).toEqual([
+        ".claude/skills",
+        ".github/skills",
+        ".gemini/skills",
+        ".agent/skills",
+      ]);
+      expect(first.symlinks.every((s) => s.status === "created")).toBe(true);
+      for (const s of first.symlinks) {
+        const linkAbs = path.join(tmpDir, s.link_path);
+        expect(fs.lstatSync(linkAbs).isSymbolicLink()).toBe(true);
+        expect(fs.readlinkSync(linkAbs)).toBe(path.join("..", ".agents", "skills"));
+        expect(fs.existsSync(path.join(linkAbs, "groundwork-workspace-setup", "SKILL.md"))).toBe(true);
+      }
 
       const second = syncSkillsToWorkspace(tmpDir);
       expect(second.written.length).toBe(0);
       expect(second.unchanged.length).toBe(7);
+      expect(second.symlinks.every((s) => s.status === "unchanged")).toBe(true);
+
+      // Existing real directory is preserved via per-skill symlinks
+      const claudeSkills = path.join(tmpDir, ".claude", "skills");
+      fs.unlinkSync(claudeSkills);
+      fs.mkdirSync(path.join(claudeSkills, "custom-user-skill"), { recursive: true });
+      const third = syncSkillsToWorkspace(tmpDir);
+      const claudeStatus = third.symlinks.find((s) => s.link_path === ".claude/skills");
+      expect(claudeStatus?.status).toBe("per_skill");
+      expect(fs.existsSync(path.join(claudeSkills, "custom-user-skill"))).toBe(true);
+      expect(fs.lstatSync(path.join(claudeSkills, "groundwork-workspace-setup")).isSymbolicLink()).toBe(true);
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -274,6 +300,40 @@ describe("Consolidation golden invariants (B1-B7, N1-N4)", () => {
         const tightCtx = queryContext(store, comp.id, { focus: "all", budget: 400 });
         expect(tightCtx).not.toBeNull();
         expect(tightCtx!.truncated).toBe(true);
+      } finally {
+        store.close();
+      }
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports read-only querySql and querySchema while rejecting writes and multi-statements", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-sql-"));
+    try {
+      fs.cpSync(EXAMPLE_ACME, tmpDir, { recursive: true });
+      const store = openSpaceStore(tmpDir);
+      try {
+        const schema = querySchema(store);
+        const tableNames = schema.map((t) => t.name);
+        expect(tableNames).toContain("entities");
+        expect(tableNames).toContain("edges");
+        expect(tableNames).not.toContain("sqlite_sequence");
+
+        // CTE + string literal containing semicolon + trailing semicolon
+        const cte = querySql(
+          store,
+          "/* comment */ WITH e AS (SELECT id, kind FROM entities WHERE id != 'a;b') SELECT id, kind FROM e ORDER BY id;",
+          { limit: 2 },
+        );
+        expect(cte.columns).toEqual(["id", "kind"]);
+        expect(cte.rows.length).toBe(2);
+        expect(cte.truncated).toBe(true);
+
+        // Rejects writes, multi-statement, and disallowed pragmas
+        expect(() => querySql(store, "DELETE FROM entities")).toThrow(/read-only/i);
+        expect(() => querySql(store, "SELECT 1; DROP TABLE entities")).toThrow(/single/i);
+        expect(() => querySql(store, "PRAGMA journal_mode = DELETE")).toThrow(/not allowed/i);
       } finally {
         store.close();
       }
@@ -552,6 +612,130 @@ describe("Schema v2 readability, explicitness & governance", () => {
       expect(jobsYaml).toContain("unresolved_call:");
       expect(jobsYaml).toContain("target_hint: POST /external/notify");
       expect(jobsYaml).toContain("Publish event to orders.purged");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("emits groups edges for .code-workspace umbrellas without polluting callsOf/impact/findPath, and filters unverified openapi-client-spec from briefs", async () => {
+    const { buildIndex, buildHandlersBrief } = await import("../src/index.js");
+    const { validateRepositoryPin } = await import("@groundwork/schema");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-groups-client-spec-"));
+    try {
+      fs.mkdirSync(path.join(tmpDir, "systems/price/components/umbrella"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "systems/price/components/engine"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "evidence/price-engine"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "evidence/gpe-price"), { recursive: true });
+
+      fs.writeFileSync(path.join(tmpDir, "space.yaml"), "name: test\n", "utf8");
+      fs.writeFileSync(path.join(tmpDir, "domains.yaml"), "domains:\n  - id: commercial\n    name: Commercial\n    summary: Commercial\n", "utf8");
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/price/system.yaml"),
+        `id: price\nname: Price\ndomain: domain:commercial\npurpose: Pricing\nhomes:\n  price-engine:\n    repo: price-engine\n  gpe-price:\n    repo: gpe-price\n`,
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/price/components/umbrella/component.yaml"),
+        `id: price-engine\nkind: module\nname: Price Engine Workspace\ndepth: boundary\ndoes: Umbrella workspace\nhome: price-engine\n`,
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/price/components/engine/component.yaml"),
+        `id: gpe-price\nkind: service\nname: GPE Price\ndepth: full\ndoes: Pricing service\nhome: gpe-price\n`,
+        "utf8",
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/price/components/engine/contracts.yaml"),
+        "schema_version: 2\ncomponent: service:gpe-price\n",
+        "utf8",
+      );
+
+      // Both new pin (with workspace_members) and legacy pin (without workspace_members) must validate
+      const umbrellaPin = {
+        schema_version: 1,
+        repo_name: "price-engine",
+        commit: "1234567",
+        branch: "main",
+        dirty: false,
+        scanned_at: "2026-12-03T00:00:00.000Z",
+        scanner_version: "0.4.0-screens",
+        workspace_members: [
+          { name: "gpe-price", path: "../gpe-price", repo_name: "gpe-price", source: "price-engine.code-workspace" },
+        ],
+        package_roots: [],
+      };
+      const enginePin = {
+        schema_version: 1,
+        repo_name: "gpe-price",
+        commit: "7654321",
+        branch: "main",
+        dirty: false,
+        scanned_at: "2026-12-03T00:00:00.000Z",
+        scanner_version: "0.4.0-screens",
+        package_roots: [],
+      };
+      expect(validateRepositoryPin(umbrellaPin).valid).toBe(true);
+      expect(validateRepositoryPin(enginePin).valid).toBe(true);
+
+      fs.writeFileSync(path.join(tmpDir, "evidence/price-engine/repository.json"), JSON.stringify(umbrellaPin), "utf8");
+      fs.writeFileSync(path.join(tmpDir, "evidence/gpe-price/repository.json"), JSON.stringify(enginePin), "utf8");
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/gpe-price/inventory.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "gpe-price",
+          commit: "7654321",
+          scanned_at: "2026-12-03T00:00:00.000Z",
+          summary: { total_surfaces: 2, by_kind: { outbound_call: 2 }, by_denominator: { declarative_spec: 2, source_heuristic: 0, infra_manifest: 0 }, by_package: { ".": 2 } },
+          surfaces: [
+            {
+              surface_id: "outbound:DELETE:/api/v1/admin/cache@Providers/Assortment.json",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              package_root: ".",
+              denominator: "declarative_spec",
+              extractor: "openapi-3.0.4",
+              file: "Providers/Assortment.json",
+              details: { method: "DELETE", path: "/api/v1/admin/cache", client_kind: "openapi-client-spec" },
+            },
+            {
+              surface_id: "outbound:GET:/api/v1/variants@Providers/Assortment.json",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              package_root: ".",
+              denominator: "declarative_spec",
+              extractor: "openapi-3.0.4",
+              file: "Providers/Assortment.json",
+              details: { method: "GET", path: "/api/v1/variants", client_kind: "openapi-client-spec", usage_count: 2 },
+            },
+          ],
+        }),
+        "utf8",
+      );
+
+      const model = loadSpace(tmpDir);
+      const index = buildIndex(model);
+
+      // groups edge exists in index.edges, but is excluded from callsOf/callersOf
+      expect(index.edges.some((e) => e.kind === "groups" && e.from === "module:price-engine" && e.to === "service:gpe-price")).toBe(true);
+      expect(index.callsOf("module:price-engine")).toHaveLength(0);
+      expect(index.callersOf("service:gpe-price")).toHaveLength(0);
+
+      // handlers brief excludes unverified openapi-client-spec, keeps verified usage_count > 0
+      const brief = buildHandlersBrief(model, index, "service:gpe-price");
+      expect(brief?.scanned_outbound_calls.map((c) => c.path)).toEqual(["/api/v1/variants"]);
+
+      // SQLite store: context includes groups; default impact & findPath exclude groups; explicit edgeKinds includes groups
+      const store = openSpaceStore(tmpDir);
+      try {
+        const ctx = queryContext(store, "module:price-engine");
+        expect(ctx?.edges.outgoing.some((e) => e.kind === "groups" && e.to_id === "service:gpe-price")).toBe(true);
+        expect(store.traverseImpact("module:price-engine")).toHaveLength(0);
+        expect(store.traverseImpact("module:price-engine", { edgeKinds: ["groups"] }).map((r) => r.entity_id)).toEqual(["service:gpe-price"]);
+        expect(store.findPath("module:price-engine", "service:gpe-price")).toBeNull();
+      } finally {
+        store.close();
+      }
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

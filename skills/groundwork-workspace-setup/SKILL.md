@@ -15,7 +15,7 @@ When the user asks to create, add, or connect a workspace from an existing Groun
 groundwork workspace add <owner/repo | git-url | local-dir> [--name <dir>] [--branch <branch>] [--json]
 ```
 
-This clones the repo into `workspaces/<workspace-id>/` (which is gitignored in GroundWork) — or registers a pointer for a local path — validates `workspace.yaml`, warms `.groundwork/index.db`, and makes the workspace immediately available in the UI (`groundwork serve`) and CLI (`groundwork map ...`). Verify with:
+This clones the repo into `workspaces/<workspace-id>/` (which is gitignored in GroundWork) — or registers a pointer for a local path — validates `workspace.yaml`, warms `.groundwork/index.db`, syncs GroundWork skills into `.agents/skills/` with agent symlinks (`.claude/skills`, `.github/skills`, `.gemini/skills`, `.agent/skills`), and makes the workspace immediately available in the UI (`groundwork serve`) and CLI (`groundwork map ...`). Verify with:
 
 ```bash
 groundwork workspace list
@@ -28,7 +28,7 @@ groundwork workspace check <ws>
    ```bash
    groundwork workspace init <space-dir> --name "<Space Name>"
    ```
-   This creates `workspace.yaml`, `systems/`, `externals/`, `flows/`, `evidence/`, `.groundwork/`, and syncs the GroundWork skills into `.agents/skills/`.
+   This creates `workspace.yaml`, `systems/`, `externals/`, `flows/`, `plans/`, `evidence/`, `.groundwork/`, and syncs the GroundWork skills into `.agents/skills/` with symlinks for Claude Code (`.claude/skills`), GitHub Copilot (`.github/skills`), Gemini CLI (`.gemini/skills`), and Antigravity (`.agent/skills`).
 
 2. **Register repositories** in `workspace.yaml` under `repos:`:
    - Prefer relative or clean local paths in `repos:` with explicit `path` and optional `remote` / `default_branch`.

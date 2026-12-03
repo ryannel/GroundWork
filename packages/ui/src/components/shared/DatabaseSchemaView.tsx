@@ -56,11 +56,25 @@ interface Props {
   onInspectTable?: (tableName: string) => void;
 }
 
+function normalizeTableKey(name: string): string {
+  const cleaned = name.trim().replace(/^["`\[]|["`\]]$/g, "");
+  const dotIdx = cleaned.lastIndexOf(".");
+  return (dotIdx >= 0 ? cleaned.slice(dotIdx + 1) : cleaned).toLowerCase();
+}
+
 function parseRefTable(ref?: string): string | undefined {
   if (!ref) return undefined;
-  const cleaned = ref.replace(/^public\./i, "").trim();
-  const m = cleaned.match(/^([a-zA-Z0-9_]+)/);
-  return m?.[1];
+  const trimmed = ref.trim();
+  // Handle "schema.table(col)", "table(col)", "schema.table.col", or "table.col"
+  const beforeParen = trimmed.split("(")[0]!.trim();
+  const parts = beforeParen.split(".").map((p) => p.replace(/^["`\[]|["`\]]$/g, "").trim()).filter(Boolean);
+  if (parts.length === 0) return undefined;
+  if (trimmed.includes("(")) {
+    // "dbo.Users(id)" -> "Users", "users(id)" -> "users"
+    return parts[parts.length - 1];
+  }
+  // "dbo.Users.Id" -> "Users", "users.id" -> "users", "users" -> "users"
+  return parts.length >= 2 ? parts[parts.length - 2] : parts[0];
 }
 
 /**
@@ -102,21 +116,34 @@ export function DatabaseSchemaView({
     }
   };
 
-  const tableSet = useMemo(() => new Set(tables.map((t) => t.name)), [tables]);
+  const tableByNormName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of tables) {
+      map.set(t.name.toLowerCase(), t.name);
+      map.set(normalizeTableKey(t.name), t.name);
+    }
+    return map;
+  }, [tables]);
 
-  // Compute all normalized FK edges across tables
+  const resolveTableName = (raw?: string): string | undefined => {
+    if (!raw) return undefined;
+    return tableByNormName.get(raw.toLowerCase()) ?? tableByNormName.get(normalizeTableKey(raw));
+  };
+
+  // Compute all normalized FK edges across tables (case-insensitive, schema-prefix-agnostic)
   const fkEdges = useMemo(() => {
     const out: Array<{ id: string; from: string; to: string; fromCol: string }> = [];
     for (const t of tables) {
       for (const c of t.columns) {
-        const target = c.refTable ?? parseRefTable(c.references);
-        if (target && tableSet.has(target) && target !== t.name) {
-          out.push({ id: `${t.name}.${c.name}->${target}`, from: t.name, to: target, fromCol: c.name });
+        const rawTarget = c.refTable ?? parseRefTable(c.references);
+        const resolvedTarget = resolveTableName(rawTarget);
+        if (resolvedTarget && resolvedTarget !== t.name) {
+          out.push({ id: `${t.name}.${c.name}->${resolvedTarget}`, from: t.name, to: resolvedTarget, fromCol: c.name });
         }
       }
     }
     return out;
-  }, [tables, tableSet]);
+  }, [tables, tableByNormName]);
 
   // Incoming references by table name ("Referenced By")
   const referencedBy = useMemo(() => {
@@ -461,8 +488,8 @@ export function DatabaseSchemaView({
                   </thead>
                   <tbody>
                     {activeTable.columns.map((col) => {
-                      const targetTable = col.refTable ?? parseRefTable(col.references);
-                      const canJump = Boolean(targetTable && tableSet.has(targetTable));
+                      const targetTable = resolveTableName(col.refTable ?? parseRefTable(col.references));
+                      const canJump = Boolean(targetTable);
                       return (
                         <tr
                           key={col.id}
@@ -600,8 +627,8 @@ export function DatabaseSchemaView({
                   <div className="section-title" style={{ marginBottom: 6 }}>All Columns ({erFocusedTable.columns.length})</div>
                   <div style={{ border: "1px solid var(--border)", borderRadius: 8, overflow: "hidden" }}>
                     {erFocusedTable.columns.map((c, idx) => {
-                      const targetTbl = c.refTable ?? parseRefTable(c.references);
-                      const canJump = Boolean(targetTbl && tableSet.has(targetTbl));
+                      const targetTbl = resolveTableName(c.refTable ?? parseRefTable(c.references));
+                      const canJump = Boolean(targetTbl);
                       return (
                         <div
                           key={c.id}

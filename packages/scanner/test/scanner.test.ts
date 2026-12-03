@@ -1662,4 +1662,116 @@ describe("packages/scanner", () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("extracts C# custom Kafka consumers, GraphQLHttpClient calls, client OpenAPI specs via NSwag/csproj, and .code-workspace members", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-dotnet-ws-"));
+    try {
+      // 1. Custom Kafka consumers (generic MessageConsumerBase + non-generic DynamicMessageConsumerBase)
+      fs.mkdirSync(path.join(tmp, "MessageListener"), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmp, "MessageListener/MessageListener.csproj"),
+        `<Project Sdk="Microsoft.NET.Sdk"></Project>`,
+      );
+      fs.writeFileSync(
+        path.join(tmp, "MessageListener/CarConfigConsumer.cs"),
+        `public class CarConfigConsumer : MessageConsumerBase<string, CarConfigMessage> {}\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmp, "MessageListener/CommercialItemConsumer.cs"),
+        `public class CommercialItemConsumer : DynamicMessageConsumerBase {}\n`,
+      );
+
+      // 2. C# GraphQLHttpClient vs unrelated SendQueryAsync
+      fs.mkdirSync(path.join(tmp, "Service"), { recursive: true });
+      fs.writeFileSync(path.join(tmp, "Service/Service.csproj"), `<Project Sdk="Microsoft.NET.Sdk"></Project>`);
+      fs.writeFileSync(
+        path.join(tmp, "Service/FederatedGraphService.cs"),
+        [
+          `using GraphQL.Client.Http;`,
+          `public class FederatedGraphService {`,
+          `  private readonly GraphQLHttpClient _client;`,
+          `  public Task Run() => _client.SendQueryAsync<FederatedGraphResponse>(req);`,
+          `}`,
+        ].join("\n"),
+      );
+      fs.writeFileSync(
+        path.join(tmp, "Service/UnrelatedRepo.cs"),
+        `public class UnrelatedRepo { public Task Run() => _db.SendQueryAsync<Row>(sql); }\n`,
+      );
+
+      // 3. Non-Web library with NSwag.ApiDescription.Client -> OpenAPI spec must be outbound client spec, NOT inbound route
+      fs.mkdirSync(path.join(tmp, "ManageAndSegment"), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmp, "ManageAndSegment/ManageAndSegment.csproj"),
+        `<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="NSwag.ApiDescription.Client" Version="13.0.5" /></ItemGroup></Project>`,
+      );
+      fs.writeFileSync(
+        path.join(tmp, "ManageAndSegment/ManageAndSegmentAPI.openapi.json"),
+        JSON.stringify({ openapi: "3.0.1", info: { title: "ManageAndSegment" }, paths: { "/v1/segments": { get: {} } } }),
+      );
+
+      // 4. Web SDK project with its own OpenAPI spec -> must REMAIN an inbound route
+      fs.mkdirSync(path.join(tmp, "Api"), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmp, "Api/Api.csproj"),
+        `<Project Sdk="Microsoft.NET.Sdk.Web"></Project>`,
+      );
+      fs.writeFileSync(
+        path.join(tmp, "Api/openapi.json"),
+        JSON.stringify({ openapi: "3.0.1", info: { title: "Own API" }, paths: { "/v1/prices": { get: {} } } }),
+      );
+
+      // 5. .code-workspace JSONC with comments, trailing commas, self ".", sibling repo, and nested subpath
+      fs.writeFileSync(
+        path.join(tmp, "price-core.code-workspace"),
+        [
+          `{`,
+          `  // workspace members`,
+          `  "folders": [`,
+          `    { "name": "self", "path": "." },`,
+          `    { "name": "price-data-management", "path": "../price-data-management" },`,
+          `    { "name": "nested-sub", "path": "../other-repo/sub" },`,
+          `  ],`,
+          `  "settings": { "url": "https://example.com//keep-slashes" },`,
+          `}`,
+        ].join("\n"),
+      );
+
+      const res = await scanRepository(tmp);
+      const surfaces = res.inventory.surfaces;
+
+      // Custom Kafka consumers: both detected, channel NOT fabricated
+      const carConsumer = surfaces.find((s) => s.surface_id === "subscription:consumer:CarConfigConsumer");
+      const dynConsumer = surfaces.find((s) => s.surface_id === "subscription:consumer:CommercialItemConsumer");
+      expect(carConsumer?.extractor).toBe("csharp-kafka-consumer");
+      expect(carConsumer?.details?.message_type).toBe("CarConfigMessage");
+      expect(carConsumer?.details?.channel).toBeUndefined();
+      expect(carConsumer?.details?.dynamic).toBe(true);
+      expect(dynConsumer?.extractor).toBe("csharp-kafka-consumer");
+      expect(dynConsumer?.details?.base_class).toBe("DynamicMessageConsumerBase");
+
+      // C# GraphQLHttpClient detected, unrelated SendQueryAsync ignored
+      const gql = surfaces.find((s) => s.extractor === "csharp-graphql-client");
+      expect(gql?.surface_id).toBe("outbound:GRAPHQL:query:FederatedGraphResponse");
+      expect(gql?.details?.dynamic).toBe(true);
+      expect(surfaces.some((s) => s.file.endsWith("UnrelatedRepo.cs"))).toBe(false);
+
+      // OpenAPI classification: ManageAndSegment is outbound client spec, Api is inbound route
+      expect(surfaces.some((s) => s.kind === "route" && s.details?.path === "/v1/segments")).toBe(false);
+      expect(
+        surfaces.some(
+          (s) => s.kind === "outbound_call" && s.details?.client_kind === "openapi-client-spec" && s.details?.path === "/v1/segments",
+        ),
+      ).toBe(true);
+      expect(surfaces.some((s) => s.kind === "route" && s.details?.path === "/v1/prices")).toBe(true);
+
+      // .code-workspace members extracted safely
+      expect(res.repository.workspace_members).toEqual([
+        { name: "price-data-management", path: "../price-data-management", repo_name: "price-data-management", source: "price-core.code-workspace" },
+        { name: "nested-sub", path: "../other-repo/sub", source: "price-core.code-workspace" },
+      ]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

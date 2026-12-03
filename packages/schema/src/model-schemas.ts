@@ -227,6 +227,36 @@ export const systemFileSchema: AnySchema = {
   },
 };
 
+const redFlagAttestationsSchema: AnySchema = {
+  type: "array",
+  description:
+    "Explicit, code-verified exceptions clearing technically-possible-but-rare red flags (isolated_component, disconnected_erd, orphan_table, dead_end_service, unused_store, one_way_topic, orphan_topic, screen_without_api_or_nav). Cannot bypass scanner errors or incomplete-model errors.",
+  items: {
+    type: "object",
+    additionalProperties: false,
+    required: ["code", "state", "checked", "reason"],
+    properties: {
+      code: {
+        enum: [
+          "isolated_component",
+          "disconnected_erd",
+          "orphan_table",
+          "dead_end_service",
+          "unused_store",
+          "unused_external",
+          "one_way_topic",
+          "orphan_topic",
+          "screen_without_api_or_nav",
+        ],
+      },
+      target: { type: "string", minLength: 1 },
+      state: { const: "verified_exception" },
+      checked: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } },
+      reason: { type: "string", minLength: 1 },
+    },
+  },
+};
+
 export const componentFileSchema: AnySchema = {
   $id: "https://groundwork.local/schema/v1/component.schema.json",
   title: "Component",
@@ -295,6 +325,7 @@ export const componentFileSchema: AnySchema = {
         },
       },
     },
+    red_flag_attestations: redFlagAttestationsSchema,
     observed_edges: {
       type: "array",
       items: {
@@ -397,6 +428,7 @@ export const storeFileSchema: AnySchema = {
     retention: retentionSchema,
     cites: { type: "array", items: citeSchema },
     records: { type: "array", items: { type: "object", required: ["id", "kind", "fields"] } },
+    red_flag_attestations: redFlagAttestationsSchema,
   },
 };
 
@@ -419,6 +451,7 @@ export const topicFileSchema: AnySchema = {
     data_classes: dataClassesSchema,
     retention: retentionSchema,
     cites: { type: "array", items: citeSchema },
+    red_flag_attestations: redFlagAttestationsSchema,
     messages: {
       type: "array",
       items: {
@@ -638,6 +671,7 @@ export const externalFileSchema: AnySchema = {
     summary: { type: "string", minLength: 1 },
     doc_root: { type: "string" },
     same_as: { type: "string", minLength: 1, description: "Optional canonical internal component ID if this external shadows an internally modeled component." },
+    red_flag_attestations: redFlagAttestationsSchema,
   },
 };
 

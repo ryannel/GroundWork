@@ -39,6 +39,20 @@ export const repositoryPinSchema: AnySchema = {
         },
       },
     },
+    workspace_members: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["path", "source"],
+        properties: {
+          name: { type: "string", minLength: 1 },
+          path: { type: "string", minLength: 1 },
+          repo_name: { type: "string", minLength: 1 },
+          source: { type: "string", minLength: 1 },
+        },
+      },
+    },
     package_roots: {
       type: "array",
       items: {
@@ -107,6 +121,17 @@ export const repositoryPinSchema: AnySchema = {
             items: { type: "string" },
           },
         },
+      },
+    },
+    diagnostics: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        warnings: { type: "array", items: { type: "string" } },
+        tree_sitter_errors: { type: "array", items: { type: "string" } },
+        skipped_large_files: { type: "array", items: { type: "string" } },
+        parse_errors: { type: "array", items: { type: "string" } },
+        sparse_checkout: { type: "boolean" },
       },
     },
   },

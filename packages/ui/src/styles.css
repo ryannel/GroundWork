@@ -455,6 +455,7 @@ html.theme-switching *::after {
 }
 .node-card:hover { border-color: var(--accent); box-shadow: 0 4px 14px rgba(99, 102, 241, 0.24); }
 .node-card.selected { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.26); }
+.node-card.just-toggled { border-color: var(--accent); box-shadow: 0 0 0 4px rgba(99, 102, 241, 0.28); }
 .node-card.search-match { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.34); }
 .node-card.dimmed { opacity: 0.22; }
 .node-card.lod-compact { justify-content: center; padding: 8px 12px; }

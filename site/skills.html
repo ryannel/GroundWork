@@ -3,32 +3,26 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Agent Skills for Copilot, Claude Code &amp; Codex | Groundwork</title>
+    <title>Agent Skills — Groundwork</title>
     <meta
       name="description"
-      content="Six bundled SKILL.md workflows that teach GitHub Copilot, Claude Code, Codex, and Cursor to query Groundwork's code-cited architecture model, map repositories, and close coverage gaps."
+      content="Seven bundled SKILL.md workflows that teach GitHub Copilot, Claude Code, Codex, and Cursor to explore systems, map repositories, close gaps, and author 4-pillar plans."
     />
     <link rel="canonical" href="https://ryannel.github.io/GroundWork/skills.html" />
     <meta property="og:type" content="website" />
-    <meta property="og:title" content="Agent Skills for Copilot, Claude Code &amp; Codex | Groundwork" />
-    <meta property="og:description" content="Install six bundled SKILL.md workflows with one command so AI coding agents query your architecture model instead of guessing." />
+    <meta property="og:title" content="Agent Skills — Groundwork" />
+    <meta property="og:description" content="Install seven bundled SKILL.md workflows with one command for Copilot, Claude Code, Codex, and Cursor." />
     <meta property="og:url" content="https://ryannel.github.io/GroundWork/skills.html" />
     <meta property="og:image" content="https://ryannel.github.io/GroundWork/media/showcase-plan.png" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <meta name="twitter:title" content="Agent Skills | Groundwork" />
-    <meta name="twitter:description" content="Six bundled SKILL.md workflows for multi-repo exploration, onboarding, orientation, and flow curation." />
-    <meta name="twitter:image" content="https://ryannel.github.io/GroundWork/media/showcase-plan.png" />
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <link rel="stylesheet" href="./styles.css" />
     <script>
       (() => {
         try {
-          const saved = localStorage.getItem("gw-site-theme");
-          if (saved === "light" || saved === "dark") {
-            document.documentElement.setAttribute("data-theme", saved);
-          } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
-            document.documentElement.setAttribute("data-theme", "dark");
-          }
+          const pref = localStorage.getItem("gw-theme") || "system";
+          const dark = pref === "dark" || (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+          document.documentElement.dataset.theme = dark ? "dark" : "light";
+          document.documentElement.style.colorScheme = dark ? "dark" : "light";
         } catch {}
       })();
     </script>
@@ -40,12 +34,16 @@
     <header class="topbar">
       <div class="container topbar-inner">
         <a class="brand" href="./">
-          <svg class="brand-mark" width="26" height="26" viewBox="0 0 32 32" fill="none" aria-hidden="true">
-            <rect width="32" height="32" rx="7" fill="#09090b" />
-            <rect x="6" y="7" width="8" height="6" rx="1.5" stroke="#ffffff" stroke-width="1.75" />
-            <rect x="18" y="7" width="8" height="6" rx="1.5" stroke="#ffffff" stroke-width="1.75" />
-            <rect x="12" y="19" width="8" height="6" rx="1.5" fill="#4f46e5" stroke="#818cf8" stroke-width="1.5" />
-            <path d="M10 13V16H16V19M22 13V16H16" stroke="#a1a1aa" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          <svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="26" height="26" aria-hidden="true">
+            <defs>
+              <linearGradient id="gw-logo-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#4f46e5" />
+                <stop offset="100%" stop-color="#0d9488" />
+              </linearGradient>
+            </defs>
+            <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#gw-logo-bg)" />
+            <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="none" stroke="rgba(255,255,255,0.22)" stroke-width="1" />
+            <path d="M21.8 11.2 A7.5 7.5 0 1 0 23.5 16 L16.8 16" fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
           <span>Groundwork</span>
         </a>
@@ -55,10 +53,10 @@
             <a href="./getting-started.html">Getting Started</a>
             <a href="./skills.html" aria-current="page">Agent Skills</a>
             <a href="./cli.html">CLI Reference</a>
-            <a class="nav-demo" href="./demo/">Live Demo &rarr;</a>
+            <a class="nav-demo" href="./demo/#/w/workspace%3Aacme-studios">Live Demo &rarr;</a>
             <a href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">GitHub</a>
           </nav>
-          <button id="theme-toggle" class="theme-btn" type="button" aria-label="Switch color theme" aria-pressed="false">Theme</button>
+          <button id="theme-toggle" class="theme-btn" type="button" aria-label="Switch color theme" aria-pressed="false">Dark</button>
           <button id="nav-toggle" class="nav-toggle" type="button" aria-expanded="false" aria-controls="primary-nav" aria-label="Open navigation menu">Menu</button>
         </div>
       </div>
@@ -68,9 +66,9 @@
       <section class="page-hero">
         <div class="container">
           <p class="eyebrow">Agent Skills</p>
-          <h1>Six bundled workflows for AI coding agents</h1>
+          <h1>Seven bundled workflows for AI coding agents</h1>
           <p class="lead">
-            Groundwork ships six standard <code>SKILL.md</code> packages that work with <strong>GitHub Copilot</strong>, <strong>Claude Code</strong>, <strong>Codex</strong>, and <strong>Cursor</strong>. Instead of guessing across repositories, your agent runs Groundwork's deterministic CLI queries first and cites the exact files it relies on.
+            Groundwork ships seven standard <code>SKILL.md</code> workflows that work with <strong>GitHub Copilot</strong>, <strong>Claude Code</strong>, <strong>Codex</strong>, and <strong>Cursor</strong>. Agents query Groundwork's deterministic CLI first, cite real files, and author validated plans that you review visually in Plan Studio.
           </p>
         </div>
       </section>
@@ -79,8 +77,8 @@
         <div class="container">
           <div class="skill-sync-bar">
             <div>
-              <strong>Install or update all 6 skills in one command</strong>
-              <span>Syncs the bundled <code>SKILL.md</code> files into your configured agent skill directories (such as <code>.github/skills/</code>, <code>.claude/skills/</code>, and <code>.codex/skills/</code>) and verifies manifests.</span>
+              <strong>Install or update all 7 skills in one command</strong>
+              <span>Syncs the bundled <code>SKILL.md</code> files into your agent skill directories (such as <code>.github/skills/</code>, <code>.claude/skills/</code>, and <code>.codex/skills/</code>) and verifies manifests.</span>
             </div>
             <div class="code-wrap">
               <button class="copy-btn" type="button" data-copy-target="code-skills-sync">Copy</button>
@@ -89,20 +87,33 @@
           </div>
 
           <div class="cards-grid three">
-            <article class="card skill-card">
+            <article class="card">
+              <div class="skill-head">
+                <code>groundwork-plan</code>
+                <span class="badge indigo">4-Pillar Plans</span>
+              </div>
+              <h3>Turn a brief into a 4-pillar plan</h3>
+              <p>Turns a greenfield or brownfield project brief into a structured 4-pillar plan (Scope &amp; ADRs, Architecture, Design, Execution DAG, Proof), validates it, aligns visually in Plan Studio, and exports to GitHub Issues or direct execution.</p>
+              <div class="skill-prompt">
+                <span>Try asking your agent:</span>
+                <em>&ldquo;Create a 4-pillar Groundwork plan for split fulfillment across orders-api and warehouse-wms.&rdquo;</em>
+              </div>
+            </article>
+
+            <article class="card">
               <div class="skill-head">
                 <code>groundwork-explore-system</code>
                 <span class="badge teal">Read-only</span>
               </div>
               <h3>Answer cross-system questions</h3>
-              <p>Queries the indexed architecture model (<code>map find</code>, <code>map context</code>, <code>map impact</code>, <code>map trace</code>) to explain blast radius, dependencies, data stores, and ownership with file citations.</p>
+              <p>Queries the indexed model (<code>map find</code>, <code>map context</code>, <code>map impact</code>, <code>map trace</code>) to explain blast radius, data lifecycle, ownership, and UI-to-backend flows with commit-pinned citations.</p>
               <div class="skill-prompt">
                 <span>Try asking your agent:</span>
                 <em>&ldquo;What downstream services and databases break if we change orders-api checkout?&rdquo;</em>
               </div>
             </article>
 
-            <article class="card skill-card">
+            <article class="card">
               <div class="skill-head">
                 <code>groundwork-workspace-setup</code>
                 <span class="badge indigo">Writes YAML</span>
@@ -115,52 +126,52 @@
               </div>
             </article>
 
-            <article class="card skill-card">
+            <article class="card">
               <div class="skill-head">
                 <code>groundwork-orient-component</code>
                 <span class="badge indigo">Writes YAML</span>
               </div>
               <h3>Author high-signal service orientation</h3>
-              <p>Reads a component's deterministic brief and targeted source files to write <code>orientation.yaml</code> (code zones, key invariants, and gotchas) and refine <code>component.yaml</code>.</p>
+              <p>Reads a component's deterministic brief and targeted source files to write <code>orientation.yaml</code> (code zones, invariants, and gotchas) and refine <code>component.yaml</code>.</p>
               <div class="skill-prompt">
                 <span>Try asking your agent:</span>
-                <em>&ldquo;Orient the payment-orchestrator service and document its idempotency invariants.&rdquo;</em>
+                <em>&ldquo;Orient payment-orchestrator and document its idempotency invariants.&rdquo;</em>
               </div>
             </article>
 
-            <article class="card skill-card">
+            <article class="card">
               <div class="skill-head">
                 <code>groundwork-map-close-gaps</code>
                 <span class="badge indigo">Writes YAML</span>
               </div>
               <h3>Close unmapped &amp; stubbed gaps</h3>
-              <p>Finds stubbed services, unassigned databases, and missing edges in the workspace and upgrades them to full, cited component models.</p>
+              <p>Systematically inspects blocking and warning gaps in the unified Gap Ledger (coverage, handlers, integrity, freshness, orientation, UI screens) and upgrades stubs to full cited models.</p>
               <div class="skill-prompt">
                 <span>Try asking your agent:</span>
                 <em>&ldquo;Audit all open coverage gaps in acme-studios and propose fixes.&rdquo;</em>
               </div>
             </article>
 
-            <article class="card skill-card">
+            <article class="card">
               <div class="skill-head">
                 <code>groundwork-curate-flows</code>
                 <span class="badge indigo">Writes YAML</span>
               </div>
               <h3>Document end-to-end flows</h3>
-              <p>Traces real user and system journeys across UI screens, APIs, databases, and async topics—writing schema-validated <code>flows/*.yaml</code> files.</p>
+              <p>Traces real user and business journeys across modeled UI screens, APIs, handlers, databases, and async topics—writing schema-validated <code>flows/*.yaml</code> files.</p>
               <div class="skill-prompt">
                 <span>Try asking your agent:</span>
                 <em>&ldquo;Document the mixed-cart order cancellation flow from UI to ERP.&rdquo;</em>
               </div>
             </article>
 
-            <article class="card skill-card">
+            <article class="card">
               <div class="skill-head">
                 <code>groundwork-refresh-sync</code>
                 <span class="badge indigo">Writes YAML</span>
               </div>
               <h3>Keep the model in sync with code</h3>
-              <p>Refreshes scans after code merges, re-anchors drifted line citations, and checks that plans, flows, and component specs remain valid.</p>
+              <p>Refreshes scanned repository evidence after merges, detects stale citations or drifted surfaces, re-anchors moved line numbers, and syncs the SQLite index.</p>
               <div class="skill-prompt">
                 <span>Try asking your agent:</span>
                 <em>&ldquo;Refresh our workspace after this week's merges and fix stale citations.&rdquo;</em>
@@ -172,20 +183,20 @@
 
       <section class="section alt">
         <div class="container">
-          <p class="eyebrow">How Agents Invoke Skills</p>
-          <h2>No custom plugin or MCP server required</h2>
+          <p class="eyebrow">Open &amp; Inspectable</p>
+          <h2>No custom plugin or hosted MCP server required</h2>
           <p class="section-lead">
-            Every skill is a plain Markdown instruction file (<code>SKILL.md</code>) that teaches your agent which deterministic <code>groundwork</code> CLI commands to run and what schema rules to satisfy. You can inspect, edit, or version-control every skill in Git.
+            Every skill is a plain Markdown instruction file (<code>SKILL.md</code>) that teaches your agent which deterministic <code>groundwork</code> CLI commands to run and what schema rules to satisfy. You can read, tailor, and version-control every skill right in Git.
           </p>
           <div class="bottom-cta">
             <div>
               <h2>Try it on the bundled Acme Studios workspace</h2>
-              <p>Run <code>skills sync</code>, ask your agent what breaks if <code>orders-api</code> changes, or inspect the interactive map in your browser.</p>
+              <p>Run <code>skills sync</code>, ask your agent to trace a flow or draft a 4-pillar plan, or explore the interactive map in your browser.</p>
             </div>
             <div class="cta-row no-margin">
               <a class="btn primary" href="./getting-started.html#track-demo">Run Bundled Demo</a>
               <a class="btn secondary" href="./cli.html">CLI Reference</a>
-              <a class="btn ghost" href="./demo/">Live Browser Demo</a>
+              <a class="btn ghost" href="./demo/#/w/workspace%3Aacme-studios">Live Demo &rarr;</a>
             </div>
           </div>
         </div>
@@ -194,12 +205,12 @@
 
     <footer class="footer">
       <div class="container footer-inner">
-        <span>Groundwork · Local-first architecture intelligence · MIT License · Built by Ryan Nel</span>
+        <span>Groundwork · Built by <a href="https://ryannel.dev" target="_blank" rel="noreferrer">Ryan Nel</a> · MIT License</span>
         <div class="footer-links">
           <a href="./">Overview</a>
           <a href="./getting-started.html">Getting Started</a>
           <a href="./cli.html">CLI Reference</a>
-          <a href="./demo/">Live Demo</a>
+          <a href="./demo/#/w/workspace%3Aacme-studios">Live Demo</a>
           <a href="https://github.com/ryannel/GroundWork" target="_blank" rel="noreferrer">GitHub</a>
         </div>
       </div>

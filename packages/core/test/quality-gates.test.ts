@@ -1,0 +1,545 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { computeCompleteness } from "../src/completeness.js";
+import { buildSpaceGapLedger } from "../src/gap-ledger.js";
+import { buildIndex } from "../src/index-builder.js";
+import { loadSpace } from "../src/loader.js";
+import { buildStepGraph } from "../src/step-graph.js";
+
+const tmpDirs: string[] = [];
+
+function writeFiles(baseDir: string, files: Record<string, string>): void {
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(baseDir, rel);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, "utf8");
+  }
+}
+
+function evaluateWorkspace(wsDir: string) {
+  const model = loadSpace(wsDir);
+  const stepGraph = buildStepGraph(model);
+  const index = buildIndex(model, { stepGraph });
+  const completeness = computeCompleteness(model, { stepGraph });
+  const ledger = buildSpaceGapLedger({ model, index, completeness, stepGraph });
+  return { model, stepGraph, index, completeness, ledger };
+}
+
+afterEach(() => {
+  while (tmpDirs.length > 0) {
+    fs.rmSync(tmpDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe("3-Tier Structural Quality Gates & Adversarial Coverage", () => {
+  it("catches all Tier 1 (scanner_error) and Tier 2 (agent_populate) impossible/incomplete states as blocking errors", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-tier12-"));
+    tmpDirs.push(ws);
+
+    writeFiles(ws, {
+      "workspace.yaml": `schema_version: 1
+id: adversarial-t12
+name: Adversarial T12
+repos:
+  api-repo:
+    path: ./repos/api
+  empty-repo:
+    path: ./repos/empty
+`,
+      "domains.yaml": `domains:\n  - id: domain:core\n    name: Core\n`,
+      "systems/core/system.yaml": `id: core
+name: Core
+purpose: Core system
+domain: domain:core
+mapped: true
+homes:
+  api-repo:
+    repo: api-repo
+  empty-repo:
+    repo: empty-repo
+`,
+      "systems/core/components/api-svc/component.yaml": `id: api-svc
+name: API Service
+kind: service
+depth: full
+does: Serves core APIs.
+home: api-repo
+`,
+      "systems/core/components/api-svc/contracts.yaml": `interfaces:
+  - id: interface:api-svc/empty
+    kind: rest
+    known_from: implementation
+    entries: []
+  - id: interface:api-svc/http
+    kind: rest
+    known_from: implementation
+    entries:
+      - id: endpoint:api-svc/get-item
+        method: GET
+        path: /items/{id}
+schemas:
+  - id: schema:api-svc/empty-dto
+    kind: dto
+    fields: []
+`,
+      "systems/core/components/api-svc/handlers.yaml": `procedures:
+  - id: procedure:api-svc/empty-proc
+    summary: Empty procedure
+    steps: []
+handlers:
+  - id: handler:api-svc/get-item
+    trigger: endpoint:api-svc/get-item
+    summary: Empty handler with no steps
+    steps: []
+`,
+      "systems/core/stores/empty-db.yaml": `id: empty-db
+name: Empty DB
+form: database
+owner: service:empty-svc
+records: []
+`,
+      "systems/core/stores/bad-tables-db.yaml": `id: bad-tables-db
+name: Bad Tables DB
+form: database
+owner: service:api-svc
+records:
+  - id: schema:bad-tables-db/t1
+    kind: record
+    table: t1
+    fields: []
+`,
+      "systems/core/topics/empty-topic.yaml": `id: empty-topic
+name: Empty Topic
+form: stream
+owner: service:api-svc
+messages: []
+`,
+      "flows/empty-flow.yaml": `id: flow:empty-journey
+name: Empty Journey
+summary: A flow with 0 steps
+trigger: user opens page
+steps: []
+`,
+      // Tier 1: empty-repo with 0 package_roots & 0 surfaces
+      "evidence/empty-repo/repository.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "empty-repo",
+        commit: "aaa1111",
+        branch: "main",
+        dirty: false,
+        scanned_at: "2026-12-03T00:00:00.000Z",
+        scanner_version: "0.4.0-screens",
+        package_roots: [],
+      }),
+      "evidence/empty-repo/inventory.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "empty-repo",
+        commit: "aaa1111",
+        scanned_at: "2026-12-03T00:00:00.000Z",
+        summary: { total_surfaces: 0, by_kind: {}, by_denominator: { declarative_spec: 0, source_heuristic: 0, infra_manifest: 0 }, by_package: {} },
+        surfaces: [],
+        cross_checks: [],
+      }),
+      // Tier 1: api-repo with a column-less scanned SQL table AND a code route missing from call-graph.json
+      "evidence/api-repo/repository.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "api-repo",
+        commit: "bbb2222",
+        branch: "main",
+        dirty: false,
+        scanned_at: "2026-12-03T00:00:00.000Z",
+        scanner_version: "0.4.0-screens",
+        package_roots: [{ path: ".", name: "api", language: "csharp", manifest: "api.csproj", frameworks: [], capabilities: { interfaces: "supported", stores: "supported", messages_published: "unsupported", messages_consumed: "unsupported", jobs: "unsupported", screens: "unsupported", outbound_calls: "supported" }, key_dependencies: [] }],
+      }),
+      "evidence/api-repo/inventory.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "api-repo",
+        commit: "bbb2222",
+        scanned_at: "2026-12-03T00:00:00.000Z",
+        summary: { total_surfaces: 2, by_kind: { table: 1, route: 1 }, by_denominator: { declarative_spec: 1, source_heuristic: 1, infra_manifest: 0 }, by_package: { ".": 2 } },
+        surfaces: [
+          {
+            surface_id: "table:broken_tbl",
+            kind: "table",
+            facet: "stores",
+            package_root: ".",
+            denominator: "declarative_spec",
+            extractor: "sql-ddl",
+            file: "migrations/001.sql",
+            details: { table: "broken_tbl" },
+          },
+          {
+            surface_id: "route:GET:/items/{id}",
+            kind: "route",
+            facet: "interfaces",
+            package_root: ".",
+            denominator: "source_heuristic",
+            extractor: "aspnetcore",
+            file: "Controllers/ItemsController.cs",
+            details: { method: "GET", path: "/items/{id}" },
+          },
+        ],
+        cross_checks: [],
+      }),
+      "evidence/api-repo/call-graph.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "api-repo",
+        commit: "bbb2222",
+        scanned_at: "2026-12-03T00:00:00.000Z",
+        symbols: [],
+        edges: [],
+        wrappers: [],
+      }),
+    });
+
+    const { ledger } = evaluateWorkspace(ws);
+    const blockingByCode = new Map(ledger.entries.filter((e) => e.blocking).map((e) => [e.code, e]));
+
+    // Tier 1 (scanner_error) — all blocking
+    expect(blockingByCode.get("zero_surface_repo")?.tier).toBe("scanner_error");
+    expect(blockingByCode.get("route_without_call_graph")?.tier).toBe("scanner_error");
+    const scannedEmptyTbl = ledger.entries.find((e) => e.code === "empty_table_schema" && e.axis === "scanner");
+    expect(scannedEmptyTbl?.blocking).toBe(true);
+    expect(scannedEmptyTbl?.tier).toBe("scanner_error");
+
+    // Tier 2 (agent_populate) — all blocking
+    expect(blockingByCode.get("empty_database_store")?.tier).toBe("agent_populate");
+    expect(blockingByCode.get("empty_handler_logic")?.tier).toBe("agent_populate");
+    expect(blockingByCode.get("empty_interface")?.tier).toBe("agent_populate");
+    expect(blockingByCode.get("empty_dto_schema")?.tier).toBe("agent_populate");
+    expect(blockingByCode.get("empty_topic_schema")?.tier).toBe("agent_populate");
+    expect(blockingByCode.get("empty_flow")?.tier).toBe("agent_populate");
+    const authoredEmptyTbl = ledger.entries.find((e) => e.code === "empty_table_schema" && e.axis === "integrity");
+    expect(authoredEmptyTbl?.blocking).toBe(true);
+    expect(authoredEmptyTbl?.tier).toBe("agent_populate");
+  });
+
+  it("blocks on all Tier 3 red flags until cleared by fix or cited verified_exception attestation", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-tier3-"));
+    tmpDirs.push(ws);
+
+    const baseFiles: Record<string, string> = {
+      "workspace.yaml": `schema_version: 1
+id: adversarial-t3
+name: Adversarial T3
+repos:
+  web-app:
+    path: ./repos/web-app
+`,
+      "domains.yaml": `domains:\n  - id: domain:core\n    name: Core\n`,
+      "systems/core/system.yaml": `id: core
+name: Core
+purpose: Core system
+domain: domain:core
+mapped: true
+homes:
+  web-app:
+    repo: web-app
+`,
+      // Isolated component + dead-end service
+      "systems/core/components/stateless-calc/component.yaml": `id: stateless-calc
+name: Stateless Calc
+kind: service
+depth: module-boundary
+does: Computes tax rates.
+`,
+      "systems/core/components/stateless-calc/contracts.yaml": `interfaces:
+  - id: interface:stateless-calc/http
+    kind: rest
+    known_from: implementation
+    entries:
+      - id: endpoint:stateless-calc/calc
+        method: POST
+        path: /calc
+`,
+      // Web app with a screen that has 0 API calls and 0 nav links
+      "systems/core/components/web-app/component.yaml": `id: web-app
+name: Web App
+kind: app
+form: web
+depth: module-boundary
+does: Web frontend.
+home: web-app
+`,
+      "evidence/web-app/repository.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "web-app",
+        commit: "ccc3333",
+        branch: "main",
+        dirty: false,
+        scanned_at: "2026-12-03T00:00:00.000Z",
+        scanner_version: "0.4.0-screens",
+        package_roots: [{ path: ".", name: "web-app", language: "typescript", manifest: "package.json", frameworks: [], capabilities: { interfaces: "unsupported", stores: "unsupported", messages_published: "unsupported", messages_consumed: "unsupported", jobs: "unsupported", screens: "supported", outbound_calls: "supported" }, key_dependencies: [] }],
+      }),
+      "evidence/web-app/inventory.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "web-app",
+        commit: "ccc3333",
+        scanned_at: "2026-12-03T00:00:00.000Z",
+        summary: { total_surfaces: 1, by_kind: { screen: 1 }, by_denominator: { declarative_spec: 0, source_heuristic: 1, infra_manifest: 0 }, by_package: { ".": 1 } },
+        surfaces: [{ surface_id: "screen:/legal", kind: "screen", facet: "screens", package_root: ".", denominator: "source_heuristic", extractor: "next-app", file: "app/legal/page.tsx", details: { route: "/legal" } }],
+        cross_checks: [],
+      }),
+      "evidence/web-app/screens.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "web-app",
+        commit: "ccc3333",
+        scanned_at: "2026-12-03T00:00:00.000Z",
+        screens: [{ screen_id: "screen:/legal", route: "/legal", file: "app/legal/page.tsx", framework: "next-app", rendering: "ssr", blocks: [], nav_links: [], api_calls: [], child_components: [] }],
+      }),
+      // Disconnected ERD + unused store
+      "systems/core/stores/audit-db.yaml": `id: audit-db
+name: Audit DB
+form: database
+owner: service:stateless-calc
+records:
+  - id: schema:audit-db/t1
+    kind: record
+    table: t1
+    fields: [{ id: id, name: id, type: uuid }]
+  - id: schema:audit-db/t2
+    kind: record
+    table: t2
+    fields: [{ id: id, name: id, type: uuid }]
+  - id: schema:audit-db/t3
+    kind: record
+    table: t3
+    fields: [{ id: id, name: id, type: uuid }]
+`,
+      // Connected ERD with 1 orphan table + 1 ignored __EFMigrationsHistory table
+      "systems/core/stores/orders-db.yaml": `id: orders-db
+name: Orders DB
+form: database
+owner: service:stateless-calc
+records:
+  - id: schema:orders-db/customers
+    kind: record
+    table: customers
+    fields: [{ id: id, name: id, type: uuid }]
+  - id: schema:orders-db/orders
+    kind: record
+    table: orders
+    fields:
+      - { id: id, name: id, type: uuid }
+      - { id: customer_id, name: customer_id, type: uuid, references: customers.id }
+  - id: schema:orders-db/mystery_table
+    kind: record
+    table: mystery_table
+    fields: [{ id: id, name: id, type: uuid }]
+  - id: schema:orders-db/__EFMigrationsHistory
+    kind: record
+    table: __EFMigrationsHistory
+    fields: [{ id: MigrationId, name: MigrationId, type: text }]
+`,
+      // Orphan topic (0 pub, 0 sub)
+      "systems/core/topics/dead-events.yaml": `id: dead-events
+name: Dead Events
+form: stream
+owner: service:stateless-calc
+messages:
+  - id: message:dead-events/ping
+    semantics: event
+`,
+    };
+
+    writeFiles(ws, baseFiles);
+    const before = evaluateWorkspace(ws);
+    const tier3Codes = new Set(
+      before.ledger.entries
+        .filter((e) => e.blocking && e.tier === "red_flag_clearance")
+        .map((e) => e.code),
+    );
+
+    expect(tier3Codes.has("isolated_component")).toBe(true);
+    expect(tier3Codes.has("dead_end_service")).toBe(true);
+    expect(tier3Codes.has("disconnected_erd")).toBe(true);
+    expect(tier3Codes.has("orphan_table")).toBe(true);
+    expect(tier3Codes.has("unused_store")).toBe(true);
+    expect(tier3Codes.has("orphan_topic")).toBe(true);
+    expect(tier3Codes.has("screen_without_api_or_nav")).toBe(true);
+
+    // __EFMigrationsHistory must NOT be flagged as an orphan_table
+    const orphanTables = before.ledger.entries.filter((e) => e.code === "orphan_table").map((e) => e.message);
+    expect(orphanTables.some((m) => m.includes("mystery_table"))).toBe(true);
+    expect(orphanTables.some((m) => m.includes("__EFMigrationsHistory"))).toBe(false);
+
+    // Now clear every Tier 3 red flag with explicit, code-checked verified_exception attestations
+    writeFiles(ws, {
+      "systems/core/components/stateless-calc/component.yaml": `id: stateless-calc
+name: Stateless Calc
+kind: service
+depth: module-boundary
+does: Computes tax rates.
+red_flag_attestations:
+  - code: isolated_component
+    state: verified_exception
+    checked: ["src/TaxController.cs#L1-L40"]
+    reason: Invoked directly by external partners outside this workspace.
+  - code: dead_end_service
+    state: verified_exception
+    checked: ["src/TaxController.cs#L1-L40"]
+    reason: Pure stateless tax formula calculator with no DB or downstream calls.
+`,
+      "systems/core/components/web-app/component.yaml": `id: web-app
+name: Web App
+kind: app
+form: web
+depth: module-boundary
+does: Web frontend.
+home: web-app
+red_flag_attestations:
+  - code: isolated_component
+    state: verified_exception
+    checked: ["app/legal/page.tsx#L1-L20"]
+    reason: Static marketing microsite.
+  - code: screen_without_api_or_nav
+    target: /legal
+    state: verified_exception
+    checked: ["app/legal/page.tsx#L1-L20"]
+    reason: Static legal disclosure page.
+`,
+      "systems/core/stores/audit-db.yaml": `id: audit-db
+name: Audit DB
+form: database
+owner: service:stateless-calc
+red_flag_attestations:
+  - code: unused_store
+    state: verified_exception
+    checked: ["infra/audit.tf#L1-L25"]
+    reason: Written externally by log forwarder.
+  - code: disconnected_erd
+    state: verified_exception
+    checked: ["migrations/001.sql#L1-L40"]
+    reason: Append-only independent audit log tables.
+records:
+  - id: schema:audit-db/t1
+    kind: record
+    table: t1
+    fields: [{ id: id, name: id, type: uuid }]
+  - id: schema:audit-db/t2
+    kind: record
+    table: t2
+    fields: [{ id: id, name: id, type: uuid }]
+  - id: schema:audit-db/t3
+    kind: record
+    table: t3
+    fields: [{ id: id, name: id, type: uuid }]
+`,
+      "systems/core/stores/orders-db.yaml": `id: orders-db
+name: Orders DB
+form: database
+owner: service:stateless-calc
+red_flag_attestations:
+  - code: unused_store
+    state: verified_exception
+    checked: ["infra/orders.tf#L1-L20"]
+    reason: Read-only replica for BI.
+  - code: orphan_table
+    target: mystery_table
+    state: verified_exception
+    checked: ["migrations/002.sql#L1-L15"]
+    reason: Deprecated table retained for 90-day compliance window.
+records:
+  - id: schema:orders-db/customers
+    kind: record
+    table: customers
+    fields: [{ id: id, name: id, type: uuid }]
+  - id: schema:orders-db/orders
+    kind: record
+    table: orders
+    fields:
+      - { id: id, name: id, type: uuid }
+      - { id: customer_id, name: customer_id, type: uuid, references: customers.id }
+  - id: schema:orders-db/mystery_table
+    kind: record
+    table: mystery_table
+    fields: [{ id: id, name: id, type: uuid }]
+`,
+      "systems/core/topics/dead-events.yaml": `id: dead-events
+name: Dead Events
+form: stream
+owner: service:stateless-calc
+red_flag_attestations:
+  - code: orphan_topic
+    state: verified_exception
+    checked: ["infra/kafka.tf#L1-L20"]
+    reason: Consumed only by external data lake outside this workspace.
+messages:
+  - id: message:dead-events/ping
+    semantics: event
+`,
+    });
+
+    const after = evaluateWorkspace(ws);
+    const remainingTier3 = after.ledger.entries.filter((e) => e.blocking && e.tier === "red_flag_clearance");
+    expect(remainingTier3.map((e) => e.id)).toEqual([]);
+  });
+
+  it("derives call edges from NSwag URLs pointing at workspace services and clears isolated_component", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-nswag-edge-"));
+    tmpDirs.push(ws);
+
+    writeFiles(ws, {
+      "workspace.yaml": `schema_version: 1\nid: demo\nname: Demo\nrepos:\n  price-data-management:\n    path: ./repos/pdm\n  product-configuration-facade:\n    path: ./repos/pcf\n`,
+      "domains.yaml": `domains:\n  - id: domain:commerce\n    name: Commerce\n`,
+      "systems/price/system.yaml": `id: price\nname: Price\npurpose: Pricing\ndomain: domain:commerce\nmapped: true\nhomes:\n  price-data-management:\n    repo: price-data-management\n  product-configuration-facade:\n    repo: product-configuration-facade\n`,
+      "systems/price/components/price-data-management/component.yaml": `id: price-data-management\nname: PDM\nkind: service\ndepth: module-boundary\ndoes: Manages price data.\nhome: price-data-management\n`,
+      "systems/price/components/product-configuration-facade/component.yaml": `id: product-configuration-facade\nname: PCF\nkind: service\ndepth: module-boundary\ndoes: Exposes product configuration.\nhome: product-configuration-facade\n`,
+      "evidence/price-data-management/repository.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "price-data-management",
+        commit: "abc1234",
+        branch: "main",
+        dirty: false,
+        scanned_at: "2026-12-03T00:00:00.000Z",
+        scanner_version: "0.4.0-screens",
+        package_roots: [{ path: ".", name: "pdm", language: "csharp", manifest: "pdm.csproj", frameworks: [], capabilities: { interfaces: "supported", stores: "supported", messages_published: "unsupported", messages_consumed: "unsupported", jobs: "unsupported", screens: "unsupported", outbound_calls: "supported" }, key_dependencies: [] }],
+      }),
+      "evidence/price-data-management/inventory.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "price-data-management",
+        commit: "abc1234",
+        scanned_at: "2026-12-03T00:00:00.000Z",
+        summary: { total_surfaces: 1, by_kind: { outbound_call: 1 }, by_denominator: { declarative_spec: 1, source_heuristic: 0, infra_manifest: 0 }, by_package: { ".": 1 } },
+        surfaces: [
+          {
+            surface_id: "outbound:HTTP:nswag:AssortmentAPIProxy",
+            kind: "outbound_call",
+            facet: "outbound_calls",
+            package_root: ".",
+            denominator: "declarative_spec",
+            extractor: "nswag-client",
+            file: "Assortment/AssortmentAPI.nswag",
+            details: {
+              method: "HTTP",
+              path: "/",
+              url: "https://gpe.volvocars.biz/product-configuration-facade/swagger/v1/swagger.json",
+              host: "gpe.volvocars.biz",
+              client_class: "AssortmentAPIProxy",
+              client_kind: "nswag-client",
+            },
+          },
+        ],
+        cross_checks: [],
+      }),
+    });
+
+    const { index, ledger } = evaluateWorkspace(ws);
+    expect(
+      index.edges.some(
+        (e) =>
+          e.from === "service:price-data-management" &&
+          e.to === "service:product-configuration-facade" &&
+          e.kind === "call",
+      ),
+    ).toBe(true);
+
+    const isolatedIds = ledger.entries
+      .filter((e) => e.code === "isolated_component")
+      .map((e) => e.subject.component_id);
+    expect(isolatedIds).not.toContain("service:price-data-management");
+    expect(isolatedIds).not.toContain("service:product-configuration-facade");
+  });
+});

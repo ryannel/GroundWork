@@ -1,12 +1,15 @@
 import { createHash } from "node:crypto";
 import type {
+  AttestableRedFlagCode,
   GapAxis,
   GapBucketSummary,
   GapCode,
   GapEntry,
   GapLedger,
+  GapResolutionTier,
   GapSeverity,
   ModelingDepth,
+  RedFlagAttestation,
   SurfaceKind,
 } from "@groundwork/schema";
 import { buildSpaceBindings, type SpaceBindingIndex } from "./binding.js";
@@ -35,14 +38,29 @@ function shortHash(input: string): string {
   return createHash("sha256").update(input, "utf8").digest("hex").slice(0, 10);
 }
 
-/** Single gate policy: determines whether a gap code blocks `workspace check`. */
-export function classifyGapBlocking(
-  code: GapCode,
-  opts: { readonly depth?: ModelingDepth; readonly systemMapped?: boolean } = {},
-): { readonly severity: GapSeverity; readonly blocking: boolean } {
-  const isFull = (opts.depth ?? "full") === "full" && opts.systemMapped !== false;
-
+/** Classifies a gap into one of the 3 actionable completion tiers (or advisory). */
+export function classifyGapTier(code: GapCode, axis: GapAxis): GapResolutionTier {
   switch (code) {
+    // Tier 1: Scanner errors / impossible scan outputs (fix scanner)
+    case "zero_surface_repo":
+    case "zero_surface_package":
+    case "route_without_call_graph":
+    case "call_graph_empty_logic":
+    case "empty_screen_blueprint":
+    case "tree_sitter_load_failed":
+    case "skipped_large_source_file":
+    case "spec_parse_error":
+    case "dynamic_outbound_urls":
+    case "sparse_checkout_suspected":
+    case "unknown_language":
+    case "unsupported_framework":
+    case "scanner_gap":
+      return "scanner_error";
+
+    case "empty_table_schema":
+      return axis === "scanner" ? "scanner_error" : "agent_populate";
+
+    // Tier 2: Incomplete model / impossible authored state (agent must populate before check clears)
     case "missing_required_file":
     case "invalid_schema":
     case "duplicate_id":
@@ -52,9 +70,80 @@ export function classifyGapBlocking(
     case "orientation_missing_path":
     case "orientation_non_relative_path":
     case "orientation_catchall_path":
+    case "empty_database_store":
+    case "empty_handler_logic":
+    case "empty_interface":
+    case "empty_dto_schema":
+    case "empty_topic_schema":
+    case "empty_flow":
+    case "empty_mapped_system":
+    case "missing_handler":
+    case "scaffold_handler":
+    case "unmodeled_trigger":
+    case "unmodeled_store_table":
+    case "unmodeled_topic_message":
+    case "unmodeled_connection":
+    case "observed_edge_unpromoted":
+    case "unowned_resource":
+      return "agent_populate";
+
+    // Tier 3: Possible-but-rare red flags (agent must fix OR clear with verified_exception attestation)
+    case "isolated_component":
+    case "disconnected_erd":
+    case "orphan_table":
+    case "dead_end_service":
+    case "unused_store":
+    case "unused_external":
+    case "orphan_topic":
+    case "one_way_topic":
+    case "screen_without_api_or_nav":
+      return "red_flag_clearance";
+
+    default:
+      return "advisory";
+  }
+}
+
+/** Single gate policy: determines whether a gap code blocks `workspace check`. */
+export function classifyGapBlocking(
+  code: GapCode,
+  opts: { readonly depth?: ModelingDepth; readonly systemMapped?: boolean } = {},
+): { readonly severity: GapSeverity; readonly blocking: boolean } {
+  const isFull = (opts.depth ?? "full") === "full" && opts.systemMapped !== false;
+
+  switch (code) {
+    // Hard structural & impossible-state errors (always blocking, cannot be attested away)
+    case "missing_required_file":
+    case "invalid_schema":
+    case "duplicate_id":
+    case "duplicate_handler_trigger":
+    case "duplicate_step_id":
+    case "unresolved_ref":
+    case "orientation_missing_path":
+    case "orientation_non_relative_path":
+    case "orientation_catchall_path":
+    case "empty_table_schema":
+    case "empty_database_store":
+    case "empty_handler_logic":
+    case "empty_interface":
+    case "empty_dto_schema":
+    case "empty_topic_schema":
+    case "empty_flow":
+    case "empty_mapped_system":
+    case "zero_surface_repo":
+    case "zero_surface_package":
+    case "route_without_call_graph":
+    case "call_graph_empty_logic":
+    case "empty_screen_blueprint":
+    case "tree_sitter_load_failed":
+    case "skipped_large_source_file":
+    case "spec_parse_error":
+    case "sparse_checkout_suspected":
       return { severity: "error", blocking: true };
 
+    // Depth-sensitive agent population requirements
     case "missing_handler":
+    case "scaffold_handler":
     case "unmodeled_trigger":
     case "unmodeled_store_table":
     case "unmodeled_topic_message":
@@ -64,11 +153,22 @@ export function classifyGapBlocking(
         ? { severity: "error", blocking: true }
         : { severity: "warning", blocking: false };
 
+    // Tier 3: Possible-but-rare red flags — blocking until fixed or cleared via verified_exception attestation
+    case "isolated_component":
+    case "disconnected_erd":
+    case "orphan_table":
+    case "dead_end_service":
+    case "unused_store":
+    case "unused_external":
+    case "orphan_topic":
+    case "one_way_topic":
+    case "screen_without_api_or_nav":
+      return { severity: "error", blocking: true };
+
     case "unreachable_step_effect":
     case "unrecognized_model_file":
     case "external_shadows_internal":
     case "redundant_surface":
-    case "scaffold_handler":
     case "unclassified_store":
     case "unreferenced_procedure":
     case "unclaimed_repo":
@@ -92,8 +192,7 @@ export function classifyGapBlocking(
     case "unknown_language":
     case "unsupported_framework":
     case "dynamic_outbound_urls":
-    case "sparse_checkout_suspected":
-    case "zero_surface_package":
+    case "collapsed_api_surface":
     case "scanner_gap":
       return { severity: "warning", blocking: false };
 
@@ -145,23 +244,31 @@ export function buildGapLedger(spaceId: string, rawEntries: readonly GapEntry[])
     }
   }
 
-  const entries = [...deduped.values()].sort((a, b) => {
-    const sev = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
-    if (sev !== 0) return sev;
-    const ax = AXIS_ORDER[a.axis] - AXIS_ORDER[b.axis];
-    if (ax !== 0) return ax;
-    const sys = (a.subject.system_id ?? "").localeCompare(b.subject.system_id ?? "");
-    if (sys !== 0) return sys;
-    const comp = (a.subject.component_id ?? "").localeCompare(b.subject.component_id ?? "");
-    if (comp !== 0) return comp;
-    const code = a.code.localeCompare(b.code);
-    if (code !== 0) return code;
-    return a.id.localeCompare(b.id);
-  });
+  const entries = [...deduped.values()]
+    .map((e) => (e.tier ? e : { ...e, tier: classifyGapTier(e.code, e.axis) }))
+    .sort((a, b) => {
+      const sev = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
+      if (sev !== 0) return sev;
+      const ax = AXIS_ORDER[a.axis] - AXIS_ORDER[b.axis];
+      if (ax !== 0) return ax;
+      const sys = (a.subject.system_id ?? "").localeCompare(b.subject.system_id ?? "");
+      if (sys !== 0) return sys;
+      const comp = (a.subject.component_id ?? "").localeCompare(b.subject.component_id ?? "");
+      if (comp !== 0) return comp;
+      const code = a.code.localeCompare(b.code);
+      if (code !== 0) return code;
+      return a.id.localeCompare(b.id);
+    });
 
   const root = emptyBucket();
   let autofixable = 0;
   const byCode: Record<string, number> = {};
+  const byTier: Record<GapResolutionTier, number> = {
+    scanner_error: 0,
+    agent_populate: 0,
+    red_flag_clearance: 0,
+    advisory: 0,
+  };
   const bySystem = new Map<string, ReturnType<typeof emptyBucket>>();
   const byComponent = new Map<string, ReturnType<typeof emptyBucket>>();
 
@@ -169,6 +276,7 @@ export function buildGapLedger(spaceId: string, rawEntries: readonly GapEntry[])
     addToBucket(root, e);
     if (e.remediation.autofixable) autofixable++;
     byCode[e.code] = (byCode[e.code] ?? 0) + 1;
+    byTier[e.tier ?? "advisory"]++;
 
     if (e.subject.system_id) {
       let b = bySystem.get(e.subject.system_id);
@@ -200,6 +308,7 @@ export function buildGapLedger(spaceId: string, rawEntries: readonly GapEntry[])
       ...root,
       autofixable,
       by_code: byCode,
+      by_tier: byTier,
     },
     by_system,
     by_component,
@@ -254,15 +363,30 @@ function mapIndexProblemCode(code: string): { readonly code: GapCode; readonly a
   }
   switch (code) {
     case "missing_required_file":
+    case "missing_system_yaml":
+    case "missing_component_yaml":
       return { code: "missing_required_file", axis: "integrity" };
     case "unrecognized_model_file":
       return { code: "unrecognized_model_file", axis: "integrity" };
     case "invalid_schema":
       return { code: "invalid_schema", axis: "integrity" };
+    case "invalid_repository_json":
+    case "invalid_inventory_json":
+    case "invalid_cite_anchors":
+    case "invalid_structure_json":
+    case "invalid_call_graph_json":
+    case "invalid_screens_json":
+      return { code: "spec_parse_error", axis: "scanner" };
     case "duplicate_id":
+    case "duplicate_handler_id":
+    case "duplicate_procedure_id":
       return { code: "duplicate_id", axis: "integrity" };
+    case "duplicate_step_id":
+      return null; // Emitted once from stepGraph.duplicateStepIds
     case "duplicate_handler_trigger":
       return { code: "duplicate_handler_trigger", axis: "integrity" };
+    case "unreachable_step_effect":
+      return { code: "unreachable_step_effect", axis: "integrity" };
     case "external_shadows_internal":
       return { code: "external_shadows_internal", axis: "integrity" };
     case "missing_handler":
@@ -279,7 +403,7 @@ function mapIndexProblemCode(code: string): { readonly code: GapCode; readonly a
     case "unresolved_ref":
       return { code: "unresolved_ref", axis: "integrity" };
     default:
-      return { code: "scanner_gap", axis: "scanner" };
+      return null;
   }
 }
 
@@ -665,6 +789,949 @@ export function buildSpaceGapLedger(args: {
         autofixable,
       },
     });
+  }
+
+  // 8. Comprehensive 3-tier structural quality gates across the full data model
+  const NON_TABLE_EXTRACTORS = new Set([
+    "terraform",
+    "dotnet-appsettings-store",
+    "spring-config-store",
+    "cosmos-dotnet",
+    "go-redis",
+    "go-azblob",
+    "go-postgres",
+    "go-sql",
+  ]);
+  const IGNORED_MIGRATION_TABLES = new Set([
+    "__efmigrationshistory",
+    "flyway_schema_history",
+    "schema_migrations",
+    "alembic_version",
+    "knex_migrations",
+    "knex_migrations_lock",
+    "_prisma_migrations",
+    "databasechangelog",
+    "databasechangeloglock",
+  ]);
+  const CALL_GRAPH_CODE_EXTS = new Set([
+    ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs",
+    ".cs", ".java", ".kt", ".go", ".py", ".rs", ".cls", ".trigger",
+  ]);
+
+  const isRedFlagAttested = (
+    attestations: readonly RedFlagAttestation[] | undefined,
+    code: AttestableRedFlagCode,
+    target?: string,
+  ): boolean => {
+    if (!attestations || attestations.length === 0) return false;
+    return attestations.some(
+      (a) =>
+        a.code === code &&
+        a.state === "verified_exception" &&
+        a.checked.length > 0 &&
+        a.reason.trim().length > 0 &&
+        (target
+          ? Boolean(a.target) && a.target!.toLowerCase() === target.toLowerCase()
+          : !a.target),
+    );
+  };
+
+  const hasEmptyNestedBranch = (steps: readonly import("@groundwork/schema").HandlerStep[]): boolean => {
+    for (const s of steps) {
+      if (s.if && (!s.then || s.then.length === 0)) return true;
+      if (s.each && (!s.steps || s.steps.length === 0)) return true;
+      if (s.try && s.try.length === 0) return true;
+      if (s.parallel && s.parallel.some((l) => !l.steps || l.steps.length === 0)) return true;
+      if (s.then && hasEmptyNestedBranch(s.then)) return true;
+      if (s.else && hasEmptyNestedBranch(s.else)) return true;
+      if (s.steps && hasEmptyNestedBranch(s.steps)) return true;
+      if (s.try && hasEmptyNestedBranch(s.try)) return true;
+      if (s.catch && hasEmptyNestedBranch(s.catch)) return true;
+      if (s.finally && hasEmptyNestedBranch(s.finally)) return true;
+      if (s.parallel && s.parallel.some((l) => hasEmptyNestedBranch(l.steps))) return true;
+    }
+    return false;
+  };
+
+  // Precompute graph degree & read/write/publish/consume sets
+  const connectedIds = new Set<string>();
+  const outboundRuntimeByComp = new Set<string>();
+  const storeReaders = new Set<string>();
+  const storeWriters = new Set<string>();
+  const topicPublishers = new Set<string>();
+  const topicConsumers = new Set<string>();
+  const touchedSchemas = new Set<string>();
+
+  for (const edge of index.edges) {
+    connectedIds.add(edge.from);
+    connectedIds.add(edge.to);
+    if (edge.kind === "call" || edge.kind === "read" || edge.kind === "write" || edge.kind === "publish") {
+      outboundRuntimeByComp.add(edge.from);
+    }
+    if (edge.kind === "read") {
+      storeReaders.add(edge.to);
+      if (edge.via) touchedSchemas.add(edge.via.toLowerCase());
+    }
+    if (edge.kind === "write") {
+      storeWriters.add(edge.to);
+      if (edge.via) touchedSchemas.add(edge.via.toLowerCase());
+    }
+    if (edge.kind === "publish") topicPublishers.add(edge.to);
+    if (edge.kind === "consume") topicConsumers.add(edge.from);
+  }
+
+  // 8a. Database & Store checks (including unassigned stores + empty mapped systems)
+  const allStoresToCheck: Array<{ store: (typeof model.systems)[number]["stores"][number]; sysId?: string }> = [];
+  for (const sys of model.systems) {
+    if (!sys.system.mapped) continue;
+    if (sys.components.length === 0 && sys.stores.length === 0 && sys.topics.length === 0) {
+      entries.push({
+        id: `gap:empty_mapped_system:${sys.id}`,
+        code: "empty_mapped_system",
+        axis: "integrity",
+        severity: "error",
+        blocking: true,
+        tier: "agent_populate",
+        message: `Mapped system '${sys.id}' declares 0 components, 0 stores, and 0 topics`,
+        subject: { system_id: sys.id, entity_id: sys.id },
+        remediation: { kind: "author_yaml", summary: `Add components to '${sys.id}' or set mapped: false`, autofixable: false },
+      });
+    }
+    for (const store of sys.stores) allStoresToCheck.push({ store, sysId: sys.id });
+  }
+  for (const store of model.unassigned_stores ?? []) {
+    allStoresToCheck.push({ store });
+  }
+
+  for (const { store, sysId } of allStoresToCheck) {
+    const storeId = store.id.startsWith("store:") ? store.id : `store:${store.id}`;
+    const storeAtts = store.red_flag_attestations;
+
+    if (!storeReaders.has(storeId) && !storeWriters.has(storeId) && !isRedFlagAttested(storeAtts, "unused_store")) {
+      entries.push({
+        id: `gap:unused_store:${storeId}`,
+        code: "unused_store",
+        axis: "integrity",
+        severity: "error",
+        blocking: true,
+        tier: "red_flag_clearance",
+        message: `Store '${storeId}' has 0 readers and 0 writers across all handlers`,
+        subject: {
+          ...(sysId ? { system_id: sysId } : {}),
+          ...(store.owner && store.owner !== "unknown" ? { component_id: store.owner } : {}),
+          entity_id: storeId,
+        },
+        remediation: {
+          kind: "author_yaml",
+          summary: `Add read/write steps targeting '${storeId}' in owning component handlers, or add a verified_exception attestation if legacy/archive`,
+          autofixable: false,
+        },
+      });
+    }
+
+    const records = store.records ?? [];
+    const emptyRecords = records.filter((r) => !Array.isArray(r.fields) || r.fields.length === 0);
+    if (emptyRecords.length > 0) {
+      const sample = emptyRecords.slice(0, 6).map((r) => r.table ?? r.id).join(", ");
+      entries.push({
+        id: `gap:empty_table_schema:${storeId}`,
+        code: "empty_table_schema",
+        axis: "integrity",
+        severity: "error",
+        blocking: true,
+        tier: "agent_populate",
+        message: `Store '${storeId}' has ${emptyRecords.length}/${records.length} table record(s) with 0 columns (${sample}${emptyRecords.length > 6 ? ", …" : ""})`,
+        subject: {
+          ...(sysId ? { system_id: sysId } : {}),
+          ...(store.owner && store.owner !== "unknown" ? { component_id: store.owner } : {}),
+          entity_id: storeId,
+        },
+        remediation: {
+          kind: "author_yaml",
+          summary: `Populate 'fields' for every table in '${storeId}' (empty tables are invalid)`,
+          autofixable: false,
+        },
+        meta: { empty_count: emptyRecords.length, total_records: records.length },
+      });
+    }
+
+    if (store.form !== "database") continue;
+
+    const ownerTableSurfaces =
+      store.owner && store.owner !== "unknown"
+        ? (bindings.byComponent.get(store.owner)?.evidence?.surfaces ?? []).filter(
+            (s) => s.kind === "table" && !NON_TABLE_EXTRACTORS.has(s.extractor),
+          )
+        : [];
+    if (records.length === 0 && ownerTableSurfaces.length === 0) {
+      entries.push({
+        id: `gap:empty_database_store:${storeId}`,
+        code: "empty_database_store",
+        axis: "integrity",
+        severity: "error",
+        blocking: true,
+        tier: "agent_populate",
+        message: `Database store '${storeId}' has 0 declared records and 0 scanned relational tables`,
+        subject: {
+          ...(sysId ? { system_id: sysId } : {}),
+          ...(store.owner && store.owner !== "unknown" ? { component_id: store.owner } : {}),
+          entity_id: storeId,
+        },
+        remediation: {
+          kind: "author_yaml",
+          summary: `Scan SQL DDL/ORM schemas or populate 'records' on database store '${storeId}'`,
+          autofixable: false,
+        },
+      });
+      continue;
+    }
+
+    // Merge authored records + scoped scanned tables for ERD checks
+    const mergedTables = new Map<string, { displayName: string; schemaId?: string; refs: string[] }>();
+    for (const r of records) {
+      const displayName = r.table ?? r.id.replace(/^schema:/, "");
+      const norm = displayName.split(".").pop()!.toLowerCase();
+      const refs = (r.fields ?? [])
+        .map((f) => (f as { references?: string }).references)
+        .filter((x): x is string => Boolean(x));
+      mergedTables.set(norm, { displayName, schemaId: r.id, refs });
+    }
+    for (const s of ownerTableSurfaces) {
+      const displayName = String(s.details?.table ?? s.symbol ?? s.surface_id.replace(/^table:/, ""));
+      const norm = displayName.split(".").pop()!.toLowerCase();
+      const colDefs = Array.isArray(s.details?.column_defs)
+        ? (s.details.column_defs as Array<{ references?: string }>)
+        : [];
+      const scannedRefs = colDefs.map((c) => c.references).filter((x): x is string => Boolean(x));
+      const existing = mergedTables.get(norm);
+      if (existing) existing.refs.push(...scannedRefs);
+      else mergedTables.set(norm, { displayName, refs: scannedRefs });
+    }
+
+    if (mergedTables.size >= 3) {
+      const linkedTables = new Set<string>();
+      let relCount = 0;
+      for (const [normTbl, info] of mergedTables.entries()) {
+        for (const ref of info.refs) {
+          relCount++;
+          linkedTables.add(normTbl);
+          const targetNorm = ref.split("(")[0]!.split(".")[0]!.trim().toLowerCase();
+          linkedTables.add(targetNorm);
+        }
+      }
+      if (relCount === 0 && !isRedFlagAttested(storeAtts, "disconnected_erd")) {
+        entries.push({
+          id: `gap:disconnected_erd:${storeId}`,
+          code: "disconnected_erd",
+          axis: "integrity",
+          severity: "error",
+          blocking: true,
+          tier: "red_flag_clearance",
+          message: `Database store '${storeId}' has ${mergedTables.size} tables with 0 foreign-key relationships in the ERD`,
+          subject: {
+            ...(sysId ? { system_id: sysId } : {}),
+            ...(store.owner && store.owner !== "unknown" ? { component_id: store.owner } : {}),
+            entity_id: storeId,
+          },
+          remediation: {
+            kind: "author_yaml",
+            summary: `Populate foreign-key 'references' between tables in '${storeId}', or add a verified_exception attestation`,
+            autofixable: false,
+          },
+          meta: { table_count: mergedTables.size, relationship_count: 0 },
+        });
+      } else if (relCount > 0) {
+        for (const [normTbl, info] of mergedTables.entries()) {
+          if (IGNORED_MIGRATION_TABLES.has(normTbl)) continue;
+          const isLinked = linkedTables.has(normTbl);
+          const isTouched =
+            (info.schemaId && touchedSchemas.has(info.schemaId.toLowerCase())) ||
+            touchedSchemas.has(`schema:${store.id.replace(/^store:/, "")}/${normTbl}`);
+          if (!isLinked && !isTouched && !isRedFlagAttested(storeAtts, "orphan_table", info.displayName)) {
+            entries.push({
+              id: `gap:orphan_table:${storeId}:${normTbl}`,
+              code: "orphan_table",
+              axis: "integrity",
+              severity: "error",
+              blocking: true,
+              tier: "red_flag_clearance",
+              message: `Table '${info.displayName}' in '${storeId}' has 0 foreign-key relationships and 0 handler reads/writes`,
+              subject: {
+                ...(sysId ? { system_id: sysId } : {}),
+                ...(store.owner && store.owner !== "unknown" ? { component_id: store.owner } : {}),
+                entity_id: info.schemaId ?? `${storeId}:${info.displayName}`,
+              },
+              remediation: {
+                kind: "author_yaml",
+                summary: `Link '${info.displayName}' via FK references or handler read/write steps, or attest with verified_exception (target: ${info.displayName})`,
+                autofixable: false,
+              },
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 8b. Topic checks (including unassigned topics)
+  const allTopicsToCheck: Array<{ topic: (typeof model.systems)[number]["topics"][number]; sysId?: string }> = [];
+  for (const sys of model.systems) {
+    if (!sys.system.mapped) continue;
+    for (const topic of sys.topics) allTopicsToCheck.push({ topic, sysId: sys.id });
+  }
+  for (const topic of model.unassigned_topics ?? []) {
+    allTopicsToCheck.push({ topic });
+  }
+
+  for (const { topic, sysId } of allTopicsToCheck) {
+    const topicId = topic.id.startsWith("topic:") ? topic.id : `topic:${topic.id}`;
+    const topicAtts = topic.red_flag_attestations;
+    const msgs = topic.messages ?? [];
+
+    if (msgs.length === 0) {
+      entries.push({
+        id: `gap:empty_topic_schema:${topicId}`,
+        code: "empty_topic_schema",
+        axis: "integrity",
+        severity: "error",
+        blocking: true,
+        tier: "agent_populate",
+        message: `Topic '${topicId}' declares 0 messages`,
+        subject: {
+          ...(sysId ? { system_id: sysId } : {}),
+          ...(topic.owner && topic.owner !== "unknown" ? { component_id: topic.owner } : {}),
+          entity_id: topicId,
+        },
+        remediation: {
+          kind: "author_yaml",
+          summary: `Declare message contracts in 'messages:' for topic '${topicId}'`,
+          autofixable: false,
+        },
+      });
+    }
+
+    const hasPub = topicPublishers.has(topicId);
+    const hasSub = topicConsumers.has(topicId);
+    if (!hasPub && !hasSub && !isRedFlagAttested(topicAtts, "orphan_topic")) {
+      entries.push({
+        id: `gap:orphan_topic:${topicId}`,
+        code: "orphan_topic",
+        axis: "integrity",
+        severity: "error",
+        blocking: true,
+        tier: "red_flag_clearance",
+        message: `Topic '${topicId}' has 0 publishers and 0 consumers`,
+        subject: {
+          ...(sysId ? { system_id: sysId } : {}),
+          ...(topic.owner && topic.owner !== "unknown" ? { component_id: topic.owner } : {}),
+          entity_id: topicId,
+        },
+        remediation: {
+          kind: "author_yaml",
+          summary: `Model publishers/subscribers for '${topicId}', or add a verified_exception attestation`,
+          autofixable: false,
+        },
+      });
+    } else if (hasPub !== hasSub && !isRedFlagAttested(topicAtts, "one_way_topic")) {
+      entries.push({
+        id: `gap:one_way_topic:${topicId}`,
+        code: "one_way_topic",
+        axis: "integrity",
+        severity: "error",
+        blocking: true,
+        tier: "red_flag_clearance",
+        message: hasPub
+          ? `Topic '${topicId}' has publisher(s) but 0 consumers in this workspace`
+          : `Topic '${topicId}' has consumer(s) but 0 publishers in this workspace`,
+        subject: {
+          ...(sysId ? { system_id: sysId } : {}),
+          ...(topic.owner && topic.owner !== "unknown" ? { component_id: topic.owner } : {}),
+          entity_id: topicId,
+        },
+        remediation: {
+          kind: "author_yaml",
+          summary: `Model the missing ${hasPub ? "consumer" : "publisher"} (or external system), or add a verified_exception attestation`,
+          autofixable: false,
+        },
+      });
+    }
+  }
+
+  // 8c. Component, Contract, Handler, and Screen checks (per mapped system)
+  for (const sys of model.systems) {
+    if (!sys.system.mapped) continue;
+    for (const iface of sys.stub_contracts?.interfaces ?? []) {
+      if ((iface.entries ?? []).length === 0) {
+        entries.push({
+          id: `gap:empty_interface:${iface.id}`,
+          code: "empty_interface",
+          axis: "integrity",
+          severity: "error",
+          blocking: true,
+          tier: "agent_populate",
+          message: `Stub interface '${iface.id}' on ${sys.id} has 0 endpoint entries`,
+          subject: { system_id: sys.id, entity_id: iface.id },
+          remediation: { kind: "author_yaml", summary: `Populate endpoint entries for '${iface.id}'`, autofixable: false },
+        });
+      }
+    }
+    for (const sch of sys.stub_contracts?.schemas ?? []) {
+      if ((sch.fields ?? []).length === 0) {
+        entries.push({
+          id: `gap:empty_dto_schema:${sch.id}`,
+          code: "empty_dto_schema",
+          axis: "integrity",
+          severity: "error",
+          blocking: true,
+          tier: "agent_populate",
+          message: `Stub schema '${sch.id}' on ${sys.id} declares 0 fields`,
+          subject: { system_id: sys.id, entity_id: sch.id },
+          remediation: { kind: "author_yaml", summary: `Populate fields on schema '${sch.id}'`, autofixable: false },
+        });
+      }
+    }
+    for (const comp of sys.components) {
+      const compAtts = comp.component.red_flag_attestations;
+      const kind = comp.component.kind ?? "component";
+      const depth = comp.component.depth ?? "full";
+      const isSupporting = Boolean(comp.component.role || comp.component.supports);
+
+      // Tier 2: empty_interface & empty_dto_schema
+      for (const iface of comp.contracts.interfaces ?? []) {
+        if ((iface.entries ?? []).length === 0) {
+          entries.push({
+            id: `gap:empty_interface:${iface.id}`,
+            code: "empty_interface",
+            axis: "integrity",
+            severity: "error",
+            blocking: true,
+            tier: "agent_populate",
+            message: `Interface '${iface.id}' on ${comp.id} has 0 endpoint entries`,
+            subject: { system_id: sys.id, component_id: comp.id, entity_id: iface.id },
+            remediation: {
+              kind: "author_yaml",
+              summary: `Populate endpoint entries for '${iface.id}' or remove the empty interface`,
+              autofixable: false,
+            },
+          });
+        }
+      }
+      for (const sch of comp.contracts.schemas ?? []) {
+        if ((sch.fields ?? []).length === 0) {
+          entries.push({
+            id: `gap:empty_dto_schema:${sch.id}`,
+            code: "empty_dto_schema",
+            axis: "integrity",
+            severity: "error",
+            blocking: true,
+            tier: "agent_populate",
+            message: `Schema '${sch.id}' on ${comp.id} declares 0 fields`,
+            subject: { system_id: sys.id, component_id: comp.id, entity_id: sch.id },
+            remediation: {
+              kind: "author_yaml",
+              summary: `Populate fields on schema '${sch.id}'`,
+              autofixable: false,
+            },
+          });
+        }
+      }
+
+      // Tier 2: empty_handler_logic (handlers or procedures with 0 steps or empty control-flow branches)
+      for (const h of comp.handlers.handlers) {
+        const isEmpty = !Array.isArray(h.steps) || h.steps.length === 0 || hasEmptyNestedBranch(h.steps);
+        if (isEmpty) {
+          entries.push({
+            id: `gap:empty_handler_logic:${h.id}`,
+            code: "empty_handler_logic",
+            axis: "integrity",
+            severity: "error",
+            blocking: true,
+            tier: "agent_populate",
+            message:
+              !Array.isArray(h.steps) || h.steps.length === 0
+                ? `Handler '${h.id}' on ${comp.id} has 0 steps (blank logic in UI)`
+                : `Handler '${h.id}' on ${comp.id} contains an empty control-flow branch (if/each/try/parallel)`,
+            subject: { system_id: sys.id, component_id: comp.id, entity_id: h.id },
+            location: h.source_file ? { model_file: h.source_file } : undefined,
+            remediation: {
+              kind: "author_yaml",
+              summary: `Trace and populate handler steps for '${h.id}' from source code`,
+              ...(h.source_file ? { target_file: h.source_file } : {}),
+              autofixable: false,
+            },
+          });
+        }
+      }
+      for (const p of comp.handlers.procedures ?? []) {
+        if (!Array.isArray(p.steps) || p.steps.length === 0 || hasEmptyNestedBranch(p.steps)) {
+          entries.push({
+            id: `gap:empty_handler_logic:${p.id}`,
+            code: "empty_handler_logic",
+            axis: "integrity",
+            severity: "error",
+            blocking: true,
+            tier: "agent_populate",
+            message: `Procedure '${p.id}' on ${comp.id} has 0 steps or an empty control-flow branch`,
+            subject: { system_id: sys.id, component_id: comp.id, entity_id: p.id },
+            location: p.source_file ? { model_file: p.source_file } : undefined,
+            remediation: {
+              kind: "author_yaml",
+              summary: `Populate steps for procedure '${p.id}'`,
+              ...(p.source_file ? { target_file: p.source_file } : {}),
+              autofixable: false,
+            },
+          });
+        }
+      }
+
+      // Tier 3: isolated_component (skip supporting repos & contract-only depths)
+      if (
+        !isSupporting &&
+        depth !== "contract-only" &&
+        !connectedIds.has(comp.id) &&
+        !isRedFlagAttested(compAtts, "isolated_component")
+      ) {
+        entries.push({
+          id: `gap:isolated_component:${comp.id}`,
+          code: "isolated_component",
+          axis: "depth",
+          severity: "error",
+          blocking: true,
+          tier: "red_flag_clearance",
+          message: `${kind === "service" || kind === "app" ? "Runtime " : ""}${kind} '${comp.id}' has 0 inbound and 0 outbound relationships in the architecture graph`,
+          subject: { system_id: sys.id, component_id: comp.id, entity_id: comp.id },
+          remediation: {
+            kind: "author_yaml",
+            summary:
+              kind === "module"
+                ? `Link '${comp.id}' via manifest dependencies/callers, or add a verified_exception attestation`
+                : `Model inbound/outbound calls, store access, or topic edges for '${comp.id}', or add a verified_exception attestation`,
+            autofixable: false,
+          },
+          meta: { component_kind: kind, depth },
+        });
+      }
+
+      // Tier 3: dead_end_service (skip contract-only services)
+      const hasInboundTriggers =
+        (comp.contracts.interfaces ?? []).some((i) => i.entries.length > 0) ||
+        (comp.contracts.subscriptions ?? []).length > 0;
+      if (
+        kind === "service" &&
+        depth !== "contract-only" &&
+        hasInboundTriggers &&
+        !outboundRuntimeByComp.has(comp.id) &&
+        !isRedFlagAttested(compAtts, "dead_end_service")
+      ) {
+        entries.push({
+          id: `gap:dead_end_service:${comp.id}`,
+          code: "dead_end_service",
+          axis: "depth",
+          severity: "error",
+          blocking: true,
+          tier: "red_flag_clearance",
+          message: `Service '${comp.id}' exposes inbound endpoints/subscriptions but has 0 outbound calls, store reads/writes, or published events`,
+          subject: { system_id: sys.id, component_id: comp.id, entity_id: comp.id },
+          remediation: {
+            kind: "author_yaml",
+            summary: `Populate handler calls/store/topic effects for '${comp.id}', or add a verified_exception attestation if pure stateless compute`,
+            autofixable: false,
+          },
+        });
+      }
+
+      // Tier 3: screen_without_api_or_nav (also cleared by an authored screen handler with steps!)
+      const authoredScreenTriggers = new Set(
+        comp.handlers.handlers
+          .filter((h) => (h.on ?? "").startsWith("screen:") && h.steps.length > 0)
+          .map((h) => (h.on ?? "").toLowerCase()),
+      );
+      const compEvidence = bindings.byComponent.get(comp.id)?.evidence;
+      const allRepoScreens =
+        kind === "app" && compEvidence?.evidence_key
+          ? model.evidence[compEvidence.evidence_key]?.screens?.screens ?? []
+          : [];
+      const pkgPrefix = (compEvidence?.package_root?.path ?? compEvidence?.home_path ?? ".").replace(/^\.\/|\/+$/g, "");
+      const scannedScreens =
+        pkgPrefix && pkgPrefix !== "."
+          ? allRepoScreens.filter((scr) => {
+              const f = scr.file.replace(/\\/g, "/");
+              return f === pkgPrefix || f.startsWith(`${pkgPrefix}/`);
+            })
+          : allRepoScreens;
+      for (const scr of scannedScreens) {
+        const hasApis = (scr.api_calls?.length ?? 0) > 0;
+        const hasNav = (scr.nav_links?.length ?? 0) > 0;
+        const scrId = (scr as { screen_id?: string }).screen_id ?? scr.route ?? scr.file;
+        const scrTarget = scr.route ?? scrId;
+        const hasAuthoredHandler =
+          authoredScreenTriggers.has(scrId.toLowerCase()) ||
+          authoredScreenTriggers.has(`screen:${scrTarget.toLowerCase()}`);
+        if (!hasApis && !hasNav && !hasAuthoredHandler && !isRedFlagAttested(compAtts, "screen_without_api_or_nav", scrTarget)) {
+          entries.push({
+            id: `gap:screen_without_api_or_nav:${comp.id}:${scrTarget}`,
+            code: "screen_without_api_or_nav",
+            axis: "depth",
+            severity: "error",
+            blocking: true,
+            tier: "red_flag_clearance",
+            message: `Screen '${scrTarget}' in ${comp.id} has 0 API calls and 0 navigation links`,
+            subject: { system_id: sys.id, component_id: comp.id, entity_id: scrId },
+            location: { code_file: scr.file },
+            remediation: {
+              kind: "author_yaml",
+              summary: `Model a screen handler or add a verified_exception attestation (target: ${scrTarget}) if static page`,
+              autofixable: false,
+            },
+          });
+        }
+      }
+    }
+  }
+
+  // 8d. Externals (Tier 2 empty contracts + Tier 3 unused_external) & Flows (Tier 2 empty_flow + unresolved_ref)
+  for (const ext of model.externals) {
+    const extAtts = ext.external.red_flag_attestations;
+    for (const iface of ext.contracts.interfaces ?? []) {
+      if ((iface.entries ?? []).length === 0) {
+        entries.push({
+          id: `gap:empty_interface:${iface.id}`,
+          code: "empty_interface",
+          axis: "integrity",
+          severity: "error",
+          blocking: true,
+          tier: "agent_populate",
+          message: `External interface '${iface.id}' on ${ext.id} has 0 endpoint entries`,
+          subject: { entity_id: iface.id },
+          remediation: { kind: "author_yaml", summary: `Populate endpoint entries for '${iface.id}'`, autofixable: false },
+        });
+      }
+    }
+    if (!connectedIds.has(ext.id) && !isRedFlagAttested(extAtts, "unused_external")) {
+      entries.push({
+        id: `gap:unused_external:${ext.id}`,
+        code: "unused_external",
+        axis: "depth",
+        severity: "error",
+        blocking: true,
+        tier: "red_flag_clearance",
+        message: `External '${ext.id}' has 0 callers or references in the architecture graph`,
+        subject: { entity_id: ext.id },
+        remediation: {
+          kind: "author_yaml",
+          summary: `Link callers to '${ext.id}', remove it if obsolete, or add a verified_exception attestation`,
+          autofixable: false,
+        },
+      });
+    }
+  }
+
+  for (const flow of model.flows) {
+    if (!Array.isArray(flow.steps) || flow.steps.length === 0) {
+      entries.push({
+        id: `gap:empty_flow:${flow.id}`,
+        code: "empty_flow",
+        axis: "integrity",
+        severity: "error",
+        blocking: true,
+        tier: "agent_populate",
+        message: `Flow '${flow.id}' declares 0 steps`,
+        subject: { entity_id: flow.id },
+        remediation: {
+          kind: "author_yaml",
+          summary: `Populate steps for flow '${flow.id}' or remove the empty flow`,
+          autofixable: false,
+        },
+      });
+    } else {
+      for (const fStep of flow.steps) {
+        if (fStep.ref && !index.byId.has(fStep.ref)) {
+          entries.push({
+            id: `gap:unresolved_ref:${flow.id}:${fStep.id}:${fStep.ref}`,
+            code: "unresolved_ref",
+            axis: "integrity",
+            severity: "error",
+            blocking: true,
+            tier: "agent_populate",
+            message: `Flow '${flow.id}' step '${fStep.id}' references unknown entity '${fStep.ref}'`,
+            subject: { entity_id: flow.id },
+            remediation: {
+              kind: "author_yaml",
+              summary: `Fix broken ref '${fStep.ref}' in flow '${flow.id}'`,
+              autofixable: false,
+            },
+          });
+        }
+      }
+    }
+  }
+
+  // 8e. Evidence-level Scanner Error checks (Tier 1)
+  for (const [repoKey, ev] of Object.entries(model.evidence)) {
+    const surfaces = ev.inventory?.surfaces ?? [];
+    const pkgRoots = ev.repository.package_roots ?? [];
+    const diag = ev.repository.diagnostics;
+
+    if (diag?.sparse_checkout) {
+      entries.push({
+        id: `gap:sparse_checkout_suspected:${repoKey}`,
+        code: "sparse_checkout_suspected",
+        axis: "scanner",
+        severity: "error",
+        blocking: true,
+        tier: "scanner_error",
+        message: `Repository '${repoKey}' has git sparse-checkout enabled — scan coverage is incomplete`,
+        subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+        remediation: { kind: "rescan", summary: `Disable git sparse-checkout on '${repoKey}' and rescan`, autofixable: false },
+      });
+    }
+    if (diag?.tree_sitter_errors && diag.tree_sitter_errors.length > 0) {
+      entries.push({
+        id: `gap:tree_sitter_load_failed:${repoKey}`,
+        code: "tree_sitter_load_failed",
+        axis: "scanner",
+        severity: "error",
+        blocking: true,
+        tier: "scanner_error",
+        message: `Tree-sitter AST parser failed while scanning '${repoKey}': ${diag.tree_sitter_errors[0]}`,
+        subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+        remediation: { kind: "rescan", summary: `Fix Tree-sitter WASM/grammar loading and rescan '${repoKey}'`, autofixable: false },
+      });
+    }
+    if (diag?.skipped_large_files && diag.skipped_large_files.length > 0) {
+      const sample = diag.skipped_large_files.slice(0, 5).join(", ");
+      entries.push({
+        id: `gap:skipped_large_source_file:${repoKey}`,
+        code: "skipped_large_source_file",
+        axis: "scanner",
+        severity: "error",
+        blocking: true,
+        tier: "scanner_error",
+        message: `Repository '${repoKey}' skipped ${diag.skipped_large_files.length} source/spec file(s) exceeding 512KB (${sample}${diag.skipped_large_files.length > 5 ? ", …" : ""})`,
+        subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+        remediation: { kind: "rescan", summary: `Inspect or raise size cap for large source/spec files in '${repoKey}'`, autofixable: false },
+      });
+    }
+
+    // zero_surface_repo: structurally classify non-runtime repositories using structure.json
+    // (docs sites, .github/CI scripts, pure library/SDK/contract packages with no web/server framework,
+    // or <= 2 source files) so only genuine runtime repos with unparsed code block Tier 1.
+    if (surfaces.length === 0) {
+      const hasStructure = Boolean(ev.structure);
+      const structPkgs = ev.structure?.packages ?? [];
+      const totalSourceFiles = structPkgs.reduce((sum, p) => sum + (p.source_files ?? 0), 0);
+      const substantialPkgs = structPkgs.filter((p) => (p.source_files ?? 0) >= 3);
+      const pkgsToClassify = substantialPkgs.length > 0 ? substantialPkgs : structPkgs.filter((p) => (p.source_files ?? 0) > 0);
+      const isNonRuntimePkgPath = (p: string) =>
+        /(?:^|\/)(?:docs?|documentation|\.github|scripts?|tools?|tests?|__tests__|e2e|examples?|benchmarks?|fixtures?)(?:\/|$)/i.test(p) ||
+        /(?:^|[/_-])(?:lib|libs|library|libraries|sdk|contracts?|pb-contracts|types|common|shared)(?:$|\/)/i.test(p);
+      const allPkgsStructurallyNonRuntime =
+        hasStructure &&
+        pkgsToClassify.length > 0 &&
+        pkgsToClassify.every((p) => {
+          const pr = pkgRoots.find((r) => r.path === p.package_root);
+          const hasRuntimeFw = (pr?.frameworks ?? []).some((fw) =>
+            /next|express|fastify|hono|nest|spring-web|aspnetcore|gin|echo|fiber|fastapi|django|flask|actix|axum/i.test(fw.name),
+          );
+          return !hasRuntimeFw && isNonRuntimePkgPath(p.package_root);
+        });
+      const nonRuntimeRepoRx =
+        /(?:^|[-_])(?:gitops|devops|docs?|documentation|github-pages|observability|workflows?|config|configserver|sdk|librar(?:y|ies)|libs?|test-libs|e2e-tests|tests?|test-tools|examples?|cli|tools?|contracts?|pb-contracts|workspace|workspaces|agent-ops|prompt-engineering|awesome-copilot|ci|para|github-config|ado-to-notion|package-generator|validator|logging|client-registry)(?:$|[-_])/i;
+      const isNonRuntime =
+        nonRuntimeRepoRx.test(repoKey) ||
+        allPkgsStructurallyNonRuntime ||
+        (hasStructure && totalSourceFiles <= 2);
+      entries.push({
+        id: `gap:zero_surface_repo:${repoKey}`,
+        code: "zero_surface_repo",
+        axis: "scanner",
+        severity: isNonRuntime ? "warning" : "error",
+        blocking: !isNonRuntime,
+        tier: isNonRuntime ? "advisory" : "scanner_error",
+        message: isNonRuntime
+          ? `Non-runtime or zero-code repository '${repoKey}' emitted 0 surfaces (${totalSourceFiles} source files)`
+          : pkgRoots.length === 0
+            ? `Scanned repository '${repoKey}' detected 0 package roots and 0 surfaces — layout or language may not be recognized`
+            : `Scanned repository '${repoKey}' emitted 0 surfaces across ${pkgRoots.length} package root(s)`,
+        subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+        remediation: {
+          kind: "rescan",
+          summary: isNonRuntime
+            ? `Non-runtime repository '${repoKey}' (docs/gitops/SDK/tooling) — no runtime surfaces expected`
+            : `Fix scanner layout/framework detection for '${repoKey}' and rescan`,
+          autofixable: false,
+        },
+        meta: { package_roots: pkgRoots.length, total_surfaces: 0, source_files: totalSourceFiles, non_runtime: isNonRuntime },
+      });
+    }
+
+    // zero_surface_package: web/API app packages with >=20 source files and 0 surfaces (skip shared library sub-projects like Core/Common/Abstractions/VersionHandling)
+    const byPkg = ev.inventory?.summary.by_package ?? {};
+    const pkgByPath = new Map(pkgRoots.map((p) => [p.path, p]));
+    const webFws = new Set(["next", "express", "fastify", "hono", "@nestjs/core", "react-router-dom", "aspnetcore", "spring-web"]);
+    const libraryPkgRx = /(?:^|[./_-])(?:core|common|shared|abstractions|models|contracts|libraries|libs|versionhandling|enrich|apis?)(?:$|[./_-])/i;
+    for (const sp of ev.structure?.packages ?? []) {
+      if (sp.source_files < 20) continue;
+      if ((byPkg[sp.package_root] ?? 0) > 0) continue;
+      if (libraryPkgRx.test(sp.package_root) || /(?:^|-)libs?$|libraries$/i.test(repoKey)) continue;
+      const pr = pkgByPath.get(sp.package_root);
+      if (!pr || !pr.frameworks.some((f) => webFws.has(f.name))) continue;
+      entries.push({
+        id: `gap:zero_surface_package:${repoKey}:${sp.package_root}`,
+        code: "zero_surface_package",
+        axis: "scanner",
+        severity: "error",
+        blocking: true,
+        tier: "scanner_error",
+        message: `Web/API package '${sp.package_root}' in '${repoKey}' has ${sp.source_files} source files but emitted 0 surfaces`,
+        subject: { repo_key: repoKey, entity_id: `repo:${repoKey}:${sp.package_root}` },
+        remediation: { kind: "rescan", summary: `Fix framework route/screen extraction for '${sp.package_root}' in '${repoKey}'`, autofixable: false },
+      });
+    }
+
+    const relTables = surfaces.filter(
+      (s) => s.kind === "table" && !NON_TABLE_EXTRACTORS.has(s.extractor),
+    );
+    const emptyScannedTables = relTables.filter((s) => {
+      if (s.details?.external_entity === true) return false;
+      const colDefs = s.details?.column_defs;
+      const cols = s.details?.columns;
+      return (!Array.isArray(colDefs) || colDefs.length === 0) && (!Array.isArray(cols) || cols.length === 0);
+    });
+    if (emptyScannedTables.length > 0) {
+      const sample = emptyScannedTables
+        .slice(0, 6)
+        .map((s) => String(s.details?.table ?? s.symbol ?? s.surface_id))
+        .join(", ");
+      entries.push({
+        id: `gap:empty_table_schema:repo:${repoKey}`,
+        code: "empty_table_schema",
+        axis: "scanner",
+        severity: "error",
+        blocking: true,
+        tier: "scanner_error",
+        message: `Repository '${repoKey}' scanned ${emptyScannedTables.length}/${relTables.length} table(s) with 0 columns (${sample}${emptyScannedTables.length > 6 ? ", …" : ""})`,
+        subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+        remediation: {
+          kind: "rescan",
+          summary: `Rescan '${repoKey}' with full SQL DDL / Tree-sitter ORM column extraction`,
+          autofixable: false,
+        },
+        meta: { empty_tables: emptyScannedTables.length, total_tables: relTables.length },
+      });
+    }
+
+    // Tier 1: route_without_call_graph & call_graph_empty_logic
+    const codeRoutes = surfaces.filter((s) => {
+      if (s.kind !== "route" || s.denominator === "declarative_spec") return false;
+      const dotIdx = s.file.lastIndexOf(".");
+      const ext = dotIdx >= 0 ? s.file.slice(dotIdx).toLowerCase() : "";
+      return CALL_GRAPH_CODE_EXTS.has(ext);
+    });
+    if (codeRoutes.length > 0) {
+      if (!ev.call_graph) {
+        entries.push({
+          id: `gap:route_without_call_graph:repo:${repoKey}`,
+          code: "route_without_call_graph",
+          axis: "scanner",
+          severity: "error",
+          blocking: true,
+          tier: "scanner_error",
+          message: `Repository '${repoKey}' has ${codeRoutes.length} code route(s) but call-graph.json is missing`,
+          subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+          remediation: { kind: "rescan", summary: `Rescan '${repoKey}' to generate call-graph.json`, autofixable: false },
+        });
+      } else {
+        const cgSymbols = ev.call_graph.symbols ?? [];
+        const cgFiles = new Set(cgSymbols.map((sym) => sym.file.replace(/\\/g, "/")));
+        const unindexedRoutes = codeRoutes.filter((r) => !cgFiles.has(r.file.replace(/\\/g, "/")));
+        if (unindexedRoutes.length > 0) {
+          const sample = [...new Set(unindexedRoutes.map((r) => r.file))].slice(0, 5).join(", ");
+          entries.push({
+            id: `gap:route_without_call_graph:repo:${repoKey}`,
+            code: "route_without_call_graph",
+            axis: "scanner",
+            severity: "error",
+            blocking: true,
+            tier: "scanner_error",
+            message: `Repository '${repoKey}' has ${unindexedRoutes.length}/${codeRoutes.length} code route(s) with 0 call-graph symbols (${sample}${unindexedRoutes.length > 5 ? ", …" : ""}) — handler logic cannot be traced`,
+            subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+            remediation: {
+              kind: "rescan",
+              summary: `Fix call-graph AST extraction for '${repoKey}' so endpoint logic is indexed`,
+              autofixable: false,
+            },
+            meta: { unindexed_routes: unindexedRoutes.length, total_code_routes: codeRoutes.length },
+          });
+        } else if (
+          (ev.call_graph.edges?.length ?? 0) === 0 &&
+          Object.keys(ev.call_graph.logic_by_symbol ?? {}).length === 0
+        ) {
+          entries.push({
+            id: `gap:call_graph_empty_logic:repo:${repoKey}`,
+            code: "call_graph_empty_logic",
+            axis: "scanner",
+            severity: "error",
+            blocking: true,
+            tier: "scanner_error",
+            message: `Repository '${repoKey}' indexed ${cgSymbols.length} symbols for ${codeRoutes.length} route(s) but produced 0 call edges and 0 logic statements`,
+            subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+            remediation: { kind: "rescan", summary: `Fix AST call/logic extraction for '${repoKey}'`, autofixable: false },
+          });
+        }
+      }
+    }
+
+    // Scanner quality flag: collapsed_api_surface (too many routes sharing the exact same path — e.g. unexpanded [action] or prefix-only extraction)
+    const allRepoRoutes = surfaces.filter((s) => s.kind === "route");
+    if (allRepoRoutes.length >= 8) {
+      const byExactPath = new Map<string, number>();
+      for (const r of allRepoRoutes) {
+        const rawPath = String((r.details as Record<string, unknown> | undefined)?.path ?? r.surface_id)
+          .trim()
+          .replace(/\/+$/, "") || "/";
+        byExactPath.set(rawPath, (byExactPath.get(rawPath) ?? 0) + 1);
+      }
+      const hotspots = [...byExactPath.entries()]
+        .filter(([, count]) => count >= 8)
+        .sort((a, b) => b[1] - a[1]);
+      if (hotspots.length > 0) {
+        const summary = hotspots.slice(0, 3).map(([p, c]) => `'${p}' (${c})`).join(", ");
+        entries.push({
+          id: `gap:collapsed_api_surface:repo:${repoKey}`,
+          code: "collapsed_api_surface",
+          axis: "scanner",
+          severity: "warning",
+          blocking: false,
+          tier: "advisory",
+          message: `Repository '${repoKey}' has ${hotspots.length} route path(s) with >=8 endpoints collapsed onto one path (${summary}) — check for unexpanded route tokens (e.g. [action]) or missing method-level route suffixes`,
+          subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+          remediation: {
+            kind: "rescan",
+            summary: `Inspect route extractor for '${repoKey}' to ensure method-level route paths and action tokens are resolved`,
+            autofixable: false,
+          },
+          meta: { hotspots: hotspots.slice(0, 5).map(([path, count]) => ({ path, count })) },
+        });
+      }
+    }
+
+    // Tier 1: empty_screen_blueprint (scanned screens with 0 wireframe blocks)
+    const emptyScreens = (ev.screens?.screens ?? []).filter((s) => !Array.isArray(s.blocks) || s.blocks.length === 0);
+    if (emptyScreens.length > 0) {
+      const sample = emptyScreens.slice(0, 5).map((s) => s.route ?? s.file).join(", ");
+      entries.push({
+        id: `gap:empty_screen_blueprint:repo:${repoKey}`,
+        code: "empty_screen_blueprint",
+        axis: "scanner",
+        severity: "error",
+        blocking: true,
+        tier: "scanner_error",
+        message: `Repository '${repoKey}' scanned ${emptyScreens.length}/${ev.screens!.screens.length} screen(s) with 0 wireframe blocks (${sample}${emptyScreens.length > 5 ? ", …" : ""})`,
+        subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+        remediation: { kind: "rescan", summary: `Inspect screen extractor for '${repoKey}' (possible TSX/framework parse miss or >512KB file)`, autofixable: false },
+      });
+    }
   }
 
   return buildGapLedger(model.config.id, entries);

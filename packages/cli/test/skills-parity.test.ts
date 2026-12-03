@@ -1,10 +1,14 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const SKILLS_DIR = path.join(REPO_ROOT, "skills");
 const CLI_ENTRY = path.join(REPO_ROOT, "packages/cli/src/index.ts");
+const EXAMPLE_ACME = path.join(REPO_ROOT, "packages/core/test/fixtures/acme-org");
+const TSX_BIN = path.join(REPO_ROOT, "node_modules/.bin/tsx");
 
 describe("GroundWork skills parity", () => {
   it("manifest lists all 7 GroundWork skills with valid frontmatter and existing files", () => {
@@ -25,6 +29,26 @@ describe("GroundWork skills parity", () => {
       expect(md.startsWith("---\n")).toBe(true);
       expect(md).toContain(`name: ${s.name}`);
       expect(md).toContain("description:");
+
+      const syncedPath = path.join(REPO_ROOT, ".agents", "skills", s.name, "SKILL.md");
+      expect(
+        fs.existsSync(syncedPath),
+        `Skill '${s.name}' is missing from .agents/skills/. Run 'npm run groundwork -- skills sync .'`,
+      ).toBe(true);
+      expect(
+        fs.readFileSync(syncedPath, "utf8"),
+        `Skill '${s.name}' in .agents/skills/ is out of sync with ${s.path}. Run 'npm run groundwork -- skills sync .'`,
+      ).toBe(md);
+    }
+
+    for (const relLink of [".claude/skills", ".github/skills", ".gemini/skills", ".agent/skills"]) {
+      const linkAbs = path.join(REPO_ROOT, relLink);
+      const stat = fs.lstatSync(linkAbs, { throwIfNoEntry: false });
+      expect(
+        stat?.isSymbolicLink(),
+        `Expected symlink at ${relLink} -> ../.agents/skills. Run 'npm run groundwork -- skills sync .'`,
+      ).toBe(true);
+      expect(fs.readlinkSync(linkAbs)).toBe(path.join("..", ".agents", "skills"));
     }
   });
 
@@ -57,6 +81,51 @@ describe("GroundWork skills parity", () => {
         expect(allowedTopCommands.has(topCmd), `Unknown top command '${topCmd}' in ${s.name}`).toBe(true);
         expect(cliSrc).toContain(`cmd === "${topCmd}"`);
       }
+    }
+  });
+});
+
+describe("GroundWork CLI map ergonomics", () => {
+  function runCli(args: string[]): string {
+    return execFileSync(TSX_BIN, [CLI_ENTRY, ...args], {
+      cwd: REPO_ROOT,
+      encoding: "utf8",
+    });
+  }
+
+  it("prints map help on 'map --help' and leaf 'map calls --help' without requiring --workspace", () => {
+    const mapHelp = runCli(["map", "--help"]);
+    expect(mapHelp).toContain("groundwork map sql");
+    expect(mapHelp).toContain("groundwork map context");
+
+    const leafHelp = runCli(["map", "calls", "--help"]);
+    expect(leafHelp).toContain("groundwork map calls");
+  });
+
+  it("renders readable map context output and supports map sql --schema and read-only queries", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-cli-map-"));
+    try {
+      fs.cpSync(EXAMPLE_ACME, tmpDir, { recursive: true });
+
+      const ctxOut = runCli(["map", "context", "service:orders-api", "--workspace", tmpDir]);
+      expect(ctxOut).toContain("Context for service:orders-api");
+      expect(ctxOut).toContain("Outgoing edges");
+      expect(ctxOut).toContain("Incoming edges");
+
+      const schemaOut = runCli(["map", "sql", "--schema", "--workspace", tmpDir]);
+      expect(schemaOut).toContain("entities (");
+      expect(schemaOut).toContain("edges (");
+
+      const sqlOut = runCli([
+        "map",
+        "sql",
+        "SELECT id, kind FROM entities WHERE id = 'service:orders-api'",
+        "--workspace",
+        tmpDir,
+      ]);
+      expect(sqlOut).toContain("service:orders-api\tcomponent");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

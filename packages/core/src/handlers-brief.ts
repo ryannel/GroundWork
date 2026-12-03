@@ -359,6 +359,7 @@ export function buildHandlersBrief(
       const d = (s.details ?? {}) as Record<string, unknown>;
       if (d.dynamic === true) continue;
       if (d.client_kind === "openapi-codegen" && typeof d.usage_count === "number" && d.usage_count === 0) continue;
+      if (d.client_kind === "openapi-client-spec" && !(typeof d.usage_count === "number" && d.usage_count > 0)) continue;
       const method = String(d.method ?? "ANY").toUpperCase();
       const p = typeof d.path === "string" ? d.path : undefined;
       if (!p) continue;
@@ -775,6 +776,7 @@ export function scaffoldComponentHandlers(
         const d = (s.details ?? {}) as Record<string, unknown>;
         if (d.dynamic === true) continue;
         if (d.client_kind === "openapi-codegen" && typeof d.usage_count === "number" && d.usage_count === 0) continue;
+        if (d.client_kind === "openapi-client-spec" && !(typeof d.usage_count === "number" && d.usage_count > 0)) continue;
         if (typeof d.path !== "string") continue;
 
         const m = String(d.method ?? "ANY").toUpperCase();
@@ -869,7 +871,13 @@ export function scaffoldComponentHandlers(
     }
 
     for (const [group, newHandlers] of [...byGroup.entries()].sort(([a], [b]) => a.localeCompare(b))) {
-      const targetFile = path.join(handlersDir, `${group}.yaml`);
+      const safeGroup =
+        group
+          .split("/")
+          .pop()!
+          .replace(/[^a-zA-Z0-9._-]+/g, "-")
+          .replace(/^-+|-+$/g, "") || "handlers";
+      const targetFile = path.join(handlersDir, `${safeGroup}.yaml`);
       const addedIds: string[] = [];
 
       let existingDoc: { procedures?: unknown[]; handlers?: HandlerDef[] } = { handlers: [] };

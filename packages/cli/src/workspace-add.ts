@@ -85,6 +85,30 @@ function readAndValidateWorkspaceYaml(dir: string): WorkspaceFile {
   return parsed;
 }
 
+function ensureLocalGitExcludes(repoDir: string): void {
+  const excludePath = path.join(repoDir, ".git", "info", "exclude");
+  if (!fs.existsSync(path.dirname(excludePath))) return;
+
+  const markerStart = "# >>> GroundWork local excludes >>>";
+  const markerEnd = "# <<< GroundWork local excludes <<<";
+  const block = [
+    markerStart,
+    ".groundwork/",
+    ".agents/skills/",
+    ".claude/skills",
+    ".github/skills",
+    ".gemini/skills",
+    ".agent/skills",
+    markerEnd,
+  ].join("\n");
+
+  const existing = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
+  if (existing.includes(markerStart)) return;
+
+  const sep = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+  fs.writeFileSync(excludePath, `${existing}${sep}\n${block}\n`, "utf8");
+}
+
 export function addWorkspace(options: AddWorkspaceOptions): AddWorkspaceResult {
   const { groundworkRoot, source, dirName, branch } = options;
   const workspacesDir = path.join(groundworkRoot, "workspaces");
@@ -106,8 +130,8 @@ export function addWorkspace(options: AddWorkspaceOptions): AddWorkspaceResult {
     withSpaceStore(normalized.resolved, () => undefined);
     try {
       syncSkillsToWorkspace(normalized.resolved);
-    } catch {
-      // Best-effort skill sync
+    } catch (err) {
+      console.warn(`Warning: failed to sync GroundWork skills to ${normalized.resolved}: ${(err as Error).message}`);
     }
 
     return {
@@ -142,12 +166,14 @@ export function addWorkspace(options: AddWorkspaceOptions): AddWorkspaceResult {
 
     fs.renameSync(tmpDir, targetDir);
 
+    ensureLocalGitExcludes(targetDir);
+
     const space = loadSpace(targetDir);
     withSpaceStore(targetDir, () => undefined);
     try {
       syncSkillsToWorkspace(targetDir);
-    } catch {
-      // Best-effort skill sync
+    } catch (err) {
+      console.warn(`Warning: failed to sync GroundWork skills to ${targetDir}: ${(err as Error).message}`);
     }
 
     return {

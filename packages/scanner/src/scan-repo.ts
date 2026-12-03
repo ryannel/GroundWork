@@ -16,12 +16,17 @@ import {
   type StructureEvidence,
   type SurfaceInventory,
   type SurfaceRecord,
+  type WorkspaceMemberRef,
 } from "@groundwork/schema";
 import { buildCallGraphEvidence } from "./call-graph.js";
 import { buildCiteAnchors } from "./cite-anchors.js";
 import { crossCheckRoutes } from "./cross-check.js";
 import { extractDeclarativeSurfaces } from "./declarative.js";
-import { buildRepoConfigIndex, enrichSurfacesWithConfig } from "./declarative-config.js";
+import {
+  buildRepoConfigIndex,
+  enrichSurfacesWithConfig,
+  extractConfigServiceUrlSurfaces,
+} from "./declarative-config.js";
 import { readGitPin, resolveSubmodule } from "./git-pin.js";
 import { extractHeuristicSurfaces } from "./heuristics.js";
 import { detectPackageRoots, walkFiles } from "./package-roots.js";
@@ -55,6 +60,122 @@ function sortSurfaces(surfaces: SurfaceRecord[]): SurfaceRecord[] {
   );
 }
 
+function stripJsoncSafe(raw: string): string {
+  // String-aware JSONC comment and trailing-comma stripper
+  let out = "";
+  let inString = false;
+  let escape = false;
+  let i = 0;
+  while (i < raw.length) {
+    const ch = raw[i]!;
+    const next = raw[i + 1];
+    if (inString) {
+      out += ch;
+      if (escape) {
+        escape = false;
+      } else if (ch === "\\") {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i++;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < raw.length && raw[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) i++;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  // Remove trailing commas outside strings
+  let cleaned = "";
+  inString = false;
+  escape = false;
+  for (let j = 0; j < out.length; j++) {
+    const ch = out[j]!;
+    if (inString) {
+      cleaned += ch;
+      if (escape) {
+        escape = false;
+      } else if (ch === "\\") {
+        escape = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      cleaned += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let k = j + 1;
+      while (k < out.length && /\s/.test(out[k]!)) k++;
+      if (out[k] === "}" || out[k] === "]") continue;
+    }
+    cleaned += ch;
+  }
+  return cleaned;
+}
+
+function extractCodeWorkspaceMembers(absRepo: string, allFiles: readonly string[]): WorkspaceMemberRef[] {
+  const members: WorkspaceMemberRef[] = [];
+  const seen = new Set<string>();
+  for (const absFile of allFiles) {
+    const rel = path.relative(absRepo, absFile).replace(/\\/g, "/");
+    if (rel.includes("/") || !rel.toLowerCase().endsWith(".code-workspace")) continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(stripJsoncSafe(fs.readFileSync(absFile, "utf8")));
+    } catch {
+      continue;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) continue;
+    const folders = (parsed as Record<string, unknown>).folders;
+    if (!Array.isArray(folders)) continue;
+    for (const entry of folders) {
+      if (!entry || typeof entry !== "object") continue;
+      const obj = entry as Record<string, unknown>;
+      const rawPath = typeof obj.path === "string" ? obj.path.trim() : "";
+      if (!rawPath || rawPath === "." || rawPath === "./") continue;
+      const rawName = typeof obj.name === "string" ? obj.name.trim() : undefined;
+      const normalized = rawPath.replace(/\\/g, "/").replace(/\/+$/, "");
+      // Only treat a direct sibling repo path ("../<repo>") or single-segment name as a whole-repo reference;
+      // nested subpaths like "../repo/sub" or absolute paths do not imply grouping every component in the repo.
+      let repoName: string | undefined;
+      const siblingMatch = normalized.match(/^\.\.\/([^/]+)$/);
+      if (siblingMatch?.[1] && siblingMatch[1] !== "." && siblingMatch[1] !== "..") {
+        repoName = siblingMatch[1];
+      }
+      const dedupeKey = `${rel}|${normalized}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      members.push({
+        ...(rawName ? { name: rawName } : {}),
+        path: rawPath,
+        ...(repoName ? { repo_name: repoName } : {}),
+        source: rel,
+      });
+    }
+  }
+  return members;
+}
+
 export async function scanRepository(repoDir: string, options: ScanOptions = {}): Promise<ScanResult> {
   const absRepo = path.resolve(repoDir);
   if (!fs.existsSync(absRepo)) {
@@ -65,6 +186,7 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
   const git = readGitPin(absRepo);
   const allFiles = walkFiles(absRepo);
   const package_roots = detectPackageRoots(absRepo, allFiles, git.repo_name, git.submodules);
+  const workspace_members = extractCodeWorkspaceMembers(absRepo, allFiles);
 
   // Lazily initialize Tree-sitter grammars only for extensions actually present in this repo
   const presentExts = new Set(allFiles.map((f) => path.extname(f).toLowerCase()));
@@ -80,16 +202,39 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
     scanned_at,
     scanner_version: SCANNER_VERSION,
     ...(git.submodules.length > 0 ? { submodules: git.submodules } : {}),
+    ...(workspace_members.length > 0 ? { workspace_members } : {}),
     package_roots,
   };
 
+  const SOURCE_OR_SPEC_EXTS = new Set([
+    ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs",
+    ".cs", ".java", ".kt", ".go", ".py", ".rs", ".cls", ".trigger",
+    ".sql", ".prisma", ".graphql", ".gql", ".proto", ".tf",
+  ]);
+  const skippedLargeFilesSet = new Set<string>();
   const fileCache = new Map<string, string>();
   const readFileCached = (absPath: string): string | undefined => {
     const hit = fileCache.get(absPath);
     if (hit !== undefined) return hit;
     try {
       const stat = fs.statSync(absPath);
-      if (stat.size > 512_000) return undefined;
+      if (stat.size > 1_024_000) {
+        const ext = path.extname(absPath).toLowerCase();
+        const base = path.basename(absPath).toLowerCase();
+        const rel = path.relative(absRepo, absPath).replace(/\\/g, "/");
+        const isGeneratedOrTest =
+          /(?:^|\/)(?:\.storybook|mocks?|fixtures?|tests?|__tests__|generated|staticresources|assets|vendor|inmemory|federated-graph-types)\//i.test(rel) ||
+          /(?:mock|generated|proxy|_tests?|tests?|-types|-env)\.[a-z0-9]+$/i.test(base) ||
+          base.endsWith(".min.js") ||
+          base.endsWith(".bundle.js") ||
+          base.endsWith(".d.ts") ||
+          ext === ".graphql" ||
+          ext === ".gql";
+        if (SOURCE_OR_SPEC_EXTS.has(ext) && !isGeneratedOrTest) {
+          skippedLargeFilesSet.add(rel);
+        }
+        return undefined;
+      }
       const content = fs.readFileSync(absPath, "utf8");
       fileCache.set(absPath, content);
       return content;
@@ -99,9 +244,10 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
   };
 
   const declarative = extractDeclarativeSurfaces(absRepo, allFiles, package_roots);
+  const configUrls = extractConfigServiceUrlSurfaces(absRepo, allFiles, package_roots);
   const heuristics = extractHeuristicSurfaces(absRepo, allFiles, package_roots, readFileCached);
   const configIndex = buildRepoConfigIndex(absRepo, allFiles);
-  const initialSurfaces = enrichSurfacesWithConfig([...declarative, ...heuristics], configIndex);
+  const initialSurfaces = enrichSurfacesWithConfig([...declarative, ...configUrls, ...heuristics], configIndex);
   const { callGraph, propagatedOutbounds, resolvedWrapperSpans } = buildCallGraphEvidence(
     absRepo,
     allFiles,
@@ -216,9 +362,77 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
       `${zeroSurfaceWebApps.length} web/API package(s) with >=20 source files emitted 0 surfaces: ${sample}${zeroSurfaceWebApps.length > 5 ? "…" : ""}`,
     );
   }
+  if (allFiles.length > 0 && (package_roots.length === 0 || surfaces.length === 0)) {
+    warnings.push(
+      `Repository '${git.repo_name}' (${allFiles.length} files) detected ${package_roots.length} package root(s) and ${surfaces.length} surface(s) — layout or framework may not be recognized.`,
+    );
+  }
+  const NON_TABLE_EXTRACTORS = new Set([
+    "terraform",
+    "dotnet-appsettings-store",
+    "spring-config-store",
+    "cosmos-dotnet",
+    "go-redis",
+    "go-azblob",
+    "go-postgres",
+    "go-sql",
+  ]);
+  const relTableSurfaces = surfaces.filter(
+    (s) => s.kind === "table" && !NON_TABLE_EXTRACTORS.has(s.extractor),
+  );
+  const emptyTables = relTableSurfaces.filter((s) => {
+    if (s.details?.external_entity === true) return false;
+    const colDefs = s.details?.column_defs;
+    const cols = s.details?.columns;
+    return (!Array.isArray(colDefs) || colDefs.length === 0) && (!Array.isArray(cols) || cols.length === 0);
+  });
+  if (emptyTables.length > 0) {
+    const sample = emptyTables.slice(0, 5).map((s) => String(s.details?.table ?? s.symbol ?? s.surface_id)).join(", ");
+    warnings.push(
+      `${emptyTables.length}/${relTableSurfaces.length} scanned relational table(s) have 0 columns (${sample}${emptyTables.length > 5 ? "…" : ""}).`,
+    );
+  }
+  if (relTableSurfaces.length >= 3) {
+    const fkCount = relTableSurfaces.reduce((acc, s) => {
+      const colDefs = Array.isArray(s.details?.column_defs)
+        ? (s.details.column_defs as Array<{ references?: string }>)
+        : [];
+      return acc + colDefs.filter((c) => Boolean(c.references)).length;
+    }, 0);
+    if (fkCount === 0) {
+      warnings.push(
+        `Scanned ${relTableSurfaces.length} relational tables with 0 foreign-key relationships (disconnected ERD).`,
+      );
+    }
+  }
+
+  const skippedLargeFiles = [...skippedLargeFilesSet].sort();
+  if (skippedLargeFiles.length > 0) {
+    const sample = skippedLargeFiles.slice(0, 5).join(", ");
+    warnings.push(
+      `Skipped ${skippedLargeFiles.length} large source/spec file(s) (>512KB): ${sample}${skippedLargeFiles.length > 5 ? "…" : ""}`,
+    );
+  }
+
+  const hasDiagnostics =
+    warnings.length > 0 ||
+    treeSitterWarnings.length > 0 ||
+    skippedLargeFiles.length > 0 ||
+    Boolean(git.sparse_checkout);
+  const finalRepository: RepositoryPin = hasDiagnostics
+    ? {
+        ...repository,
+        diagnostics: {
+          ...(warnings.length > 0 ? { warnings } : {}),
+          ...(treeSitterWarnings.length > 0 ? { tree_sitter_errors: [...treeSitterWarnings] } : {}),
+          ...(skippedLargeFiles.length > 0 ? { skipped_large_files: skippedLargeFiles } : {}),
+          ...(git.sparse_checkout ? { sparse_checkout: true } : {}),
+        },
+      }
+    : repository;
 
   // Self-validate every emitted artifact against @groundwork/schema
-  const repoCheck = validateRepositoryPin(repository);
+  const repoCheck = validateRepositoryPin(finalRepository);
   if (!repoCheck.valid) {
     throw new Error(`Invalid repository.json output:\n${repoCheck.errors.join("\n")}`);
   }
@@ -246,7 +460,7 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
   if (options.outDir) {
     const out = path.resolve(options.outDir);
     fs.mkdirSync(out, { recursive: true });
-    fs.writeFileSync(path.join(out, "repository.json"), JSON.stringify(repository, null, 2) + "\n");
+    fs.writeFileSync(path.join(out, "repository.json"), JSON.stringify(finalRepository, null, 2) + "\n");
     fs.writeFileSync(path.join(out, "inventory.json"), JSON.stringify(inventory, null, 2) + "\n");
     fs.writeFileSync(path.join(out, "cite-anchors.json"), JSON.stringify(anchors, null, 2) + "\n");
     fs.writeFileSync(path.join(out, "structure.json"), JSON.stringify(structure, null, 2) + "\n");
@@ -256,5 +470,5 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
     }
   }
 
-  return { repository, inventory, anchors, structure, callGraph, screens, warnings };
+  return { repository: finalRepository, inventory, anchors, structure, callGraph, screens, warnings };
 }

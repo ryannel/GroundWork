@@ -12,7 +12,13 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { ComponentEndpointSummary } from "../../utils/spaceLookup";
-import { EndpointSpecCard, methodColor, type RichEndpointSpec } from "./ApiReferenceView";
+import {
+  cleanPathParamConstraints,
+  EndpointSpecCard,
+  methodColor,
+  stripGroupPrefix,
+  type RichEndpointSpec,
+} from "./ApiReferenceView";
 import type { DbTableSpec } from "./DatabaseSchemaView";
 
 interface EndpointExplorerProps {
@@ -21,29 +27,124 @@ interface EndpointExplorerProps {
   onOpenAllApis?: () => void;
 }
 
+const METHOD_ORDER = ["GET", "POST", "PUT", "PATCH", "DELETE", "WS", "RPC", "ANY"];
+const GROUP_PREVIEW_LIMIT = 12;
+
+function RoutePathTokens({ path }: { path: string }) {
+  const cleaned = cleanPathParamConstraints(path);
+  const parts = cleaned.split(/(\{[^}]+\}|:[a-zA-Z0-9_]+)/g).filter(Boolean);
+  return (
+    <span
+      className="mono"
+      style={{
+        fontSize: 11.5,
+        fontWeight: 500,
+        color: "var(--text)",
+        lineHeight: 1.35,
+        wordBreak: "break-word",
+        overflowWrap: "anywhere",
+      }}
+    >
+      {parts.map((part, i) => {
+        const isParam = (part.startsWith("{") && part.endsWith("}")) || part.startsWith(":");
+        if (!isParam) {
+          return <span key={i}>{part}</span>;
+        }
+        return (
+          <span
+            key={i}
+            style={{
+              display: "inline-block",
+              padding: "0 4px",
+              margin: "0 1px",
+              borderRadius: 4,
+              background: "var(--bg-elevated, rgba(148,163,184,0.14))",
+              border: "1px solid var(--border)",
+              color: "var(--text-muted)",
+              fontSize: 10.5,
+              fontWeight: 600,
+              lineHeight: 1.3,
+            }}
+          >
+            {part}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+function deriveSharedPrefix(eps: readonly RichEndpointSpec[], groupName: string): string | null {
+  const groupSeg = groupName.replace(/^\/+/, "").toLowerCase();
+  if (!groupSeg || eps.length === 0) return null;
+  const prefixes = new Set<string>();
+  for (const ep of eps) {
+    const segs = ep.path.split("/").filter(Boolean);
+    const idx = segs.findIndex((s) => s.toLowerCase() === groupSeg);
+    if (idx === -1) return null;
+    prefixes.add(`/${segs.slice(0, idx + 1).join("/")}`);
+    if (prefixes.size > 1) return null;
+  }
+  const only = [...prefixes][0];
+  if (!only || only.toLowerCase() === groupName.toLowerCase()) return null;
+  return cleanPathParamConstraints(only);
+}
+
+function isDistinctSummary(ep: RichEndpointSpec): boolean {
+  const t = ep.title?.trim();
+  if (!t) return false;
+  const lower = t.toLowerCase();
+  const pathLower = ep.path.toLowerCase();
+  if (lower === pathLower || lower === `${ep.method.toLowerCase()} ${pathLower}`) return false;
+  if (lower.startsWith("/") && lower.includes("/")) return false;
+  return true;
+}
+
 /**
  * Reusable compact API explorer for both InspectorDrawer (System Map) and QuickPeekDrawer (Flows / Plan Walkthrough).
- * Displays EVERY resource group (AI, Meetings, Notes, People, Tasks, etc.), allows 1-click direct navigation
- * straight to any endpoint's full API Reference spec, AND supports inline schema expansion in place.
+ * Follows modern API-reference UX (Scalar / Mintlify / Stripe):
+ * - HTTP method filter pills with counts
+ * - Resource-grouped collapsible sections (never collapsed into a single /api bucket)
+ * - Group-relative paths with cleaned `{param}` chips so meaningful tails never truncate
+ * - Inline schema peek & 1-click jump to full 3-pane API Reference
  */
 export function DrawerEndpointExplorer({ summary, onOpenEndpoint, onOpenAllApis }: EndpointExplorerProps) {
   const [query, setQuery] = useState("");
+  const [methodFilter, setMethodFilter] = useState<string>("ALL");
   const [showTriaged, setShowTriaged] = useState(false);
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
+  const [expandedFullGroups, setExpandedFullGroups] = useState<Set<string>>(() => new Set());
   const [peekedEndpointKey, setPeekedEndpointKey] = useState<string | null>(null);
 
+  const baseEndpoints = useMemo(
+    () => (showTriaged || summary.business.length === 0 ? summary.all : summary.business),
+    [summary, showTriaged],
+  );
+
+  const methodCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const ep of baseEndpoints) {
+      counts.set(ep.method, (counts.get(ep.method) ?? 0) + 1);
+    }
+    return [...counts.entries()].sort((a, b) => {
+      const ia = METHOD_ORDER.indexOf(a[0]);
+      const ib = METHOD_ORDER.indexOf(b[0]);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+    });
+  }, [baseEndpoints]);
+
   const visibleEndpoints = useMemo(() => {
-    const base = showTriaged || summary.business.length === 0 ? summary.all : summary.business;
+    let list = methodFilter === "ALL" ? baseEndpoints : baseEndpoints.filter((e) => e.method === methodFilter);
     const q = query.trim().toLowerCase();
-    if (!q) return base;
-    return base.filter(
+    if (!q) return list;
+    return list.filter(
       (e) =>
         e.path.toLowerCase().includes(q) ||
         e.group.toLowerCase().includes(q) ||
         e.title.toLowerCase().includes(q) ||
         e.method.toLowerCase().includes(q),
     );
-  }, [summary, showTriaged, query]);
+  }, [baseEndpoints, methodFilter, query]);
 
   const grouped = useMemo(() => {
     const map = new Map<string, RichEndpointSpec[]>();
@@ -52,12 +153,14 @@ export function DrawerEndpointExplorer({ summary, onOpenEndpoint, onOpenAllApis 
       arr.push(ep);
       map.set(ep.group, arr);
     }
-    return [...map.entries()];
+    return [...map.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
   }, [visibleEndpoints]);
 
-  // Smart default expansion: expand all when compact (<= 10 endpoints), otherwise expand the first group so all
-  // other domain groups (AI, Meetings, Notes, People, Tasks, ...) remain visible immediately without scrolling!
+  // Smart default expansion: expand all when compact (<= 10 endpoints), collapse all when many groups (> 5 groups
+  // and > 25 endpoints) so the resource TOC is immediately scannable, otherwise expand just the top group.
   useEffect(() => {
+    setMethodFilter("ALL");
+    setExpandedFullGroups(new Set());
     if (summary.displayCount <= 10) {
       setExpandedGroups(new Set(summary.groups.map((g) => g.name)));
       if (summary.displayCount <= 2 && summary.groups[0]?.endpoints[0]) {
@@ -65,6 +168,9 @@ export function DrawerEndpointExplorer({ summary, onOpenEndpoint, onOpenAllApis 
       } else {
         setPeekedEndpointKey(null);
       }
+    } else if (summary.groups.length > 5 && summary.displayCount > 25) {
+      setExpandedGroups(new Set());
+      setPeekedEndpointKey(null);
     } else {
       const first = summary.groups[0]?.name;
       setExpandedGroups(first ? new Set([first]) : new Set());
@@ -80,7 +186,7 @@ export function DrawerEndpointExplorer({ summary, onOpenEndpoint, onOpenAllApis 
     );
   }
 
-  const isSearching = query.trim().length > 0;
+  const isFiltering = query.trim().length > 0 || methodFilter !== "ALL";
   const allExpanded = grouped.length > 0 && grouped.every(([name]) => expandedGroups.has(name));
 
   const toggleGroup = (name: string) => {
@@ -94,25 +200,76 @@ export function DrawerEndpointExplorer({ summary, onOpenEndpoint, onOpenAllApis 
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-      {/* Search + Controls */}
+      {/* Search + HTTP Method Filter Pills + Controls */}
       {summary.all.length > 3 && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
           <div style={{ position: "relative" }}>
             <Search size={13} style={{ position: "absolute", left: 9, top: 10, color: "var(--text-faint)" }} />
             <input
               className="search-input"
               style={{ width: "100%", paddingLeft: 28, height: 32, fontSize: 12 }}
-              placeholder={`Filter ${summary.displayCount} endpoints (meetings, people, tasks…)`}
+              placeholder={`Filter ${baseEndpoints.length} endpoints by path, method, or resource…`}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />
           </div>
+
+          {methodCounts.length > 1 && (
+            <div style={{ display: "flex", gap: 4, flexWrap: "wrap", alignItems: "center" }}>
+              <button
+                type="button"
+                onClick={() => setMethodFilter("ALL")}
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: 600,
+                  padding: "2px 8px",
+                  borderRadius: 999,
+                  border: `1px solid ${methodFilter === "ALL" ? "var(--accent)" : "var(--border)"}`,
+                  background: methodFilter === "ALL" ? "var(--accent-soft)" : "transparent",
+                  color: methodFilter === "ALL" ? "var(--accent)" : "var(--text-muted)",
+                  cursor: "pointer",
+                }}
+              >
+                All {baseEndpoints.length}
+              </button>
+              {methodCounts.map(([m, count]) => {
+                const mc = methodColor(m);
+                const active = methodFilter === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setMethodFilter(active ? "ALL" : m)}
+                    className="mono"
+                    style={{
+                      fontSize: 10,
+                      fontWeight: 700,
+                      padding: "2px 7px",
+                      borderRadius: 999,
+                      border: `1px solid ${active ? mc.fg : "var(--border)"}`,
+                      background: active ? mc.bg : "transparent",
+                      color: active ? mc.fg : "var(--text-muted)",
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 4,
+                    }}
+                  >
+                    <span>{m}</span>
+                    <span style={{ opacity: 0.75, fontWeight: 500 }}>{count}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6, flexWrap: "wrap" }}>
             <span style={{ fontSize: 11, color: "var(--text-faint)" }}>
-              {grouped.length} {grouped.length === 1 ? "group" : "groups"} · click any route for full spec
+              {visibleEndpoints.length} {visibleEndpoints.length === 1 ? "route" : "routes"} across {grouped.length}{" "}
+              {grouped.length === 1 ? "resource" : "resources"}
             </span>
             <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-              {grouped.length > 1 && !isSearching && (
+              {grouped.length > 1 && !isFiltering && (
                 <button
                   type="button"
                   className="icon-btn"
@@ -143,13 +300,22 @@ export function DrawerEndpointExplorer({ summary, onOpenEndpoint, onOpenAllApis 
 
       {grouped.length === 0 ? (
         <div className="section-card" style={{ fontSize: 12.5, color: "var(--text-faint)" }}>
-          No endpoints match “{query}”.
+          No endpoints match {query ? `“${query}”` : methodFilter}.
         </div>
       ) : (
         grouped.map(([groupName, eps]) => {
-          const isOpen = isSearching || expandedGroups.has(groupName);
+          const isOpen = isFiltering || expandedGroups.has(groupName);
           const firstEp = eps[0]!;
-          const distinctMethods = [...new Set(eps.map((e) => e.method))].slice(0, 4);
+          const sharedPrefix = deriveSharedPrefix(eps, groupName);
+          const distinctMethods = [...new Set(eps.map((e) => e.method))].sort((a, b) => {
+            const ia = METHOD_ORDER.indexOf(a);
+            const ib = METHOD_ORDER.indexOf(b);
+            return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+          });
+          const showAllInGroup = isFiltering || expandedFullGroups.has(groupName) || eps.length <= GROUP_PREVIEW_LIMIT;
+          const renderedEps = showAllInGroup ? eps : eps.slice(0, GROUP_PREVIEW_LIMIT);
+          const hiddenCount = eps.length - renderedEps.length;
+
           return (
             <div key={groupName} className="section-card" style={{ padding: 0, overflow: "hidden" }}>
               <div
@@ -185,15 +351,39 @@ export function DrawerEndpointExplorer({ summary, onOpenEndpoint, onOpenAllApis 
                   ) : (
                     <ChevronRight size={13} color="var(--text-faint)" style={{ flexShrink: 0 }} />
                   )}
-                  <span style={{ fontWeight: 700, fontSize: 12.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <span
+                    className="mono"
+                    style={{
+                      fontWeight: 700,
+                      fontSize: 12,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
                     {groupName}
                   </span>
                   <span className="badge" style={{ fontSize: 10, padding: "1px 6px", flexShrink: 0 }}>
                     {eps.length}
                   </span>
+                  {isOpen && sharedPrefix && (
+                    <span
+                      className="mono"
+                      style={{
+                        fontSize: 10,
+                        color: "var(--text-faint)",
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                      title={`Base path: ${sharedPrefix}`}
+                    >
+                      {sharedPrefix}
+                    </span>
+                  )}
                   {!isOpen && (
-                    <span style={{ display: "flex", gap: 3, marginLeft: 4, overflow: "hidden" }}>
-                      {distinctMethods.map((m) => {
+                    <span style={{ display: "flex", gap: 3, marginLeft: "auto", flexShrink: 0 }}>
+                      {distinctMethods.slice(0, 4).map((m) => {
                         const mc = methodColor(m);
                         return (
                           <span
@@ -229,22 +419,25 @@ export function DrawerEndpointExplorer({ summary, onOpenEndpoint, onOpenAllApis 
 
               {isOpen && (
                 <div style={{ display: "flex", flexDirection: "column" }}>
-                  {eps.map((ep, idx) => {
+                  {renderedEps.map((ep, idx) => {
                     const mc = methodColor(ep.method);
                     const isPeeked = peekedEndpointKey === ep.key;
+                    const displayPath = stripGroupPrefix(ep.path, groupName);
+                    const hasSummary = isDistinctSummary(ep);
                     return (
                       <div
                         key={ep.key}
                         style={{
-                          borderBottom: idx < eps.length - 1 ? "1px solid var(--border)" : "none",
+                          borderBottom:
+                            idx < renderedEps.length - 1 || hiddenCount > 0 ? "1px solid var(--border)" : "none",
                         }}
                       >
                         <div
                           style={{
                             display: "flex",
-                            alignItems: "center",
+                            alignItems: "flex-start",
                             gap: 6,
-                            padding: "6px 8px",
+                            padding: "7px 8px",
                             background: isPeeked ? "var(--accent-soft)" : "transparent",
                           }}
                         >
@@ -252,7 +445,7 @@ export function DrawerEndpointExplorer({ summary, onOpenEndpoint, onOpenAllApis 
                             type="button"
                             onClick={() => setPeekedEndpointKey(isPeeked ? null : ep.key)}
                             className="icon-btn"
-                            style={{ padding: 3, flexShrink: 0 }}
+                            style={{ padding: 3, marginTop: 1, flexShrink: 0 }}
                             title={isPeeked ? "Hide inline schema" : "Peek parameters & response inline"}
                           >
                             {isPeeked ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
@@ -265,53 +458,63 @@ export function DrawerEndpointExplorer({ summary, onOpenEndpoint, onOpenAllApis 
                               flex: 1,
                               minWidth: 0,
                               display: "flex",
-                              alignItems: "center",
-                              gap: 7,
+                              alignItems: "flex-start",
+                              gap: 8,
                               background: "transparent",
                               border: "none",
-                              padding: "2px 0",
+                              padding: "1px 0",
                               cursor: "pointer",
                               textAlign: "left",
                             }}
-                            title={`Open ${ep.method} ${ep.path} in Full API Reference`}
+                            title={`${ep.method} ${ep.path} — click for full API spec`}
                           >
                             <span
                               className="mono"
                               style={{
                                 fontSize: 9.5,
                                 fontWeight: 800,
-                                padding: "1px 5px",
+                                padding: "2px 5px",
                                 borderRadius: 4,
-                                minWidth: 38,
+                                minWidth: 42,
                                 textAlign: "center",
                                 background: mc.bg,
                                 color: mc.fg,
                                 flexShrink: 0,
+                                marginTop: 1,
                               }}
                             >
                               {ep.method}
                             </span>
-                            <span
-                              className="mono"
-                              style={{
-                                fontSize: 11.5,
-                                fontWeight: 600,
-                                color: "var(--text)",
-                                overflow: "hidden",
-                                textOverflow: "ellipsis",
-                                whiteSpace: "nowrap",
-                                flex: 1,
-                              }}
-                            >
-                              {ep.path}
+                            <span style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+                              <RoutePathTokens path={displayPath} />
+                              {hasSummary && (
+                                <span
+                                  style={{
+                                    fontSize: 11,
+                                    color: "var(--text-faint)",
+                                    overflow: "hidden",
+                                    textOverflow: "ellipsis",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {ep.title}
+                                </span>
+                              )}
                             </span>
                             {ep.hasPlanChange && (
                               <span
-                                style={{ width: 7, height: 7, borderRadius: "50%", background: "var(--emerald)", flexShrink: 0 }}
+                                style={{
+                                  width: 7,
+                                  height: 7,
+                                  borderRadius: "50%",
+                                  background: "var(--emerald)",
+                                  flexShrink: 0,
+                                  marginTop: 5,
+                                }}
                                 title="Modified in Plan"
                               />
                             )}
-                            <ArrowUpRight size={12} color="var(--text-faint)" style={{ flexShrink: 0 }} />
+                            <ArrowUpRight size={12} color="var(--text-faint)" style={{ flexShrink: 0, marginTop: 3 }} />
                           </button>
                         </div>
 
@@ -326,6 +529,31 @@ export function DrawerEndpointExplorer({ summary, onOpenEndpoint, onOpenAllApis 
                       </div>
                     );
                   })}
+                  {hiddenCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setExpandedFullGroups((prev) => {
+                          const next = new Set(prev);
+                          next.add(groupName);
+                          return next;
+                        })
+                      }
+                      style={{
+                        width: "100%",
+                        padding: "7px 10px",
+                        background: "var(--bg)",
+                        border: "none",
+                        color: "var(--accent)",
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        textAlign: "center",
+                      }}
+                    >
+                      Show {hiddenCount} more {hiddenCount === 1 ? "route" : "routes"} in {groupName}
+                    </button>
+                  )}
                 </div>
               )}
             </div>

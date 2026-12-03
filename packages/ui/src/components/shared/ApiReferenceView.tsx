@@ -75,11 +75,78 @@ function matchTriage(surfaceId: string, routePath: string, rules: readonly Triag
   return undefined;
 }
 
-function extractGroup(routePath: string, tags?: readonly string[]): string {
-  if (tags && tags.length > 0 && tags[0]) return tags[0];
-  const clean = routePath.replace(/^\/v\d+\//, "/").replace(/^\//, "");
-  const first = clean.split("/")[0] || "root";
-  return `/${first}`;
+const GENERIC_ROUTE_PREFIXES = new Set([
+  "api",
+  "rest",
+  "public",
+  "private",
+  "internal",
+  "external",
+  "v",
+  "version",
+  "default",
+]);
+
+function isBoilerplateRouteSegment(seg: string): boolean {
+  const lower = seg.toLowerCase();
+  if (GENERIC_ROUTE_PREFIXES.has(lower)) return true;
+  if (/^v\d+(\.\d+)?$/i.test(seg)) return true;
+  if (/^v?\{[^}]*(?:version|apiversion)[^}]*\}$/i.test(seg)) return true;
+  if (/^:v(?:ersion)?$/i.test(seg)) return true;
+  return false;
+}
+
+function isRouteParamSegment(seg: string): boolean {
+  return (seg.startsWith("{") && seg.endsWith("}")) || seg.startsWith(":");
+}
+
+/**
+ * Derive a meaningful resource group from an endpoint's OpenAPI tag or URL path.
+ * Strips boilerplate leading prefixes like `/api`, `/v1`, `/api/v{version:apiVersion}`,
+ * `/rest`, `/public`, etc. so services with `/api/*` routes split cleanly by resource
+ * (e.g. `/bcm`, `/pricedraft`, `/financialdata`) instead of collapsing into `/api`.
+ */
+export function extractRouteGroup(routePath: string, tags?: readonly string[]): string {
+  if (tags && tags.length > 0 && tags[0]) {
+    const t = tags[0].trim();
+    if (t && !GENERIC_ROUTE_PREFIXES.has(t.toLowerCase())) return t;
+  }
+  const clean = routePath.split("?")[0]?.split("#")[0] ?? routePath;
+  const segments = clean.split("/").filter(Boolean);
+  if (segments.length === 0) return "/root";
+
+  let idx = 0;
+  while (idx < segments.length - 1 && isBoilerplateRouteSegment(segments[idx]!)) {
+    idx++;
+  }
+  let chosen = segments[idx] ?? "root";
+  // If the first non-boilerplate segment is a path param (e.g. /api/{tenantId}/orders), use the static resource after it
+  if (isRouteParamSegment(chosen) && idx + 1 < segments.length && !isRouteParamSegment(segments[idx + 1]!)) {
+    chosen = segments[idx + 1]!;
+  }
+  return `/${chosen}`;
+}
+
+/**
+ * Strip the leading boilerplate + group prefix from a route path for compact display inside a group.
+ * Example: group "/bcm", path "/api/bcm/{id:guid}/exchange-rates" -> "/{id:guid}/exchange-rates".
+ */
+export function stripGroupPrefix(routePath: string, groupName: string): string {
+  const groupSeg = groupName.replace(/^\/+/, "").toLowerCase();
+  if (!groupSeg) return routePath;
+  const segments = routePath.split("/").filter(Boolean);
+  const idx = segments.findIndex((s) => s.toLowerCase() === groupSeg);
+  if (idx === -1) return routePath;
+  const rest = segments.slice(idx + 1);
+  return rest.length === 0 ? "/" : `/${rest.join("/")}`;
+}
+
+/**
+ * Clean noisy framework type constraints from path parameters for scannable display.
+ * Example: "/{id:guid}/pno12-mappings/{mappingId:guid}" -> "/{id}/pno12-mappings/{mappingId}".
+ */
+export function cleanPathParamConstraints(routePath: string): string {
+  return routePath.replace(/\{([^}:]+):[^}]+\}/g, "{$1}");
 }
 
 function extractPathParams(routePath: string): ApiParamSpec[] {
@@ -332,7 +399,7 @@ export function buildRichEndpoints(
         path: fullPath,
         title: ep.summary ?? scannedParsed?.summary ?? `${method} ${fullPath}`,
         description: ep.summary ?? scannedParsed?.description,
-        group: extractGroup(fullPath, scannedParsed?.tags),
+        group: extractRouteGroup(fullPath, scannedParsed?.tags),
         auth: authLabel,
         knownFrom: scannedMatch ? `${iface.known_from} + ${scannedMatch.extractor}` : iface.known_from,
         docUrl,
@@ -369,7 +436,7 @@ export function buildRichEndpoints(
       path: parsed.routePath,
       title: parsed.summary ?? `${parsed.method} ${parsed.routePath}`,
       description: parsed.description,
-      group: extractGroup(parsed.routePath, parsed.tags),
+      group: extractRouteGroup(parsed.routePath, parsed.tags),
       auth: parsed.security?.join(", "),
       knownFrom: s.extractor,
       source: "scanned",

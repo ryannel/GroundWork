@@ -122,7 +122,7 @@ function syncComponentStoresAndTopics(
     for (const [, s] of [...missingTableSurfaces.entries()].sort(([a], [b]) => a.localeCompare(b))) {
       const tbl = (typeof s.details?.table === "string" ? s.details.table : s.surface_id.replace(/^table:/, "")).trim();
       const rawDefs = Array.isArray(s.details?.column_defs)
-        ? (s.details.column_defs as Array<{ name: string; type?: string; required?: boolean; notes?: string }>)
+        ? (s.details.column_defs as Array<{ name: string; type?: string; required?: boolean; references?: string; notes?: string }>)
         : [];
       const fields =
         rawDefs.length > 0
@@ -131,6 +131,7 @@ function syncComponentStoresAndTopics(
               name: c.name,
               type: String(c.type ?? "text").toLowerCase(),
               ...(c.required ? { required: true } : {}),
+              ...(c.references ? { references: c.references } : {}),
               ...(c.notes ? { note: c.notes } : {}),
             }))
           : [{ id: "id", name: "id", type: "text", required: true }];
@@ -161,6 +162,47 @@ function syncComponentStoresAndTopics(
       }
       fs.mkdirSync(path.dirname(targetPath), { recursive: true });
       fs.writeFileSync(targetPath, yaml.dump(doc, { lineWidth: 120, noRefs: true }), "utf8");
+    }
+  }
+
+  // 1b. Enrich existing owned database store records with scanned foreign-key `references`
+  if (write) {
+    const fkByTableCol = new Map<string, string>();
+    for (const s of resolved.surfaces) {
+      if (s.kind !== "table" || !Array.isArray(s.details?.column_defs)) continue;
+      const tbl = String(s.details?.table ?? s.surface_id.replace(/^table:/, "")).split(".").pop()!.toLowerCase();
+      for (const c of s.details.column_defs as Array<{ name: string; references?: string }>) {
+        if (c.references) {
+          fkByTableCol.set(`${tbl}|${c.name.toLowerCase()}`, c.references);
+        }
+      }
+    }
+    if (fkByTableCol.size > 0) {
+      for (const st of sys.stores) {
+        if (st.owner !== comp.id || st.form !== "database") continue;
+        const stSlug = st.id.replace(/^store:/, "");
+        const stPath = path.join(sys.dir, "stores", `${stSlug}.yaml`);
+        if (!fs.existsSync(stPath)) continue;
+        const parsed = yaml.load(fs.readFileSync(stPath, "utf8")) as Record<string, unknown> | null;
+        if (!parsed || !Array.isArray(parsed.records)) continue;
+        let updated = false;
+        for (const rec of parsed.records as Array<Record<string, unknown>>) {
+          const tbl = String(rec.table ?? rec.id ?? "").split(".").pop()!.toLowerCase();
+          if (!Array.isArray(rec.fields)) continue;
+          for (const f of rec.fields as Array<Record<string, unknown>>) {
+            if (f.references) continue;
+            const col = String(f.name ?? f.id ?? "").toLowerCase();
+            const ref = fkByTableCol.get(`${tbl}|${col}`);
+            if (ref) {
+              f.references = ref;
+              updated = true;
+            }
+          }
+        }
+        if (updated) {
+          fs.writeFileSync(stPath, yaml.dump(parsed, { lineWidth: 120, noRefs: true }), "utf8");
+        }
+      }
     }
   }
 
@@ -244,7 +286,12 @@ function syncComponentStoresAndTopics(
   };
 }
 
-function linkSubscriptionsToTopicMessages(model: SpaceModel, comp: LoadedComponent, write: boolean): number {
+function linkSubscriptionsToTopicMessages(
+  model: SpaceModel,
+  sys: LoadedSystem,
+  comp: LoadedComponent,
+  write: boolean,
+): number {
   const contractsPath = path.join(comp.dir, "contracts.yaml");
   if (!fs.existsSync(contractsPath)) return 0;
   const parsed = yaml.load(fs.readFileSync(contractsPath, "utf8")) as ContractsFile | null;
@@ -253,13 +300,57 @@ function linkSubscriptionsToTopicMessages(model: SpaceModel, comp: LoadedCompone
   }
 
   let linked = 0;
+  const newlyCreatedMsgs: Array<{ slug: string; rawChannel: string }> = [];
+  const fallbackTopicSlug = `${comp.slug}-inbound-events`;
+
   const updatedSubs = parsed.subscriptions.map((sub) => {
     if (sub.message.startsWith("message:")) return sub;
     const resolved = findMessageIdByChannel(model, sub.message);
-    if (!resolved) return sub;
+    if (resolved) {
+      linked++;
+      return { ...sub, message: resolved };
+    }
+    // Auto-create canonical topic message entry so synced subscriptions never leave dangling unresolved_ref
+    const msgSlug = sub.message
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "") || "event";
+    newlyCreatedMsgs.push({ slug: msgSlug, rawChannel: sub.message });
     linked++;
-    return { ...sub, message: resolved };
+    return { ...sub, message: `message:${fallbackTopicSlug}/${msgSlug}` };
   });
+
+  if (write && newlyCreatedMsgs.length > 0) {
+    const topicPath = path.join(sys.dir, "topics", `${fallbackTopicSlug}.yaml`);
+    let doc: Record<string, unknown>;
+    if (fs.existsSync(topicPath)) {
+      const existing = yaml.load(fs.readFileSync(topicPath, "utf8")) as TopicFile | null;
+      doc = existing && typeof existing === "object" ? { ...existing } : {};
+    } else {
+      doc = {
+        id: fallbackTopicSlug,
+        name: `${comp.component.name} Inbound Events`,
+        form: "stream",
+        owner: comp.id,
+        messages: [],
+      };
+    }
+    const existingMsgs = Array.isArray(doc.messages) ? [...(doc.messages as Array<Record<string, unknown>>)] : [];
+    const seenIds = new Set(existingMsgs.map((m) => String(m.id ?? "").split("/").pop()));
+    for (const nm of newlyCreatedMsgs) {
+      if (seenIds.has(nm.slug)) continue;
+      seenIds.add(nm.slug);
+      existingMsgs.push({
+        id: nm.slug,
+        name: nm.rawChannel,
+        semantics: "event",
+        summary: `Subscribed channel ${nm.rawChannel}`,
+      });
+    }
+    doc.messages = existingMsgs;
+    fs.mkdirSync(path.dirname(topicPath), { recursive: true });
+    fs.writeFileSync(topicPath, yaml.dump(doc, { lineWidth: 120, noRefs: true }), "utf8");
+  }
 
   if (write && linked > 0) {
     const nextDoc = { ...parsed, subscriptions: updatedSubs };
@@ -316,7 +407,7 @@ export function syncComponentFromEvidence(
       break;
     }
   }
-  const subscriptions_linked = linkSubscriptionsToTopicMessages(postModel, postComp, write);
+  const subscriptions_linked = linkSubscriptionsToTopicMessages(postModel, targetSys, postComp, write);
 
   return {
     component_id: componentId,

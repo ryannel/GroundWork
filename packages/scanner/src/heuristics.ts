@@ -2,6 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import type { PackageRoot, SurfaceRecord } from "@groundwork/schema";
 import { indexSalesforceNamedCredentials, type SalesforceNamedCredentialInfo } from "./declarative.js";
+import {
+  extractCSharpClassColumnsAst,
+  extractCSharpEntityTablesAst,
+  extractJavaEntityTablesAst,
+  extractKotlinEntityTables,
+  extractPythonEntityTablesAst,
+} from "./orm-ast.js";
 import { resolvePackageRoot } from "./package-roots.js";
 import { extractAzureTimerSchedule, extractHangfireSchedule, extractSpringSchedule } from "./schedule-extract.js";
 
@@ -21,6 +28,7 @@ function isTestFile(relFile: string): boolean {
     lower.endsWith("tests.java") ||
     lower.endsWith("test.kt") ||
     lower.endsWith("tests.cs") ||
+    lower.endsWith("test.cs") ||
     lower.endsWith("test.cls") ||
     lower.endsWith("tests.cls") ||
     lower.endsWith("_test.cls") ||
@@ -745,6 +753,33 @@ function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string
   const urllibCallStart = /\burllib\.request\.(?:urlopen|Request)\s*\(/;
   const pyTableRx = /^\s*(?:__tablename__|db_table)\s*=\s*["']([^"']+)["']/;
 
+  // Tree-sitter Python AST extraction for SQLAlchemy / SQLModel entity columns, PKs, and FKs
+  const astPyTables = extractPythonEntityTablesAst(content);
+  const astPyTableNames = new Set<string>();
+  for (const tbl of astPyTables) {
+    astPyTableNames.add(tbl.table.toLowerCase());
+    surfaces.push({
+      surface_id: `table:${tbl.table}`,
+      kind: "table",
+      facet: "stores",
+      package_root: pkgRoot,
+      denominator: "source_heuristic",
+      extractor: "python-orm",
+      file: relFile,
+      lines: [tbl.line, tbl.line],
+      symbol: tbl.className,
+      details: {
+        table: tbl.table,
+        ...(tbl.columns.length > 0
+          ? {
+              columns: tbl.columns.map((c) => c.name),
+              column_defs: tbl.columns,
+            }
+          : {}),
+      },
+    });
+  }
+
   const resolveLocalUrl = (name: string, callLine: number): string | undefined => {
     const trimmed = name.trim();
     if (!/^[a-zA-Z_]\w*$/.test(trimmed)) return undefined;
@@ -912,9 +947,9 @@ function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string
       }
     }
 
-    // SQLAlchemy / Django ORM table declarations
+    // SQLAlchemy / Django ORM table declarations (Tree-sitter AST first; regex fallback only if AST missed it)
     const mPyTable = line.match(pyTableRx);
-    if (mPyTable?.[1]) {
+    if (mPyTable?.[1] && !astPyTableNames.has(mPyTable[1].toLowerCase())) {
       surfaces.push({
         surface_id: `table:${mPyTable[1]}`,
         kind: "table",
@@ -1686,6 +1721,38 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
   const okHttpBuilderStart = /\bnew\s+Request\.Builder\s*\(/;
   const apacheHttpStart = /\bnew\s+Http(Get|Post|Put|Patch|Delete)\s*\(/;
 
+  // Tree-sitter AST extraction for Java & Kotlin JPA / Spring Data entities (columns + PKs + FKs)
+  const astJavaTables = relFile.endsWith(".java")
+    ? extractJavaEntityTablesAst(content)
+    : relFile.endsWith(".kt")
+      ? extractKotlinEntityTables(content)
+      : [];
+  const astJavaTableNames = new Set<string>();
+  for (const tbl of astJavaTables) {
+    astJavaTableNames.add(tbl.table.toLowerCase());
+    surfaces.push({
+      surface_id: `table:${tbl.table}`,
+      kind: "table",
+      facet: "stores",
+      package_root: pkgRoot,
+      denominator: "source_heuristic",
+      extractor: "spring-data-entity",
+      file: relFile,
+      lines: [tbl.line, tbl.line],
+      symbol: tbl.className,
+      details: {
+        table: tbl.table,
+        ...(tbl.schema ? { schema: tbl.schema } : {}),
+        ...(tbl.columns.length > 0
+          ? {
+              columns: tbl.columns.map((c) => c.name),
+              column_defs: tbl.columns,
+            }
+          : {}),
+      },
+    });
+  }
+
   // Collect class-level string constants (e.g. `private static final String CHECK_PATH = "/check";`, Kotlin `const val`)
   const stringConsts = new Map<string, string>();
   for (const l of lines) {
@@ -1826,7 +1893,13 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
 
     const mGql = line.match(springGraphQl);
     if (mGql) {
-      const nextSig = lines.slice(i + 1, Math.min(i + 5, lines.length)).join(" ");
+      const nextSig = lines
+        .slice(i + 1, Math.min(i + 10, lines.length))
+        .filter((l) => {
+          const t = l.trim();
+          return t.length > 0 && !t.startsWith("@") && !t.startsWith("//") && !t.startsWith("*");
+        })
+        .join(" ");
       const fnName = nextSig.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/)?.[1] ?? mGql[1]!;
       surfaces.push({
         surface_id: `route:GRAPHQL:${fnName}`,
@@ -1929,7 +2002,7 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
     }
 
     const mTbl = line.match(jpaTable) ?? (/@(?:Table|Document|Container)\s*\(/.test(line) ? collectMultiLineExpr(lines, i, 4, false).match(jpaTable) : null);
-    if (mTbl) {
+    if (mTbl && !astJavaTableNames.has(mTbl[1]!.toLowerCase())) {
       surfaces.push({
         surface_id: `table:${mTbl[1]!}`,
         kind: "table",
@@ -2062,12 +2135,31 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
   const surfaces: SurfaceRecord[] = [];
   const seenLocal = new Set<string>();
 
-  // ── EF Core ModelSnapshot: authoritative current tables + columns ──────────
+  // ── EF Core ModelSnapshot: authoritative current tables + columns + PKs + FKs ──
   if (isModelSnapshot) {
-    const entityBlockRx = /modelBuilder\.Entity\(\s*"[^"]+"\s*,\s*b\s*=>\s*\{([\s\S]*?)^\s*\}\);/gm;
+    interface SnapshotCol {
+      name: string;
+      propName: string;
+      type: string;
+      required?: boolean;
+      primary_key?: boolean;
+      references?: string;
+    }
+    interface SnapshotEntity {
+      entityType: string;
+      table: string;
+      schema?: string;
+      lineNum: number;
+      columns: SnapshotCol[];
+      pkProps: string[];
+    }
+
+    const entitiesByType = new Map<string, SnapshotEntity>();
+    const entityBlockRx = /modelBuilder\.Entity\(\s*"([^"]+)"\s*,\s*b\s*=>\s*\{([\s\S]*?)^\s*\}\);/gm;
     let eb: RegExpExecArray | null;
     while ((eb = entityBlockRx.exec(content)) !== null) {
-      const block = eb[1]!;
+      const entityType = eb[1]!;
+      const block = eb[2]!;
       const tblMatch = block.match(/b\.ToTable\(\s*"([^"]+)"(?:\s*,\s*"([^"]+)")?/);
       if (!tblMatch) continue;
       const tbl = tblMatch[1]!;
@@ -2076,41 +2168,137 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
       if (seenLocal.has(key)) continue;
       seenLocal.add(key);
 
+      const pkProps: string[] = [];
+      const hasKeyMatch = block.match(/b\.HasKey\(([^)]+)\)/);
+      if (hasKeyMatch?.[1]) {
+        const keyStrRx = /"([^"]+)"/g;
+        let km: RegExpExecArray | null;
+        while ((km = keyStrRx.exec(hasKeyMatch[1])) !== null) {
+          pkProps.push(km[1]!);
+        }
+      }
+      const pkSet = new Set(pkProps.map((p) => p.toLowerCase()));
+
       const propRx = /b\.Property<([^>]+)>\(\s*"([^"]+)"\s*\)([\s\S]*?);/g;
-      const columnDefs: Array<{ name: string; type: string; required?: boolean }> = [];
+      const columnDefs: SnapshotCol[] = [];
       let pm: RegExpExecArray | null;
       while ((pm = propRx.exec(block)) !== null) {
         const clrType = pm[1]!.trim();
-        const colName = pm[2]!;
+        const propName = pm[2]!;
         const chain = pm[3]!;
         const colNameOverride = chain.match(/\.HasColumnName\(\s*"([^"]+)"\s*\)/)?.[1];
         const colTypeOverride = chain.match(/\.HasColumnType\(\s*"([^"]+)"\s*\)/)?.[1];
-        const required = chain.includes(".IsRequired()");
+        const isPk = pkSet.has(propName.toLowerCase());
+        const required = isPk || chain.includes(".IsRequired()");
         columnDefs.push({
-          name: colNameOverride ?? colName,
+          name: colNameOverride ?? propName,
+          propName,
           type: colTypeOverride ?? clrType.replace(/\?$/, ""),
           ...(required ? { required: true } : {}),
+          ...(isPk ? { primary_key: true } : {}),
         });
       }
       const lineNum = content.slice(0, eb.index).split("\n").length;
+      entitiesByType.set(entityType, {
+        entityType,
+        table: tbl,
+        schema: schemaName,
+        lineNum,
+        columns: columnDefs,
+        pkProps,
+      });
+    }
+
+    // Second pass: resolve EF Core HasOne(...).WithMany/WithOne(...).HasForeignKey(...) blocks
+    const relBlockRx = /modelBuilder\.Entity\(\s*"([^"]+)"\s*,\s*b\s*=>\s*\{([\s\S]*?)^\s*\}\);/gm;
+    let rb: RegExpExecArray | null;
+    while ((rb = relBlockRx.exec(content)) !== null) {
+      const dependentType = rb[1]!;
+      const block = rb[2]!;
+      if (!block.includes(".HasOne(")) continue;
+      const depEntity = entitiesByType.get(dependentType);
+      if (!depEntity) continue;
+
+      const hasOneRx = /b\.HasOne\(\s*"([^"]+)"[^;]*?\.HasForeignKey\(([^)]+)\)[^;]*;/g;
+      let hm: RegExpExecArray | null;
+      while ((hm = hasOneRx.exec(block)) !== null) {
+        const principalType = hm[1]!;
+        const fkArgsRaw = hm[2]!;
+        const principalEntity = entitiesByType.get(principalType);
+        const principalTable = principalEntity?.table ?? principalType.split(".").pop()!;
+        const principalPk = principalEntity?.columns.find((c) => c.primary_key)?.name ?? "id";
+
+        const fkArgs: string[] = [];
+        const argRx = /"([^"]+)"/g;
+        let am: RegExpExecArray | null;
+        while ((am = argRx.exec(fkArgsRaw)) !== null) {
+          fkArgs.push(am[1]!);
+        }
+        // In WithOne().HasForeignKey("Dependent.Type", "FkProp"), skip leading type arg
+        const fkProps =
+          fkArgs.length >= 2 && fkArgs[0]!.includes(".") ? fkArgs.slice(1) : fkArgs;
+        for (const fkProp of fkProps) {
+          const col = depEntity.columns.find(
+            (c) =>
+              c.propName.toLowerCase() === fkProp.toLowerCase() ||
+              c.name.toLowerCase() === fkProp.toLowerCase(),
+          );
+          if (col && !col.references) {
+            col.references = `${principalTable}.${principalPk}`;
+          }
+        }
+      }
+    }
+
+    for (const ent of entitiesByType.values()) {
+      const serializedCols = ent.columns.map(({ propName: _p, ...rest }) => rest);
       surfaces.push({
-        surface_id: `table:${tbl}`,
+        surface_id: `table:${ent.table}`,
         kind: "table",
         facet: "stores",
         package_root: pkgRoot,
         denominator: "declarative_spec",
         extractor: "efcore-snapshot",
         file: relFile,
-        lines: [lineNum, lineNum],
+        lines: [ent.lineNum, ent.lineNum],
         details: {
-          table: tbl,
-          ...(schemaName ? { schema: schemaName } : {}),
-          columns: columnDefs.map((c) => c.name),
-          column_defs: columnDefs,
+          table: ent.table,
+          ...(ent.schema ? { schema: ent.schema } : {}),
+          columns: serializedCols.map((c) => c.name),
+          column_defs: serializedCols,
         },
       });
     }
     return surfaces;
+  }
+
+  // ── Tree-sitter AST extraction for C# [Table("...")] entity classes (columns + PKs + FKs) ──
+  const astCsTables = extractCSharpEntityTablesAst(content);
+  for (const tbl of astCsTables) {
+    const key = `table:${tbl.table.toLowerCase()}`;
+    if (seenLocal.has(key)) continue;
+    seenLocal.add(key);
+    surfaces.push({
+      surface_id: `table:${tbl.table}`,
+      kind: "table",
+      facet: "stores",
+      package_root: pkgRoot,
+      denominator: "source_heuristic",
+      extractor: "efcore-entity",
+      file: relFile,
+      lines: [tbl.line, tbl.line],
+      symbol: tbl.className,
+      details: {
+        table: tbl.table,
+        ...(tbl.schema ? { schema: tbl.schema } : {}),
+        ...(tbl.columns.length > 0
+          ? {
+              columns: tbl.columns.map((c) => c.name),
+              column_defs: tbl.columns,
+            }
+          : {}),
+      },
+    });
   }
 
   const routeAttrMatch = content.match(/\[Route\(\s*"([^"]+)"\s*\)\]/);
@@ -2159,9 +2347,14 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
   // Messaging: Confluent.Kafka, MassTransit, WolverineFx, Azure Service Bus, RabbitMQ, CAP, NServiceBus, Azure Functions
   const kafkaProduce = /\.Produce(?:Async)?\(\s*"([a-zA-Z0-9_.-]+)"/;
   const kafkaSubscribe = /\.Subscribe\(\s*"([a-zA-Z0-9_.-]+)"/;
+  // Custom Kafka consumer wrappers: MessageConsumerBase<TKey, TMsg>, DynamicMessageConsumerBase, *KafkaConsumerBase, IKafkaConsumer, IMessageConsumer
+  const csharpCustomKafkaConsumer =
+    /\bclass\s+([A-Za-z0-9_]+)\s*:[^{]*\b((?:Dynamic)?(?:Message|Kafka)ConsumerBase|I(?:Kafka|Message)Consumer)\b(?:<([^>]+)>)?/;
   const wolverineKafkaSub = /\.ListenToKafkaTopic\(\s*(?:"([a-zA-Z0-9_.-]+)"|([A-Za-z_][A-Za-z0-9_.]*))/;
   const wolverineKafkaPub = /\.ToKafkaTopic\(\s*(?:"([a-zA-Z0-9_.-]+)"|([A-Za-z_][A-Za-z0-9_.]*))/;
   const massTransitConsumer = /:\s*[^{]*\b(?:IConsumer|IHandleMessages)<([A-Za-z0-9_.]+)>/;
+  const hasCSharpGraphQLClient = /\b(?:GraphQLHttpClient|IGraphQLClient|GraphQL\.Client)\b/.test(content);
+  const csharpGraphQLSend = /\.Send(Query|Mutation)Async(?:<([A-Za-z0-9_.?]+)>)?\s*\(/;
   const massTransitPublish = /\.Publish(?:<([A-Za-z0-9_.]+)>)?\(\s*(?:new\s+([A-Za-z0-9_.]+)\b)?/;
   const serviceBusSender = /\.CreateSender\(\s*"([a-zA-Z0-9_.-]+)"/;
   const serviceBusSub = /(?:\.CreateProcessor|\[ServiceBusTrigger)\(\s*(?:(?:queueName|topicName)\s*:\s*)?"([a-zA-Z0-9_.-]+)"/;
@@ -2207,10 +2400,26 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
       const method = mAsp[1]!.toUpperCase();
       const actionPath = mAsp[2] ?? "";
       // Leading "/" or "~/" in ASP.NET Core overrides the controller-level [Route] prefix
-      const routePath =
+      let routePath =
         actionPath.startsWith("/") || actionPath.startsWith("~/")
           ? actionPath.replace(/^~/, "")
           : joinPaths(ctrlPrefix, actionPath);
+      if (/\[action\]/i.test(routePath)) {
+        const nextSig = lines
+          .slice(i + 1, Math.min(i + 12, lines.length))
+          .filter((l) => {
+            const t = l.trim();
+            return t.length > 0 && !t.startsWith("[") && !t.startsWith("//") && !t.startsWith("///");
+          })
+          .join(" ");
+        const actionMatch = nextSig.match(
+          /\b(?:public|private|protected|internal|async|virtual|override|static|sealed|new)\s+(?:[\w<>,?.\[\]\s]+?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*\(/,
+        ) ?? nextSig.match(/\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*\(/);
+        const actionName = actionMatch?.[1];
+        if (actionName && !/^(if|for|while|switch|catch|return|new|await)$/i.test(actionName)) {
+          routePath = routePath.replace(/\[action\]/gi, actionName);
+        }
+      }
       surfaces.push({
         surface_id: `route:${method}:${routePath}`,
         kind: "route",
@@ -2469,6 +2678,62 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
         lines: [i + 1, i + 1],
         details: { channel: mKs[1]! },
       });
+    }
+    const mCustomKafka = line.match(csharpCustomKafkaConsumer);
+    if (mCustomKafka) {
+      const className = mCustomKafka[1]!;
+      const baseName = mCustomKafka[2]!;
+      const genericArgs = mCustomKafka[3]
+        ?.split(",")
+        .map((a) => a.trim())
+        .filter(Boolean);
+      const msgType = genericArgs && genericArgs.length > 0 ? genericArgs[genericArgs.length - 1]!.split(".").pop() : undefined;
+      pushUnique({
+        surface_id: `subscription:consumer:${className}`,
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "csharp-kafka-consumer",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        symbol: className,
+        details: {
+          consumer_class: className,
+          base_class: baseName,
+          ...(msgType ? { message_type: msgType } : {}),
+          channel_source: "config",
+          dynamic: true,
+        },
+      });
+    }
+    if (hasCSharpGraphQLClient) {
+      const mGql = line.match(csharpGraphQLSend);
+      if (mGql) {
+        const opKind = mGql[1]!.toLowerCase();
+        const rawRespType = mGql[2]?.replace(/\?$/, "").split(".").pop();
+        const respType = rawRespType && !/^[A-Z]$/.test(rawRespType) ? rawRespType : undefined;
+        const opLabel = respType ?? `${path.basename(relFile, ".cs")}:${opKind}:${i + 1}`;
+        pushUnique({
+          surface_id: `outbound:GRAPHQL:${opKind}:${opLabel}`,
+          kind: "outbound_call",
+          facet: "outbound_calls",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "csharp-graphql-client",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          ...(respType ? { symbol: respType } : {}),
+          details: {
+            method: "POST",
+            protocol: "graphql",
+            operation_kind: opKind,
+            ...(respType ? { response_type: respType } : {}),
+            client_kind: "graphql-client",
+            dynamic: true,
+          },
+        });
+      }
     }
     const mWolvSub = line.match(wolverineKafkaSub);
     if (mWolvSub) {
@@ -3227,31 +3492,125 @@ export function extractHeuristicSurfaces(
     }
   }
 
-  // If a package root has an authoritative EF Core ModelSnapshot, suppress fallback DbSet<T>
-  // property-name tables in that package root. For efcore-entity (explicit ToTable), only suppress
-  // a DbSet<T> when a matching normalized table name already exists in the same package root.
+  // 1. Cross-file Tree-sitter AST enrichment for column-less EF Core `DbSet<Entity>` tables
+  const hasCols = (s: SurfaceRecord) => {
+    const cd = s.details?.column_defs;
+    const c = s.details?.columns;
+    return (Array.isArray(cd) && cd.length > 0) || (Array.isArray(c) && c.length > 0);
+  };
+  const neededCsEntities = new Set<string>();
+  for (const s of surfaces) {
+    if (s.kind === "table" && s.extractor === "efcore-dbset" && !hasCols(s)) {
+      const ent = typeof s.details?.entity === "string" ? s.details.entity.replace(/^.*\./, "").trim() : "";
+      if (ent) neededCsEntities.add(ent);
+    }
+  }
+  if (neededCsEntities.size > 0) {
+    const resolvedByClass = new Map<string, ReturnType<typeof extractCSharpClassColumnsAst> extends Map<string, infer V> ? V : never>();
+    const definedClasses = new Set<string>();
+    for (const absFile of allFiles) {
+      if (!absFile.endsWith(".cs")) continue;
+      const relFile = path.relative(repoDir, absFile);
+      if (isTestFile(relFile)) continue;
+      let content: string | undefined;
+      try {
+        content = readFile ? readFile(absFile) : fs.readFileSync(absFile, "utf8");
+      } catch {
+        content = undefined;
+      }
+      if (!content) continue;
+      let hasCandidate = false;
+      for (const name of neededCsEntities) {
+        if (content.includes(name)) {
+          if (new RegExp(`\\b(?:class|record|struct)\\s+${name}\\b`).test(content)) {
+            definedClasses.add(name);
+          }
+          if (!resolvedByClass.has(name)) {
+            hasCandidate = true;
+          }
+        }
+      }
+      if (!hasCandidate) continue;
+      const extracted = extractCSharpClassColumnsAst(content, neededCsEntities);
+      for (const [clsName, cols] of extracted) {
+        if (!resolvedByClass.has(clsName)) resolvedByClass.set(clsName, cols);
+      }
+    }
+    for (let idx = 0; idx < surfaces.length; idx++) {
+      const s = surfaces[idx]!;
+      if (s.kind === "table" && s.extractor === "efcore-dbset" && !hasCols(s)) {
+        const ent = typeof s.details?.entity === "string" ? s.details.entity.replace(/^.*\./, "").trim() : "";
+        const cols = ent ? resolvedByClass.get(ent) : undefined;
+        if (cols && cols.length > 0) {
+          surfaces[idx] = {
+            ...s,
+            symbol: s.symbol ?? ent,
+            details: {
+              ...(s.details ?? {}),
+              columns: cols.map((c) => c.name),
+              column_defs: cols,
+            },
+          };
+        } else if (ent && !definedClasses.has(ent)) {
+          // Entity class is imported from an external package (e.g. NuGet) not present in this repo
+          surfaces[idx] = {
+            ...s,
+            symbol: s.symbol ?? ent,
+            details: {
+              ...(s.details ?? {}),
+              external_entity: true,
+            },
+          };
+        }
+      }
+    }
+  }
+
+  // 2. If a package root has an authoritative EF Core ModelSnapshot, suppress fallback DbSet<T>
+  // property-name tables in that package root. Also suppress column-less efcore-entity / efcore-dbset
+  // stubs whenever a richer table surface with column_defs exists for the same normalized (or singular/plural)
+  // table name in the repo.
   const pkgsWithEfSnapshot = new Set(
     surfaces
       .filter((s) => s.kind === "table" && s.extractor === "efcore-snapshot")
       .map((s) => s.package_root),
   );
-  const normTbl = (name: string) => name.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const normTbl = (name: string) => name.toLowerCase().replace(/^[^.]+\./, "").replace(/[^a-z0-9]/g, "");
+  const singularize = (n: string) =>
+    n.endsWith("ies") ? `${n.slice(0, -3)}y` : n.endsWith("ses") ? n.slice(0, -2) : n.endsWith("s") && n.length > 3 ? n.slice(0, -1) : n;
   const entityTablesByPkg = new Map<string, Set<string>>();
+  const richTablesGlobal = new Set<string>();
   for (const s of surfaces) {
-    if (s.kind === "table" && s.extractor === "efcore-entity") {
+    if (s.kind !== "table") continue;
+    const rawName = String(s.details?.table ?? s.surface_id.replace(/^table:/, ""));
+    const n = normTbl(rawName);
+    if (s.extractor === "efcore-entity") {
       const set = entityTablesByPkg.get(s.package_root) ?? new Set<string>();
-      set.add(normTbl(String(s.details?.table ?? s.surface_id.replace(/^table:/, ""))));
+      set.add(n);
       entityTablesByPkg.set(s.package_root, set);
     }
+    if (hasCols(s)) {
+      richTablesGlobal.add(n);
+      richTablesGlobal.add(singularize(n));
+    }
   }
-  if (pkgsWithEfSnapshot.size > 0 || entityTablesByPkg.size > 0) {
-    return surfaces.filter((s) => {
-      if (s.kind !== "table" || s.extractor !== "efcore-dbset") return true;
-      if (pkgsWithEfSnapshot.has(s.package_root)) return false;
-      const pkgSet = entityTablesByPkg.get(s.package_root);
-      if (pkgSet && pkgSet.has(normTbl(String(s.details?.table ?? s.surface_id.replace(/^table:/, ""))))) return false;
+  if (pkgsWithEfSnapshot.size > 0 || entityTablesByPkg.size > 0 || richTablesGlobal.size > 0) {
+    const filtered = surfaces.filter((s) => {
+      if (s.kind !== "table") return true;
+      const rawName = String(s.details?.table ?? s.surface_id.replace(/^table:/, ""));
+      const n = normTbl(rawName);
+      if (s.extractor === "efcore-dbset") {
+        if (pkgsWithEfSnapshot.has(s.package_root)) return false;
+        const pkgSet = entityTablesByPkg.get(s.package_root);
+        if (pkgSet && pkgSet.has(n)) return false;
+        if (!hasCols(s) && (richTablesGlobal.has(n) || richTablesGlobal.has(singularize(n)))) return false;
+      } else if (s.extractor === "efcore-entity" && !hasCols(s)) {
+        if (richTablesGlobal.has(n) || richTablesGlobal.has(singularize(n))) return false;
+      }
       return true;
     });
+    surfaces.length = 0;
+    surfaces.push(...filtered);
   }
 
   return surfaces;

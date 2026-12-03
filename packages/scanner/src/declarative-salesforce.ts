@@ -95,6 +95,60 @@ export function extractSalesforceMetadataSurfaces(
       ];
     }
 
+    // Read sibling fields/*.field-meta.xml (SFDX / Gearset layout) for columns and Lookup/MasterDetail FKs
+    const columnDefs: Array<{ name: string; type: string; required?: boolean; primary_key?: boolean; references?: string }> = [];
+    const fieldsDir = path.join(path.dirname(absFile), "fields");
+    if (fs.existsSync(fieldsDir)) {
+      try {
+        const fieldFiles = fs.readdirSync(fieldsDir).filter((f) => f.endsWith(".field-meta.xml")).sort();
+        for (const ff of fieldFiles.slice(0, 150)) {
+          try {
+            const fRaw = fs.readFileSync(path.join(fieldsDir, ff), "utf8");
+            const fName = extractXmlTag(fRaw, "fullName") ?? ff.replace(/\.field-meta\.xml$/i, "");
+            const fType = extractXmlTag(fRaw, "type") ?? "Text";
+            const fReq = extractXmlTag(fRaw, "required")?.toLowerCase() === "true";
+            const refTo = extractXmlTag(fRaw, "referenceTo");
+            columnDefs.push({
+              name: fName,
+              type: fType,
+              ...(fReq ? { required: true } : {}),
+              ...(refTo ? { references: `${refTo}.Id` } : {}),
+            });
+          } catch {
+            // ignore unreadable field xml
+          }
+        }
+      } catch {
+        // ignore unreadable fields dir
+      }
+    }
+    // Also check inline <fields> blocks (classic Metadata API .object format)
+    if (columnDefs.length === 0 && raw.includes("<fields>")) {
+      const fieldBlockRx = /<fields>([\s\S]*?)<\/fields>/gi;
+      let fm: RegExpExecArray | null;
+      while ((fm = fieldBlockRx.exec(raw)) !== null && columnDefs.length < 150) {
+        const blk = fm[1]!;
+        const fName = extractXmlTag(blk, "fullName");
+        if (!fName) continue;
+        const fType = extractXmlTag(blk, "type") ?? "Text";
+        const fReq = extractXmlTag(blk, "required")?.toLowerCase() === "true";
+        const refTo = extractXmlTag(blk, "referenceTo");
+        columnDefs.push({
+          name: fName,
+          type: fType,
+          ...(fReq ? { required: true } : {}),
+          ...(refTo ? { references: `${refTo}.Id` } : {}),
+        });
+      }
+    }
+    if (columnDefs.length === 0) {
+      // Standard Salesforce SObjects always carry Id + Name system fields even when only overrides exist in source
+      columnDefs.push(
+        { name: "Id", type: "Id", required: true, primary_key: true },
+        { name: "Name", type: "Text" },
+      );
+    }
+
     return [
       {
         surface_id: `table:${objName}`,
@@ -109,6 +163,8 @@ export function extractSalesforceMetadataSurfaces(
           table: objName,
           ...(label ? { label } : {}),
           ...(description ? { summary: description.slice(0, 200) } : {}),
+          columns: columnDefs.map((c) => c.name),
+          column_defs: columnDefs,
         },
       },
     ];
@@ -139,6 +195,8 @@ export function extractSalesforceMetadataSurfaces(
           table: setName,
           ...(masterLabel ? { label: masterLabel } : {}),
           ...(values.length > 0 ? { values: values.slice(0, 50) } : {}),
+          columns: ["value"],
+          column_defs: [{ name: "value", type: "Picklist", required: true, primary_key: true }],
         },
       },
     ];
@@ -331,6 +389,10 @@ export function extractSalesforceCustomMetadataSummaries(
     for (const [f, vals] of grp.fieldValues.entries()) {
       if (vals.size > 0) configValues[f] = [...vals].sort();
     }
+    const sortedFields = [...grp.fields].sort();
+    const colDefs = sortedFields.length > 0
+      ? sortedFields.map((f) => ({ name: f, type: "Metadata" }))
+      : [{ name: "DeveloperName", type: "Text", required: true, primary_key: true }, { name: "Label", type: "Text" }];
     surfaces.push({
       surface_id: `table:mdt:${typeName}`,
       kind: "table",
@@ -344,7 +406,9 @@ export function extractSalesforceCustomMetadataSummaries(
         table: `${typeName}__mdt`,
         store_kind: "custom_metadata",
         record_count: grp.recordCount,
-        fields: [...grp.fields].sort(),
+        fields: sortedFields,
+        columns: colDefs.map((c) => c.name),
+        column_defs: colDefs,
         sample_records: grp.sampleRecords,
         ...(Object.keys(configValues).length > 0 ? { config_values: configValues } : {}),
       },

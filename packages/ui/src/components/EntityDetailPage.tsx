@@ -521,8 +521,8 @@ export function EntityDetailPage({
                           onClick={() => {
                             const firstKey = g.endpoints[0]?.key;
                             setSelectedEndpoint(firstKey);
-                            setTab("api");
-                            onRoutePatch?.({ tab: "api", endpoint: firstKey });
+                            setTab("entrypoints");
+                            onRoutePatch?.({ tab: "entrypoints", endpoint: firstKey });
                           }}
                           title={`Jump to ${g.name} endpoints in API Reference`}
                         >
@@ -884,9 +884,16 @@ export function EntityDetailPage({
     const { sys, topic } = topicMatch;
     const publishers = space.edges.filter((e) => e.to === topic.id && e.kind === "publish");
     const consumers = space.edges.filter((e) => e.from === topic.id && e.kind === "consume");
+    const ownerComp = sys?.components.find((c) => c.id === topic.owner);
+    const sysRepoKeys = new Set(Object.values(sys?.system.homes ?? {}).map((h) => h.repo));
+    const scopedTopicSurfaces = ownerComp && sys
+      ? getComponentScannedSurfaces(space, sys, ownerComp)
+      : sysRepoKeys.size > 0
+        ? getAllScannedSurfaces(space).filter((s) => s.repo_name !== undefined && sysRepoKeys.has(s.repo_name))
+        : [];
     const scannedChannels = [
       ...new Map(
-        getAllScannedSurfaces(space)
+        scopedTopicSurfaces
           .filter((s) => s.kind === "topic" || s.kind === "subscription")
           .map((s) => [s.surface_id, s]),
       ).values(),
@@ -1139,7 +1146,7 @@ export function EntityDetailPage({
                 <div className="section-title">Known API Contracts</div>
                 <EntrypointsExplorer
                   interfaces={interfaces}
-                  schemas={[]}
+                  schemas={externalMatch?.contracts.schemas ?? systemMatch?.stub_contracts?.schemas ?? []}
                   diffByEntity={diffMap}
                   selectedEntryKey={selectedEndpoint}
                   onSelectEntry={(key) => {

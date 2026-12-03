@@ -26,6 +26,25 @@ export interface ViewportFocusTarget {
   readonly zoom?: number;
   /** When true, pan only if the target box is clipped outside the visible viewport (preserves zoom). */
   readonly onlyIfOffscreen?: boolean;
+  /**
+   * Keep a toggled node spatially anchored across a layout change:
+   * compensates pan by (oldX - newX, oldY - newY) at the current zoom, then
+   * gently nudges pan (and zooms out only if the box exceeds the viewport) so
+   * the expanded/collapsed node stays comfortably visible.
+   */
+  readonly anchor?: {
+    readonly oldX: number;
+    readonly oldY: number;
+    readonly newX: number;
+    readonly newY: number;
+    readonly ensureVisible?: boolean;
+  };
+  /** Smoothly animate the viewport transition (default false for instant jump). */
+  readonly animate?: boolean;
+  /** Optional shared performance.now() start timestamp to stay in lockstep with layout tweens. */
+  readonly startedAt?: number;
+  /** Animation duration in ms (default 280). */
+  readonly durationMs?: number;
   readonly seq: number;
 }
 
@@ -119,6 +138,16 @@ export function InteractiveViewport({
 
   // Ref updated synchronously on every gesture so rapid 120Hz trackpad/wheel events never read stale state
   const transformRef = useRef({ x: 32, y: 32, zoom: 1 });
+  const cameraAnimRafRef = useRef<number | null>(null);
+
+  const cancelCameraAnim = useCallback(() => {
+    if (cameraAnimRafRef.current !== null) {
+      cancelAnimationFrame(cameraAnimRafRef.current);
+      cameraAnimRafRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => cancelCameraAnim, [cancelCameraAnim]);
 
   const commitView = useCallback(
     (next: { x: number; y: number; zoom: number }) => {
@@ -128,6 +157,47 @@ export function InteractiveViewport({
       if (zoomChanged) onZoomChange?.(next.zoom);
     },
     [onZoomChange],
+  );
+
+  const animateViewTo = useCallback(
+    (
+      target: { x: number; y: number; zoom: number },
+      options?: { durationMs?: number; startedAt?: number },
+    ) => {
+      cancelCameraAnim();
+      const start = { ...transformRef.current };
+      const prefersReduced =
+        typeof window !== "undefined" &&
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      const durationMs = options?.durationMs ?? 280;
+      const dist = Math.hypot(target.x - start.x, target.y - start.y);
+      const zoomDelta = Math.abs(target.zoom - start.zoom);
+
+      if (prefersReduced || durationMs <= 0 || (dist < 0.75 && zoomDelta < 0.0015)) {
+        commitView(target);
+        return;
+      }
+
+      const startTime = options?.startedAt ?? performance.now();
+      const step = (now: number) => {
+        const rawT = Math.max(0, Math.min(1, (now - startTime) / durationMs));
+        const eased = 1 - Math.pow(1 - rawT, 3); // easeOutCubic
+        if (rawT >= 1) {
+          cameraAnimRafRef.current = null;
+          commitView(target);
+          return;
+        }
+        commitView({
+          x: start.x + (target.x - start.x) * eased,
+          y: start.y + (target.y - start.y) * eased,
+          zoom: start.zoom + (target.zoom - start.zoom) * eased,
+        });
+        cameraAnimRafRef.current = requestAnimationFrame(step);
+      };
+      cameraAnimRafRef.current = requestAnimationFrame(step);
+    },
+    [cancelCameraAnim, commitView],
   );
 
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -140,6 +210,7 @@ export function InteractiveViewport({
 
   const zoomAroundPoint = useCallback(
     (clientX: number, clientY: number, targetZoom: number) => {
+      cancelCameraAnim();
       const el = containerRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
@@ -152,28 +223,36 @@ export function InteractiveViewport({
       const nextY = py - (py - cur.y) * ratio;
       commitView({ x: nextX, y: nextY, zoom: nextZoom });
     },
-    [clampZoom, commitView],
+    [cancelCameraAnim, clampZoom, commitView],
   );
 
   const hasLegend = Boolean(legend);
 
-  const fitToView = useCallback(() => {
-    const el = containerRef.current;
-    if (!el || bounds.width <= 0 || bounds.height <= 0) return;
-    const rect = el.getBoundingClientRect();
-    const viewW = rect.width || 960;
-    const viewH = rect.height || 540;
-    const padX = 40;
-    const padTop = 64;
-    const padBottom = hasLegend ? 56 : 36;
-    const availW = Math.max(160, viewW - padX * 2);
-    const availH = Math.max(160, viewH - padTop - padBottom);
-    const scale = Math.max(minZoom, Math.min(maxFitZoom, Math.min(availW / bounds.width, availH / bounds.height)));
-    const nextZoom = +scale.toFixed(3);
-    const nextX = Math.round((viewW - bounds.width * nextZoom) / 2 - bounds.minX * nextZoom);
-    const nextY = Math.round(padTop + (availH - bounds.height * nextZoom) / 2 - bounds.minY * nextZoom);
-    commitView({ x: nextX, y: nextY, zoom: nextZoom });
-  }, [bounds.minX, bounds.minY, bounds.width, bounds.height, hasLegend, maxFitZoom, minZoom, commitView]);
+  const fitToView = useCallback(
+    (animate = false) => {
+      cancelCameraAnim();
+      const el = containerRef.current;
+      if (!el || bounds.width <= 0 || bounds.height <= 0) return;
+      const rect = el.getBoundingClientRect();
+      const viewW = rect.width || 960;
+      const viewH = rect.height || 540;
+      const padX = 40;
+      const padTop = 64;
+      const padBottom = hasLegend ? 56 : 36;
+      const availW = Math.max(160, viewW - padX * 2);
+      const availH = Math.max(160, viewH - padTop - padBottom);
+      const scale = Math.max(minZoom, Math.min(maxFitZoom, Math.min(availW / bounds.width, availH / bounds.height)));
+      const nextZoom = +scale.toFixed(3);
+      const nextX = Math.round((viewW - bounds.width * nextZoom) / 2 - bounds.minX * nextZoom);
+      const nextY = Math.round(padTop + (availH - bounds.height * nextZoom) / 2 - bounds.minY * nextZoom);
+      if (animate) {
+        animateViewTo({ x: nextX, y: nextY, zoom: nextZoom });
+      } else {
+        commitView({ x: nextX, y: nextY, zoom: nextZoom });
+      }
+    },
+    [bounds.minX, bounds.minY, bounds.width, bounds.height, hasLegend, maxFitZoom, minZoom, cancelCameraAnim, animateViewTo, commitView],
+  );
 
   const fitToViewRef = useRef(fitToView);
   fitToViewRef.current = fitToView;
@@ -208,6 +287,7 @@ export function InteractiveViewport({
 
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      cancelCameraAnim();
       onPanOrZoomRef.current?.();
       // macOS trackpad pinch sends wheel events with ctrlKey === true!
       // Cmd/Ctrl + mouse wheel also zooms around cursor.
@@ -229,6 +309,7 @@ export function InteractiveViewport({
     let gestureBaseZoom = 1;
     const onGestureStart = (e: Event) => {
       e.preventDefault();
+      cancelCameraAnim();
       gestureBaseZoom = transformRef.current.zoom;
     };
     const onGestureChange = (e: Event) => {
@@ -255,7 +336,7 @@ export function InteractiveViewport({
       el.removeEventListener("gesturechange", onGestureChange);
       el.removeEventListener("gestureend", onGestureEnd);
     };
-  }, [zoomAroundPoint, commitView, isFullscreen]);
+  }, [cancelCameraAnim, zoomAroundPoint, commitView, isFullscreen]);
 
   // Pointer events: unified Mouse drag + Touch 1-finger pan + Touch 2-finger pinch!
   const handlePointerDown = (e: React.PointerEvent) => {
@@ -264,6 +345,7 @@ export function InteractiveViewport({
     }
     if (e.pointerType === "mouse" && e.button !== 0) return;
 
+    cancelCameraAnim();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
@@ -375,16 +457,74 @@ export function InteractiveViewport({
     zoomAroundPoint(rect.left + rect.width / 2, rect.top + rect.height / 2, transformRef.current.zoom + delta);
   };
 
-  // Pan/zoom smoothly to an explicit focusTarget (e.g. Quick Filter jump or keeping selected card visible when Inspector opens)
+  // Track the last applied focusTarget.seq so dependency changes never re-apply a stale focusTarget and jump the camera
+  const lastAppliedFocusSeqRef = useRef<number | null>(null);
+
+  // Pan/zoom smoothly to an explicit focusTarget (e.g. anchored expand/collapse, Quick Filter jump, or keeping selected card visible when Inspector opens)
   useEffect(() => {
     if (!focusTarget) return;
-    const raf = requestAnimationFrame(() => {
+    if (lastAppliedFocusSeqRef.current === focusTarget.seq) return;
+    lastAppliedFocusSeqRef.current = focusTarget.seq;
+
+    const applyFocus = () => {
       const el = containerRef.current;
       if (!el) return;
       const rect = el.getBoundingClientRect();
       const viewW = rect.width || 960;
       const viewH = rect.height || 540;
       const cur = transformRef.current;
+      const padX = 32;
+      const padTop = 64;
+      const padBottom = hasLegend ? 56 : 44;
+
+      const applyView = (next: { x: number; y: number; zoom: number }) => {
+        if (focusTarget.animate) {
+          animateViewTo(next, {
+            durationMs: focusTarget.durationMs,
+            startedAt: focusTarget.startedAt,
+          });
+        } else {
+          cancelCameraAnim();
+          commitView(next);
+        }
+      };
+
+      if (focusTarget.anchor) {
+        const { oldX, oldY, newX, newY, ensureVisible } = focusTarget.anchor;
+        const anchoredX = cur.x + (oldX - newX) * cur.zoom;
+        const anchoredY = cur.y + (oldY - newY) * cur.zoom;
+        let next = { x: anchoredX, y: anchoredY, zoom: cur.zoom };
+
+        if (ensureVisible) {
+          const w = focusTarget.width ?? 0;
+          const h = focusTarget.height ?? 0;
+          const availW = Math.max(160, viewW - padX * 2);
+          const availH = Math.max(160, viewH - padTop - padBottom);
+          if (w > 0 && h > 0 && (w * cur.zoom > availW || h * cur.zoom > availH)) {
+            const fitZoom = clampZoom(Math.min(cur.zoom, availW / w, availH / h));
+            next = {
+              x: (viewW - w * fitZoom) / 2 - focusTarget.x * fitZoom,
+              y: padTop + (availH - h * fitZoom) / 2 - focusTarget.y * fitZoom,
+              zoom: fitZoom,
+            };
+          } else {
+            const left = focusTarget.x * cur.zoom + anchoredX;
+            const right = (focusTarget.x + w) * cur.zoom + anchoredX;
+            const top = focusTarget.y * cur.zoom + anchoredY;
+            const bottom = (focusTarget.y + h) * cur.zoom + anchoredY;
+            let dx = 0;
+            let dy = 0;
+            if (right > viewW - padX) dx = viewW - padX - right;
+            else if (left < padX) dx = padX - left;
+            if (bottom > viewH - padBottom) dy = viewH - padBottom - bottom;
+            else if (top < padTop) dy = padTop - top;
+            next = { x: anchoredX + dx, y: anchoredY + dy, zoom: cur.zoom };
+          }
+        }
+        applyView(next);
+        return;
+      }
+
       if (focusTarget.onlyIfOffscreen) {
         const w = focusTarget.width ?? 0;
         const h = focusTarget.height ?? 0;
@@ -392,9 +532,6 @@ export function InteractiveViewport({
         const right = (focusTarget.x + w) * cur.zoom + cur.x;
         const top = focusTarget.y * cur.zoom + cur.y;
         const bottom = (focusTarget.y + h) * cur.zoom + cur.y;
-        const padX = 28;
-        const padTop = 64;
-        const padBottom = 48;
         let dx = 0;
         let dy = 0;
         if (right > viewW - padX) dx = viewW - padX - right;
@@ -402,19 +539,32 @@ export function InteractiveViewport({
         if (bottom > viewH - padBottom) dy = viewH - padBottom - bottom;
         else if (top < padTop) dy = padTop - top;
         if (dx !== 0 || dy !== 0) {
-          commitView({ x: Math.round(cur.x + dx), y: Math.round(cur.y + dy), zoom: cur.zoom });
+          applyView({ x: Math.round(cur.x + dx), y: Math.round(cur.y + dy), zoom: cur.zoom });
         }
         return;
       }
-      const nextZoom = clampZoom(focusTarget.zoom ?? Math.max(cur.zoom, 0.85));
-      const cx = focusTarget.x + (focusTarget.width ?? 0) / 2;
-      const cy = focusTarget.y + (focusTarget.height ?? 0) / 2;
+
+      const w = focusTarget.width ?? 0;
+      const h = focusTarget.height ?? 0;
+      const availW = Math.max(160, viewW - padX * 2);
+      const availH = Math.max(160, viewH - padTop - padBottom);
+      const maxBoxZoom = w > 0 && h > 0 ? Math.min(availW / w, availH / h) : maxZoom;
+      const desiredZoom = focusTarget.zoom ?? Math.max(cur.zoom, 0.88);
+      const nextZoom = clampZoom(Math.min(desiredZoom, Math.max(minZoom, maxBoxZoom)));
+      const cx = focusTarget.x + w / 2;
+      const cy = focusTarget.y + h / 2;
       const nextX = Math.round(viewW / 2 - cx * nextZoom);
-      const nextY = Math.round(viewH / 2 - cy * nextZoom);
-      commitView({ x: nextX, y: nextY, zoom: nextZoom });
-    });
+      const nextY = Math.round(padTop + availH / 2 - cy * nextZoom);
+      applyView({ x: nextX, y: nextY, zoom: nextZoom });
+    };
+
+    if (focusTarget.anchor) {
+      applyFocus();
+      return;
+    }
+    const raf = requestAnimationFrame(applyFocus);
     return () => cancelAnimationFrame(raf);
-  }, [focusTarget, clampZoom, commitView]);
+  }, [focusTarget, hasLegend, clampZoom, animateViewTo, cancelCameraAnim, commitView]);
 
   // Interactive Minimap (bottom-right) for spatial orientation on large graphs
   const minimapW = 168;
@@ -438,6 +588,7 @@ export function InteractiveViewport({
 
   const panFromMinimapEvent = useCallback(
     (e: React.PointerEvent<SVGSVGElement>) => {
+      cancelCameraAnim();
       const el = containerRef.current;
       if (!el || bounds.width <= 0 || bounds.height <= 0) return;
       const mmRect = e.currentTarget.getBoundingClientRect();
@@ -455,7 +606,7 @@ export function InteractiveViewport({
         zoom: cur.zoom,
       });
     },
-    [bounds.minX, bounds.minY, bounds.width, bounds.height, commitView],
+    [bounds.minX, bounds.minY, bounds.width, bounds.height, cancelCameraAnim, commitView],
   );
 
   const viewportBody = (
@@ -474,7 +625,7 @@ export function InteractiveViewport({
       onMouseLeave={onMouseLeave}
       onDoubleClick={(e) => {
         if ((e.target as HTMLElement).closest("[data-no-pan], .node-card, .canvas-toolbar, .canvas-legend, .canvas-minimap, button, input, select")) return;
-        fitToView();
+        fitToView(true);
       }}
     >
       <div className="canvas-toolbar">
@@ -522,7 +673,7 @@ export function InteractiveViewport({
           <button className="icon-btn" onClick={() => zoomByStep(0.18)} title="Zoom in">
             <Plus size={13} />
           </button>
-          <button className="icon-btn" onClick={fitToView} title="Fit diagram to screen (or double-click background)">
+          <button className="icon-btn" onClick={() => fitToView(true)} title="Fit diagram to screen (or double-click background)">
             <Maximize2 size={12} /> Fit
           </button>
           {allowFullscreen && (

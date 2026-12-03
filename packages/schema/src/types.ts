@@ -51,6 +51,25 @@ export interface PackageRoot {
   readonly key_dependencies: readonly string[];
 }
 
+export interface WorkspaceMemberRef {
+  /** Optional display name from the .code-workspace folder entry */
+  readonly name?: string;
+  /** Original folder path from the .code-workspace file */
+  readonly path: string;
+  /** Resolved sibling repository name when path points to a whole repo (e.g. "../foo" -> "foo") */
+  readonly repo_name?: string;
+  /** Relative path to the .code-workspace file in this repository */
+  readonly source: string;
+}
+
+export interface ScanDiagnostics {
+  readonly warnings?: readonly string[];
+  readonly tree_sitter_errors?: readonly string[];
+  readonly skipped_large_files?: readonly string[];
+  readonly parse_errors?: readonly string[];
+  readonly sparse_checkout?: boolean;
+}
+
 export interface RepositoryPin {
   readonly schema_version: SchemaVersion;
   readonly repo_name: string;
@@ -61,7 +80,9 @@ export interface RepositoryPin {
   readonly scanned_at: string;
   readonly scanner_version: string;
   readonly submodules?: readonly SubmodulePin[];
+  readonly workspace_members?: readonly WorkspaceMemberRef[];
   readonly package_roots: readonly PackageRoot[];
+  readonly diagnostics?: ScanDiagnostics;
 }
 
 export type SurfaceKind =

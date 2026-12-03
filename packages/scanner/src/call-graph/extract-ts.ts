@@ -380,8 +380,8 @@ function extractTsFile(
     const endLine = getTsLine(sf, stmt.getEnd());
     const exported = hasExportModifier(stmt);
 
-    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
-      const name = stmt.name.text;
+    if (ts.isFunctionDeclaration(stmt) && (stmt.name || exported)) {
+      const name = stmt.name?.text ?? "default";
       const id = `${relFile}::${name}`;
       symbols.push({
         id,
@@ -409,7 +409,105 @@ function extractTsFile(
             ...(exported ? { exported: true } : {}),
           });
           analyzeFunctionBody(id, name, decl.initializer.parameters, decl.initializer.body);
+        } else if (ts.isCallExpression(decl.initializer)) {
+          // Wrapped handlers: e.g. `const handler = auth(async function(req) { ... })` or `export const GET = withAuth(...)`
+          const innerFn = decl.initializer.arguments.find(
+            (a): a is ts.ArrowFunction | ts.FunctionExpression =>
+              ts.isArrowFunction(a) || ts.isFunctionExpression(a),
+          );
+          if (exported || innerFn) {
+            const name = decl.name.text;
+            const id = `${relFile}::${name}`;
+            symbols.push({
+              id,
+              name,
+              kind: "arrow",
+              file: relFile,
+              package_root: pkgRoot,
+              lines: [getTsLine(sf, decl.getStart(sf)), getTsLine(sf, decl.getEnd())],
+              ...(exported ? { exported: true } : {}),
+            });
+            if (innerFn) {
+              analyzeFunctionBody(id, name, innerFn.parameters, innerFn.body);
+            } else {
+              analyzeFunctionBody(id, name, [], decl.initializer);
+            }
+          }
+        } else if (exported && ts.isIdentifier(decl.initializer)) {
+          // Exported handler alias: e.g. `export const GET = handler; export const POST = handler;`
+          const name = decl.name.text;
+          const id = `${relFile}::${name}`;
+          const lineNo = getTsLine(sf, decl.getStart(sf));
+          symbols.push({
+            id,
+            name,
+            kind: "arrow",
+            file: relFile,
+            package_root: pkgRoot,
+            lines: [lineNo, getTsLine(sf, decl.getEnd())],
+            exported: true,
+          });
+          edges.push({
+            from_symbol: id,
+            to_name: decl.initializer.text,
+            file: relFile,
+            line: lineNo,
+          });
         }
+      }
+    } else if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      // Re-exported handlers: e.g. `export { GET, POST } from "./handler"`
+      const fromSpec =
+        stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)
+          ? stmt.moduleSpecifier.text
+          : undefined;
+      for (const el of stmt.exportClause.elements) {
+        const expName = el.name.text;
+        const origName = el.propertyName?.text ?? expName;
+        const id = `${relFile}::${expName}`;
+        const lineNo = getTsLine(sf, el.getStart(sf));
+        symbols.push({
+          id,
+          name: expName,
+          kind: "function",
+          file: relFile,
+          package_root: pkgRoot,
+          lines: [lineNo, getTsLine(sf, el.getEnd())],
+          exported: true,
+        });
+        if (fromSpec) {
+          edges.push({
+            from_symbol: id,
+            to_name: origName,
+            file: relFile,
+            line: lineNo,
+          });
+        }
+      }
+    } else if (ts.isExportAssignment(stmt)) {
+      // Next.js Pages Router `export default async function(req, res) {}` or `export default withAuth(handler)`
+      const id = `${relFile}::default`;
+      const lineNo = getTsLine(sf, stmt.getStart(sf));
+      symbols.push({
+        id,
+        name: "default",
+        kind: "function",
+        file: relFile,
+        package_root: pkgRoot,
+        lines: [lineNo, getTsLine(sf, stmt.getEnd())],
+        exported: true,
+      });
+      if (ts.isArrowFunction(stmt.expression) || ts.isFunctionExpression(stmt.expression)) {
+        analyzeFunctionBody(id, "default", stmt.expression.parameters, stmt.expression.body);
+      } else if (ts.isCallExpression(stmt.expression)) {
+        const innerFn = stmt.expression.arguments.find(
+          (a): a is ts.ArrowFunction | ts.FunctionExpression =>
+            ts.isArrowFunction(a) || ts.isFunctionExpression(a),
+        );
+        if (innerFn) analyzeFunctionBody(id, "default", innerFn.parameters, innerFn.body);
+        else analyzeFunctionBody(id, "default", [], stmt.expression);
+      } else if (ts.isIdentifier(stmt.expression)) {
+        edges.push({ from_symbol: id, to_name: stmt.expression.text, file: relFile, line: lineNo });
       }
     } else if (ts.isInterfaceDeclaration(stmt)) {
       const name = stmt.name.text;

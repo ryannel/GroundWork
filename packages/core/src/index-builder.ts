@@ -15,7 +15,7 @@ import { evaluateComponentHandlers } from "./handlers-brief.js";
 import type { SpaceModel, SpaceProblem } from "./model.js";
 import { buildStepGraph, type NormalizedStep, type StepGraph } from "./step-graph.js";
 
-export type EdgeKind = "call" | "unresolved_call" | "publish" | "consume" | "read" | "write" | "causes" | "depends";
+export type EdgeKind = "call" | "unresolved_call" | "publish" | "consume" | "read" | "write" | "causes" | "depends" | "groups";
 
 export interface DerivedEdge {
   readonly from: string; // component ID
@@ -514,6 +514,41 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
         });
       }
 
+      // Umbrella .code-workspace repo membership (groups)
+      const compHomeKey = comp.component.home ?? Object.keys(sys.system.homes ?? {})[0];
+      const homeEv = compHomeKey ? model.evidence[compHomeKey] : undefined;
+      const wsMembers = homeEv?.repository.workspace_members ?? [];
+      if (wsMembers.length > 0) {
+        const seenGrouped = new Set<string>();
+        for (const member of wsMembers) {
+          if (!member.repo_name) continue;
+          const targetRepoLower = member.repo_name.toLowerCase();
+          for (const targetSys of model.systems) {
+            const defaultTargetHome = Object.keys(targetSys.system.homes ?? {})[0];
+            for (const targetComp of targetSys.components) {
+              if (targetComp.id === comp.id || seenGrouped.has(targetComp.id)) continue;
+              const targetHome = targetComp.component.home ?? defaultTargetHome;
+              const targetRepoName = targetHome ? model.evidence[targetHome]?.repository.repo_name : undefined;
+              if (
+                (targetHome && targetHome.toLowerCase() === targetRepoLower) ||
+                (targetRepoName && targetRepoName.toLowerCase() === targetRepoLower)
+              ) {
+                seenGrouped.add(targetComp.id);
+                edges.push({
+                  from: comp.id,
+                  from_system: sys.id,
+                  to: targetComp.id,
+                  to_system: targetSys.id,
+                  kind: "groups",
+                  via: `${comp.id}->${targetComp.id}`,
+                  label: `groups (${member.source})`,
+                });
+              }
+            }
+          }
+        }
+      }
+
       // Observed edges (unpromoted ones are errors until promoted to a handler or removed/exempted)
       for (const obs of comp.component.observed_edges ?? []) {
         if (obs.status !== "unused_registration") {
@@ -847,6 +882,42 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
         });
       }
 
+      // Derive `depends` edges from scanned internal manifest `module_dep` surfaces
+      const existingDepends = new Set<string>(comp.component.depends_on ?? []);
+      const modDeps = resolved.surfaces.filter((s) => s.kind === "module_dep");
+      for (const md of modDeps) {
+        const rawTo = String((md.details as Record<string, unknown> | undefined)?.to ?? "").trim();
+        if (!rawTo) continue;
+        const normTo = rawTo
+          .replace(/^@[^/]+\//, "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+        const strippedOrg = normTo.replace(/^(?:volvocars|volvo-cars|vcc|com-volvocars)-/, "");
+        if (normTo.length < 3) continue;
+        for (const targetSys of model.systems) {
+          for (const targetComp of targetSys.components) {
+            if (targetComp.id === comp.id) continue;
+            const slug = targetComp.slug.toLowerCase();
+            const matched =
+              slug === normTo ||
+              (strippedOrg.length >= 4 && slug === strippedOrg);
+            if (matched && !existingDepends.has(targetComp.id)) {
+              existingDepends.add(targetComp.id);
+              edges.push({
+                from: comp.id,
+                from_system: sys.id,
+                to: targetComp.id,
+                to_system: targetSys.id,
+                kind: "depends",
+                via: md.surface_id,
+                label: `manifest dependency (${md.extractor})`,
+              });
+            }
+          }
+        }
+      }
+
       if (comp.component.kind === "module") continue;
       const outbound = resolved.surfaces.filter((s) => s.kind === "outbound_call");
       const dynamicFiles = new Set<string>();
@@ -898,19 +969,35 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
         const rawPath = typeof d.path === "string" ? d.path : undefined;
         if (!rawPath) continue;
 
-        // Case 1b: Service-level config clients (appsettings.json BaseUrl, Spring application config, Apollo Router subgraphs, NSwag)
+        // Case 1b: Service-level config clients (appsettings.json BaseUrl, Spring application config, Apollo Router subgraphs, NSwag, config-service-url, Ocelot)
         if (
           d.client_kind === "appsettings-http-client" ||
           d.client_kind === "spring-config-http-client" ||
           d.client_kind === "apollo-router-subgraph" ||
-          d.client_kind === "nswag-client"
+          d.client_kind === "nswag-client" ||
+          d.client_kind === "config-service-url" ||
+          d.client_kind === "ocelot-gateway"
         ) {
+          const urlPathSegs: string[] = [];
+          if (typeof d.url === "string" && /^https?:\/\//i.test(d.url)) {
+            try {
+              const parsedUrl = new URL(d.url);
+              const cleanedPath = parsedUrl.pathname.replace(/\/(?:swagger|openapi|api-docs)(?:\/.*)?$/i, "");
+              for (const seg of cleanedPath.split("/").filter(Boolean).slice(0, 2)) {
+                urlPathSegs.push(seg);
+              }
+            } catch {
+              // ignore malformed URL
+            }
+          }
           const hintTokens = [
+            typeof d.target_service === "string" ? d.target_service : "",
             typeof d.host === "string" ? (d.host.split(".")[0] ?? "") : "",
             typeof d.section === "string" ? d.section : "",
             typeof d.subgraph === "string" ? d.subgraph : "",
             typeof d.client_class === "string" ? d.client_class : "",
             rawPath.replace(/^\/+|\/+$/g, "").split("/")[0] ?? "",
+            ...urlPathSegs,
           ]
             .map((t) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""))
             .filter((t) => t.length >= 3);
@@ -950,6 +1037,17 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
             if (seenObserved.has(obsKey)) continue;
             seenObserved.add(obsKey);
             if (isOutboundTriaged([s.surface_id, `outbound:HTTP:${targetId}`])) continue;
+            // Surface the scanned relationship in the architecture graph immediately
+            edges.push({
+              from: comp.id,
+              from_system: sys.id,
+              to: targetId,
+              to_system: systemOfComponent.get(targetId),
+              kind: "call",
+              via: s.surface_id,
+              label: `${s.extractor} (scanned)`,
+            });
+            modeledCallTargets.add(`${comp.id}|${targetId}`);
             gaps.push({
               kind: "unmodeled_connection",
               entity_id: comp.id,
@@ -1219,10 +1317,10 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       return byId.get(id);
     },
     callsOf(id: string) {
-      return edges.filter((e) => e.from === id || e.from_system === id);
+      return edges.filter((e) => e.kind !== "groups" && (e.from === id || e.from_system === id));
     },
     callersOf(id: string) {
-      return edges.filter((e) => e.to === id || e.to_system === id || e.via === id);
+      return edges.filter((e) => e.kind !== "groups" && (e.to === id || e.to_system === id || e.via === id));
     },
     find(query: string) {
       const q = query.trim().toLowerCase();

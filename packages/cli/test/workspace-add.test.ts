@@ -61,7 +61,16 @@ describe("groundwork workspace add", () => {
       expect(fs.existsSync(path.join(result.root_dir, "workspace.yaml"))).toBe(true);
 
       const discovered = discoverWorkspaces(gwRoot);
-      expect(discovered.some((w) => w.id === "commercial-digital")).toBe(true);
+      const found = discovered.find((w) => w.id === "commercial-digital");
+      expect(found).toBeDefined();
+      expect(found?.source).toBe("cloned");
+
+      // Synced skills & symlinks must not dirty git status inside the cloned workspace repo
+      const gitStatus = execFileSync("git", ["status", "--porcelain"], {
+        cwd: result.root_dir,
+        encoding: "utf8",
+      }).trim();
+      expect(gitStatus).toBe("");
 
       // Duplicate add into the same directory fails cleanly
       expect(() =>
@@ -87,7 +96,8 @@ describe("groundwork workspace add", () => {
 
       expect(result.cloned).toBe(false);
       expect(result.pointer_file).toBe(path.join(gwRoot, "workspaces", "local-org.yaml"));
-      expect(discoverWorkspaces(gwRoot).some((w) => w.id === "local-org")).toBe(true);
+      const discoveredLocal = discoverWorkspaces(gwRoot).find((w) => w.id === "local-org");
+      expect(discoveredLocal?.source).toBe("pointer");
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

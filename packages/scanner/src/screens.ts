@@ -226,31 +226,40 @@ function matchRouteToSurface(
 
 function loadTsConfigAliases(
   absRepo: string,
+  allFiles: readonly string[],
   readFile: (absPath: string) => string | undefined,
 ): Map<string, string> {
   const aliases = new Map<string, string>();
-  const raw = readFile(path.join(absRepo, "tsconfig.json"));
-  if (!raw) return aliases;
-  try {
-    // Strip // and /* */ comments for simple tsconfig parsing
-    const cleaned = raw
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/(^|[^:])\/\/.*$/gm, "$1")
-      .replace(/,\s*([}\]])/g, "$1");
-    const parsed = JSON.parse(cleaned) as {
-      compilerOptions?: { baseUrl?: string; paths?: Record<string, string[]> };
-    };
-    const baseUrl = parsed.compilerOptions?.baseUrl ?? ".";
-    const paths = parsed.compilerOptions?.paths ?? {};
-    for (const [key, targets] of Object.entries(paths)) {
-      const target = targets[0];
-      if (!target) continue;
-      const prefix = key.replace(/\*$/, "");
-      const targetPrefix = posix(path.join(baseUrl, target.replace(/\*$/, "")));
-      aliases.set(prefix, targetPrefix);
+  const tsConfigs = allFiles
+    .filter((f) => path.basename(f).toLowerCase() === "tsconfig.json")
+    .sort((a, b) => a.length - b.length);
+  if (tsConfigs.length === 0) {
+    tsConfigs.push(path.join(absRepo, "tsconfig.json"));
+  }
+  for (const cfgPath of tsConfigs) {
+    const raw = readFile(cfgPath);
+    if (!raw) continue;
+    try {
+      const cleaned = raw
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/(^|[^:])\/\/.*$/gm, "$1")
+        .replace(/,\s*([}\]])/g, "$1");
+      const parsed = JSON.parse(cleaned) as {
+        compilerOptions?: { baseUrl?: string; paths?: Record<string, string[]> };
+      };
+      const cfgDirRel = posix(path.relative(absRepo, path.dirname(cfgPath)));
+      const baseUrl = parsed.compilerOptions?.baseUrl ?? ".";
+      const paths = parsed.compilerOptions?.paths ?? {};
+      for (const [key, targets] of Object.entries(paths)) {
+        const target = targets[0];
+        if (!target) continue;
+        const prefix = key.replace(/\*$/, "");
+        const targetPrefix = posix(path.join(cfgDirRel, baseUrl, target.replace(/\*$/, "")));
+        if (!aliases.has(prefix)) aliases.set(prefix, targetPrefix);
+      }
+    } catch {
+      // Ignore malformed tsconfig
     }
-  } catch {
-    // Ignore malformed tsconfig
   }
   return aliases;
 }
@@ -407,7 +416,7 @@ export function buildScreenBlueprints(
 
   const relFiles = allFiles.map((f) => posix(path.isAbsolute(f) ? path.relative(absRepo, f) : f));
   const fileSet = new Set(relFiles);
-  const aliases = loadTsConfigAliases(absRepo, readFile);
+  const aliases = loadTsConfigAliases(absRepo, allFiles, readFile);
 
   // Build route candidate list per package_root
   const routesByPkg = new Map<string, { route: string; surface_id: string }[]>();
@@ -764,6 +773,18 @@ export function buildScreenBlueprints(
           overlay: true,
         });
       }
+    }
+
+    // Ensure valid minimal/redirect/wrapper screens emit at least one wireframe block
+    if (blocks.length === 0) {
+      const isRedirect = /\b(?:redirect|permanentRedirect|useRouter\(\)\.replace|Navigate)\b/.test(sourceText);
+      const isReExport = /^\s*export\s+\{\s*default\s*\}\s+from\b/m.test(sourceText);
+      blocks.push({
+        kind: "section",
+        label: isRedirect ? "Redirect" : isReExport ? `${humanizeRoute(route)} (Delegated)` : humanizeRoute(route),
+        component: isRedirect ? "Redirect" : isReExport ? "DelegatedPage" : "PageShell",
+        line: 1,
+      });
     }
 
     // Navigation & direct API calls in page + 1-hop local hooks

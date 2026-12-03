@@ -16,9 +16,15 @@ Scan large collections of existing codebases to map their systems, contracts, da
 ## Quick Start
 
 ```bash
-npm install
+npm run init
 npm run serve
 ```
+
+`npm run init` (or `npm run groundwork -- init` after install) bootstraps the repository in one idempotent command:
+- installs npm workspace dependencies (`--skip-install` to skip),
+- syncs bundled GroundWork skills into `.agents/skills/` and links them for **Claude Code** (`.claude/skills`), **GitHub Copilot** (`.github/skills`), **Google Gemini CLI** (`.gemini/skills`), and **Google Antigravity** (`.agent/skills`) — **OpenAI Codex** reads `.agents/skills` natively,
+- builds the `@groundwork/ui` bundle (`--skip-build` to skip), and
+- lists discovered workspaces with next steps.
 
 Then open **http://localhost:3456** (plain `http://`) to explore the bundled **Acme Studios** enterprise workspace (`examples/acme-studios`, with 7 domains, 12 systems, and a full 4-pillar plan).
 
@@ -32,7 +38,19 @@ npm run groundwork -- workspace add owner/repo
 npm run groundwork -- workspace add https://github.com/owner/repo
 ```
 
-This clones the workspace into `workspaces/<id>/` (gitignored by GroundWork), validates `workspace.yaml`, builds the local SQLite index, and makes it immediately browsable in the UI and queryable via `groundwork map`.
+This clones the workspace into `workspaces/<id>/` (gitignored by GroundWork), validates `workspace.yaml`, builds the local SQLite index, syncs skills + agent symlinks, and makes it immediately browsable in the UI and queryable via `groundwork map`.
+
+### CLI Help & Built-in Guides
+
+Every command includes man-page-style help with concepts and examples:
+
+```bash
+npm run groundwork -- help
+npm run groundwork -- help concepts
+npm run groundwork -- help workflow
+npm run groundwork -- help workspace
+npm run groundwork -- map --help
+```
 
 For hot-reloading UI development alongside the local API server:
 

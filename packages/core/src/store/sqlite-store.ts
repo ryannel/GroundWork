@@ -1759,7 +1759,7 @@ export class SpaceStore {
     const viaAdj = new Map<string, StoredEdgeRow[]>();
 
     for (const e of allEdges) {
-      if (allowedKinds && !allowedKinds.has(e.kind)) continue;
+      if (allowedKinds ? !allowedKinds.has(e.kind) : e.kind === "groups") continue;
       let o = outAdj.get(e.from_id);
       if (!o) {
         o = [];
@@ -1876,6 +1876,7 @@ export class SpaceStore {
       list.push(v);
     };
     for (const e of allEdges) {
+      if (e.kind === "groups") continue;
       addAdj(e.from_id, e.to_id);
       if (bidir) addAdj(e.to_id, e.from_id);
     }

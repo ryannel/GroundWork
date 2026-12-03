@@ -7,6 +7,8 @@ import {
   buildHandlersBrief,
   buildIndex,
   buildOrientBrief,
+  buildSpaceGapLedger,
+  buildStepGraph,
   checkPlanDrift,
   checkWorkspaceRepos,
   computeBaseLock,
@@ -25,6 +27,8 @@ import {
   queryContext,
   queryFind,
   queryImpact,
+  querySchema,
+  querySql,
   queryTrace,
   reanchorMovedCitesInSpace,
   reconcilePlanAgainstSpace,
@@ -36,69 +40,50 @@ import {
   syncSpaceFromEvidence,
   withSpaceStore,
   type ContextFocus,
+  type ContextPacket,
   type PlanTemplateKind,
 } from "@groundwork/core";
 import { exportJsonSchemas, generateSchemaMarkdown, type PlanGate } from "@groundwork/schema";
 import { checkCiteAnchors, scanRepository } from "@groundwork/scanner";
 import { startServer } from "./server.js";
 import { addWorkspace } from "./workspace-add.js";
+import { printHelp, suggestCommand, TOP_LEVEL_COMMANDS } from "./help.js";
+import { formatInitSummary, initGroundworkRepo } from "./init.js";
 
-function printHelp(): void {
-  console.log(`Groundwork CLI
-
-Usage:
-  groundwork serve [--port 3456]
-
-  groundwork workspace list [--json]
-  groundwork workspace add <repo-or-path> [--name <dir>] [--branch <branch>] [--json]
-  groundwork workspace init <dir> [--id <id>] [--name <name>] [--mode org|projects]
-  groundwork workspace check <ws> [--project <id>] [--json]
-  groundwork workspace status <ws> [--project <id>] [--fetch] [--repo <key>] [--json]
-  groundwork workspace refresh <ws> [--project <id>] [--fetch] [--pull] [--sync] [--force] [--repo <key>] [--json]
-
-  groundwork scan <repo-path> [--out <dir>] [--json]
-  groundwork sync <component-id | --all> --workspace <ws> [--project <id>] [--write] [--json]
-
-  groundwork map find <query> [--workspace <ws>] [--kind <k>] [--system <id>] [--component <id>] [--limit <n>] [--json]
-  groundwork map show <id> [--workspace <ws>] [--json]
-  groundwork map calls <id> [--workspace <ws>] [--json]
-  groundwork map callers <id> [--workspace <ws>] [--json]
-  groundwork map impact <id> [--workspace <ws>] [--direction upstream|downstream|both] [--depth <n>] [--json]
-  groundwork map trace <from-id> [--to <to-id>] [--depth <n>] [--workspace <ws>] [--json]
-  groundwork map context <id> [--focus all|behavior|contracts|data|gaps|ui] [--budget <tokens>] [--workspace <ws>] [--json]
-  groundwork map gaps [--workspace <ws>] [--axis <axis>] [--severity <sev>] [--blocking] [--component <id>] [--system <id>] [--limit <n>] [--json]
-  groundwork map completeness [--workspace <ws>] [--json]
-
-  groundwork cites reanchor [--workspace <ws>] [--dry-run] [--json]
-  groundwork skills sync <dir> [--dry-run] [--json]
-  groundwork schema export [--out <dir>] [--json]
-  groundwork schema docs [--out <file>]
-
-  groundwork orient list --workspace <ws> [--project <id>] [--missing] [--json]
-  groundwork orient brief <component-id> --workspace <ws> [--project <id>] [--json]
-
-  groundwork handlers list --workspace <ws> [--project <id>] [--missing] [--json]
-  groundwork handlers brief <component-id> --workspace <ws> [--project <id>] [--json]
-  groundwork handlers scaffold <component-id> --workspace <ws> [--project <id>] [--write] [--json]
-
-  groundwork plan init <slug> --workspace <ws> [--project <id>] [--template simple|distributed|game|cli] [--title <title>] [--json]
-  groundwork plan check <plan-id> --workspace <ws> [--project <id>] [--gate draft|ready] [--milestone <id>] [--json]
-  groundwork plan diff <plan-id> --workspace <ws> [--project <id>] [--json]
-  groundwork plan next <plan-id> --workspace <ws> [--project <id>] [--json]
-  groundwork plan export <plan-id> --format markdown|github|orchestrate [--out <dir>] [--apply] --workspace <ws> [--project <id>] [--json]
-  groundwork plan lock-base <plan-id> --workspace <ws> [--project <id>]
-  groundwork plan land <plan-id> --workspace <ws> [--project <id>] [--json]
-
-  groundwork design brief <plan-id> --workspace <ws> [--project <id>] [--json]
-
-  groundwork id move <old-id> <new-id> --workspace <ws> [--project <id>] [--dry-run] [--json]
-`);
-}
+const BOOLEAN_FLAGS = new Set([
+  "--json",
+  "--help",
+  "-h",
+  "--version",
+  "-v",
+  "--all",
+  "--write",
+  "--dry-run",
+  "--missing",
+  "--blocking",
+  "--schema",
+  "--fetch",
+  "--pull",
+  "--sync",
+  "--force",
+  "--apply",
+  "--skip-install",
+  "--skip-build",
+]);
 
 function getFlag(args: string[], name: string): string | undefined {
-  const idx = args.indexOf(name);
-  if (idx !== -1 && args[idx + 1] && !args[idx + 1]!.startsWith("--")) {
-    return args[idx + 1];
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token === name) {
+      const next = args[i + 1];
+      if (next !== undefined && !next.startsWith("--")) {
+        return next;
+      }
+      return undefined;
+    }
+    if (token.startsWith(`${name}=`)) {
+      return token.slice(name.length + 1);
+    }
   }
   return undefined;
 }
@@ -107,11 +92,159 @@ function hasFlag(args: string[], name: string): boolean {
   return args.includes(name);
 }
 
+/**
+ * Returns non-flag positional arguments, skipping boolean flags and value flags.
+ */
+function getPositionals(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const token = args[i]!;
+    if (token === "--") {
+      out.push(...args.slice(i + 1));
+      break;
+    }
+    if (token.startsWith("-")) {
+      if (token.includes("=")) continue;
+      if (BOOLEAN_FLAGS.has(token)) continue;
+      // Value flag: skip its argument if present and not another flag
+      if (i + 1 < args.length && !args[i + 1]!.startsWith("-")) {
+        i++;
+      }
+      continue;
+    }
+    out.push(token);
+  }
+  return out;
+}
+
+function parsePositiveInt(raw: string | undefined, flagName: string, fallback?: number): number | undefined {
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n <= 0) {
+    throw new Error(`Invalid value '${raw}' for ${flagName}: expected a positive integer.`);
+  }
+  return n;
+}
+
+function parseEnum<T extends string>(
+  raw: string | undefined,
+  allowed: readonly T[],
+  flagName: string,
+  fallback: T,
+): T {
+  if (raw === undefined) return fallback;
+  if ((allowed as readonly string[]).includes(raw)) {
+    return raw as T;
+  }
+  throw new Error(`Invalid value '${raw}' for ${flagName}: expected one of ${allowed.join(", ")}.`);
+}
+
+function readCliVersion(): string {
+  try {
+    const pkgPath = path.resolve(import.meta.dirname, "../package.json");
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version?: string };
+    return pkg.version ?? "0.1.0";
+  } catch {
+    return "0.1.0";
+  }
+}
+
 function findGroundworkRoot(): string {
   return process.cwd();
 }
 
-function resolveSpaceFromArgs(args: string[], positionalWs?: string) {
+function assertSubcommand(
+  cmd: string,
+  sub: string | undefined,
+  validSubs: readonly string[],
+): sub is string {
+  if (!sub) {
+    printHelp(cmd);
+    return false;
+  }
+  if (!validSubs.includes(sub)) {
+    const suggestion = suggestCommand(sub, validSubs);
+    const hint = suggestion ? ` Did you mean '${cmd} ${suggestion}'?` : "";
+    throw new Error(
+      `Unknown ${cmd} subcommand '${sub}'.${hint} Available: ${validSubs.join(", ")}. Run 'groundwork help ${cmd}' for usage.`,
+    );
+  }
+  return true;
+}
+
+function formatContextPacket(packet: ContextPacket): string {
+  const lines: string[] = [];
+  const e = packet.entity;
+  lines.push(
+    `Context for ${e.id} [${e.kind}] — ${e.name} (~${packet.estimated_tokens}/${packet.budget_tokens} tokens, focus=${packet.focus}${packet.truncated ? ", TRUNCATED — pass --budget <n> or narrow --focus for more" : ""})`,
+  );
+  if (e.system_id) lines.push(`  System: ${e.system_id}`);
+  if (e.summary) lines.push(`  Summary: ${e.summary}`);
+
+  try {
+    const payload = JSON.parse(e.payload_json) as Record<string, unknown>;
+    const home = payload.home;
+    if (typeof home === "string" && home) lines.push(`  Home repo: ${home}`);
+    const orient = payload.orientation as
+      | { lifecycle?: string; start_here?: Array<{ path: string; why?: string }> }
+      | undefined;
+    if (orient?.lifecycle) lines.push(`  Lifecycle: ${orient.lifecycle}`);
+    if (orient?.start_here && orient.start_here.length > 0) {
+      lines.push("  Start here:");
+      for (const s of orient.start_here.slice(0, 5)) {
+        lines.push(`    - ${s.path}${s.why ? ` — ${s.why}` : ""}`);
+      }
+    }
+  } catch {
+    // payload_json is optional display enrichment
+  }
+
+  lines.push(`  Outgoing edges (${packet.edges.outgoing.length}):`);
+  for (const edge of packet.edges.outgoing) {
+    const via = edge.via_entity_id ? ` via ${edge.via_entity_id}` : "";
+    const lbl = edge.label ? ` (${edge.label})` : "";
+    lines.push(`    -> [${edge.kind}] ${edge.to_id}${via}${lbl}`);
+  }
+
+  lines.push(`  Incoming edges (${packet.edges.incoming.length}):`);
+  for (const edge of packet.edges.incoming) {
+    const via = edge.via_entity_id ? ` via ${edge.via_entity_id}` : "";
+    const lbl = edge.label ? ` (${edge.label})` : "";
+    lines.push(`    <- [${edge.kind}] ${edge.from_id}${via}${lbl}`);
+  }
+
+  if (packet.steps && packet.steps.length > 0) {
+    lines.push(`  Steps (${packet.steps.length}):`);
+    for (const s of packet.steps) {
+      lines.push(`    ${s.seq}. [${s.effect_kind}] ${s.id}${s.target_id ? ` -> ${s.target_id}` : ""}`);
+    }
+  }
+
+  if (packet.related_entities && packet.related_entities.length > 0) {
+    lines.push(`  Related entities (${packet.related_entities.length}):`);
+    for (const rel of packet.related_entities) {
+      lines.push(`    - ${rel.id} [${rel.kind}] ${rel.name}`);
+    }
+  }
+
+  if (packet.screens && packet.screens.length > 0) {
+    lines.push(`  Screen blueprints (${packet.screens.length}):`);
+    for (const scr of packet.screens) {
+      lines.push(`    - ${scr.id}${scr.route ? ` (${scr.route})` : ""} — ${scr.file}`);
+    }
+  }
+
+  if (packet.gaps && packet.gaps.length > 0) {
+    lines.push(`  Gaps (${packet.gaps.length}):`);
+    for (const g of packet.gaps) {
+      lines.push(`    - [${g.blocking ? "BLOCK" : g.severity.toUpperCase()}][${g.axis}/${g.code}] ${g.message}`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+function resolveSpaceDirFromArgs(args: string[], positionalWs?: string) {
   const root = findGroundworkRoot();
   const wsArg = positionalWs ?? getFlag(args, "--workspace");
   const projectArg = getFlag(args, "--project");
@@ -121,9 +254,12 @@ function resolveSpaceFromArgs(args: string[], positionalWs?: string) {
     // Auto-detect nearest workspace directory from cwd if present
     const nearest = findNearestWorkspaceDir(root);
     if (nearest) {
-      return { workspace: undefined, spaceDir: nearest, space: loadSpace(nearest) };
+      return { workspace: undefined, spaceDir: nearest };
     }
-    throw new Error(`Missing --workspace <id>. Registered workspaces: ${all.map((w) => w.id).join(", ") || "(none)"}`);
+    const available = all.map((w) => w.id).join(", ");
+    throw new Error(
+      `Missing --workspace <id>.${available ? ` Registered workspaces: ${available}.` : " No workspaces registered yet."} Example: groundwork map find <query> --workspace ${all[0]?.id ?? "workspace:acme-studios"}`,
+    );
   }
 
   // Allow direct path to a space directory containing workspace.yaml or space.yaml
@@ -132,7 +268,7 @@ function resolveSpaceFromArgs(args: string[], positionalWs?: string) {
     fs.existsSync(path.join(maybeDir, "workspace.yaml")) ||
     fs.existsSync(path.join(maybeDir, "space.yaml"))
   ) {
-    return { workspace: undefined, spaceDir: maybeDir, space: loadSpace(maybeDir) };
+    return { workspace: undefined, spaceDir: maybeDir };
   }
 
   const found = all.find((w) => w.id === wsArg || w.id === `workspace:${wsArg}`);
@@ -140,22 +276,66 @@ function resolveSpaceFromArgs(args: string[], positionalWs?: string) {
     throw new Error(`Workspace '${wsArg}' not found. Available: ${all.map((w) => w.id).join(", ")}`);
   }
   const spaceDir = resolveSpaceDir(found, projectArg);
-  return { workspace: found, spaceDir, space: loadSpace(spaceDir) };
+  return { workspace: found, spaceDir };
+}
+
+function resolveSpaceFromArgs(args: string[], positionalWs?: string) {
+  const resolved = resolveSpaceDirFromArgs(args, positionalWs);
+  return { ...resolved, space: loadSpace(resolved.spaceDir) };
 }
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
-  const cmd = args[0];
+  const pos = getPositionals(args);
+  const cmd = pos[0];
   const asJson = hasFlag(args, "--json");
 
-  if (!cmd || cmd === "--help" || cmd === "-h") {
+  if (hasFlag(args, "--version") || hasFlag(args, "-v")) {
+    if (!cmd) {
+      console.log(`groundwork v${readCliVersion()}`);
+      process.exit(0);
+    }
+  }
+
+  if (!cmd) {
     printHelp();
     process.exit(0);
   }
 
+  if (cmd === "help") {
+    printHelp(pos[1]);
+    process.exit(0);
+  }
+
+  if (hasFlag(args, "--help") || hasFlag(args, "-h")) {
+    printHelp(cmd);
+    process.exit(0);
+  }
+
   try {
+    if (cmd === "init") {
+      const root = findGroundworkRoot();
+      const skipInstall = hasFlag(args, "--skip-install");
+      const skipBuild = hasFlag(args, "--skip-build");
+      const res = initGroundworkRepo({
+        groundworkRoot: root,
+        skipInstall,
+        skipBuild,
+        quiet: asJson,
+      });
+      if (asJson) {
+        console.log(JSON.stringify(res, null, 2));
+        return;
+      }
+      console.log(formatInitSummary(res));
+      return;
+    }
+
     if (cmd === "serve") {
-      const port = Number(getFlag(args, "--port") ?? "3456");
+      const port = parsePositiveInt(getFlag(args, "--port"), "--port", 3456)!;
+      if (port > 65535) {
+        throw new Error(`Invalid value '${port}' for --port: must be between 1 and 65535.`);
+      }
       const root = findGroundworkRoot();
       const uiDistDir = path.join(root, "packages", "ui", "dist");
       startServer({ groundworkRoot: root, port, uiDistDir });
@@ -163,8 +343,10 @@ async function main(): Promise<void> {
     }
 
     if (cmd === "scan") {
-      const repoPath = args[1];
-      if (!repoPath) throw new Error("Missing <repo-path>");
+      const repoPath = pos[1];
+      if (!repoPath) {
+        throw new Error("Missing <repo-path>. Usage: groundwork scan <repo-path> [--out <dir>] [--json]");
+      }
       const outDir = getFlag(args, "--out");
       const result = await scanRepository(repoPath, { outDir });
       if (asJson) {
@@ -188,12 +370,19 @@ async function main(): Promise<void> {
     }
 
     if (cmd === "workspace") {
-      const sub = args[1];
+      const sub = pos[1];
+      if (!assertSubcommand("workspace", sub, ["list", "add", "init", "check", "status", "refresh"])) {
+        return;
+      }
       const root = findGroundworkRoot();
       if (sub === "list") {
         const list = discoverWorkspaces(root);
         if (asJson) {
           console.log(JSON.stringify(list, null, 2));
+          return;
+        }
+        if (list.length === 0) {
+          console.log('No workspaces found. Connect one with "groundwork workspace add <owner/repo>" or create one with "groundwork workspace init workspaces/<slug> --name \\"<Name>\\"".');
           return;
         }
         for (const ws of list) {
@@ -203,7 +392,7 @@ async function main(): Promise<void> {
       }
 
       if (sub === "add") {
-        const source = args[2];
+        const source = pos[2];
         if (!source) {
           throw new Error("Usage: groundwork workspace add <owner/repo | git-url | local-dir> [--name <dir>] [--branch <branch>] [--json]");
         }
@@ -222,13 +411,15 @@ async function main(): Promise<void> {
       }
 
       if (sub === "init") {
-        const targetDir = args[2];
-        if (!targetDir) throw new Error("Missing <dir>");
+        const targetDir = pos[2];
+        if (!targetDir) {
+          throw new Error("Missing <dir>. Usage: groundwork workspace init <dir> [--id <id>] [--name <name>] [--mode org|projects]");
+        }
         const absDir = path.resolve(targetDir);
         const slug = path.basename(absDir);
         const id = getFlag(args, "--id") ?? `workspace:${slug}`;
         const name = getFlag(args, "--name") ?? slug;
-        const mode = getFlag(args, "--mode") ?? "org";
+        const mode = parseEnum(getFlag(args, "--mode"), ["org", "projects"] as const, "--mode", "org");
 
         fs.mkdirSync(absDir, { recursive: true });
         if (mode === "projects") {
@@ -263,38 +454,85 @@ async function main(): Promise<void> {
       }
 
       if (sub === "check") {
-        const wsArg = args[2];
+        const wsArg = pos[2];
         const { space } = resolveSpaceFromArgs(args, wsArg);
-        const index = buildIndex(space);
-        const completeness = computeCompleteness(space);
+        const stepGraph = buildStepGraph(space);
+        const index = buildIndex(space, { stepGraph });
+        const completeness = computeCompleteness(space, { stepGraph });
+        const ledger = buildSpaceGapLedger({ model: space, index, completeness, stepGraph });
         const orientationProblems = completeness.components.flatMap((c) => c.orientation?.problems ?? []);
         const allProblems = [...space.problems, ...index.problems, ...orientationProblems];
         const planReports = space.plans.map((p) => evaluatePlanGates(space, p, p.manifest.status));
+
+        const blockingGaps = ledger.entries.filter((g) => g.blocking);
+        const scannerErrors = blockingGaps.filter((g) => g.tier === "scanner_error");
+        const agentPopulate = blockingGaps.filter((g) => g.tier === "agent_populate");
+        const redFlagClearance = blockingGaps.filter((g) => g.tier === "red_flag_clearance");
+
         const output = {
           space_id: space.config.id,
+          complete: allProblems.every((p) => p.severity !== "error") && blockingGaps.length === 0 && planReports.every((r) => r.passed),
           problems: allProblems,
-          gaps_count: index.gaps.length,
+          gaps_count: ledger.summary.total,
+          blocking_gaps: {
+            total: blockingGaps.length,
+            scanner_error: scannerErrors.length,
+            agent_populate: agentPopulate.length,
+            red_flag_clearance: redFlagClearance.length,
+          },
+          by_tier: ledger.summary.by_tier,
           completeness: completeness.summary,
           plans: planReports.map((r) => ({ plan_id: r.plan_id, gate: r.target_gate, passed: r.passed, violations: r.violations.length })),
         };
         if (asJson) {
           console.log(JSON.stringify(output, null, 2));
         } else {
-          console.log(`Workspace check: ${space.config.id}`);
-          console.log(`  Problems: ${allProblems.length} (${allProblems.filter((p) => p.severity === "error").length} errors, ${allProblems.filter((p) => p.severity === "warning").length} warnings)`);
-          for (const p of allProblems) console.log(`    [${p.severity}] ${p.code}: ${p.message}`);
-          console.log(`  Systems: ${space.systems.length}, Components: ${completeness.summary.total_components}, Edges: ${index.edges.length}, Gaps: ${index.gaps.length}`);
+          const errorCount = allProblems.filter((p) => p.severity === "error").length;
+          const warningCount = allProblems.filter((p) => p.severity === "warning").length;
+          const showAll = hasFlag(args, "--all");
+          const limit = showAll ? Number.MAX_SAFE_INTEGER : parsePositiveInt(getFlag(args, "--limit"), "--limit", 25)!;
+          const orderedProblems = [
+            ...allProblems.filter((p) => p.severity === "error"),
+            ...allProblems.filter((p) => p.severity !== "error"),
+          ];
+          const shownProblems = orderedProblems.slice(0, limit);
+          console.log(`Workspace check: ${space.config.id} (${output.complete ? "COMPLETE" : "INCOMPLETE — BLOCKING GATES OPEN"})`);
+          console.log(`  Problems: ${allProblems.length} (${errorCount} errors, ${warningCount} warnings)`);
+          for (const p of shownProblems) console.log(`    [${p.severity}] ${p.code}: ${p.message}`);
+          if (orderedProblems.length > shownProblems.length) {
+            const rest = orderedProblems.slice(shownProblems.length);
+            const restErrors = rest.filter((p) => p.severity === "error").length;
+            const restWarnings = rest.filter((p) => p.severity === "warning").length;
+            console.log(
+              `    … and ${rest.length} more (${restErrors} errors, ${restWarnings} warnings). Pass --all or --limit <n> to see more, or --json for full output.`,
+            );
+          }
+          console.log(`  Blocking Gates (${blockingGaps.length} total):`);
+          console.log(`    1. Scanner Errors (fix scanner):                  ${scannerErrors.length}`);
+          console.log(`    2. Agent Population Required (scan incomplete):   ${agentPopulate.length}`);
+          console.log(`    3. Red Flags Awaiting Clearance (fix or attest):  ${redFlagClearance.length}`);
+          const shownGaps = blockingGaps.slice(0, limit);
+          for (const g of shownGaps) {
+            console.log(`       [${g.tier}/${g.code}] ${g.message}`);
+          }
+          if (blockingGaps.length > shownGaps.length) {
+            console.log(`       … and ${blockingGaps.length - shownGaps.length} more (pass --all or run 'groundwork map gaps --blocking' to list all)`);
+          }
+          console.log(`  Systems: ${space.systems.length}, Components: ${completeness.summary.total_components}, Edges: ${index.edges.length}, Gaps: ${ledger.summary.total}`);
           for (const pr of planReports) {
             console.log(`  Plan ${pr.plan_id} (gate: ${pr.target_gate}): ${pr.passed ? "PASS" : "FAIL"} (${pr.violations.length} findings)`);
           }
         }
-        const hasErrors = allProblems.some((p) => p.severity === "error") || planReports.some((r) => !r.passed);
+        const hasErrors =
+          allProblems.some((p) => p.severity === "error") ||
+          blockingGaps.length > 0 ||
+          planReports.some((r) => !r.passed);
         if (hasErrors) process.exit(1);
         return;
       }
 
       if (sub === "status") {
-        const wsArg = args[2];
+        const wsArg = pos[2];
         const { space } = resolveSpaceFromArgs(args, wsArg);
         const fetch = hasFlag(args, "--fetch");
         const repoFilter = getFlag(args, "--repo");
@@ -316,37 +554,51 @@ async function main(): Promise<void> {
       }
 
       if (sub === "refresh") {
-        const wsArg = args[2];
+        const wsArg = pos[2];
         const { space } = resolveSpaceFromArgs(args, wsArg);
         const fetch = hasFlag(args, "--fetch");
         const pull = hasFlag(args, "--pull");
         const sync = hasFlag(args, "--sync");
         const force = hasFlag(args, "--force");
         const repoFilter = getFlag(args, "--repo");
+        const filterList = repoFilter ? repoFilter.split(",").map((s) => s.trim()).filter(Boolean) : undefined;
+        const totalExpected = filterList ? filterList.length : Object.keys(space.config.repos ?? {}).length;
+        if (!asJson) {
+          console.log(`Refreshing workspace '${space.config.id}' (${totalExpected} repo${totalExpected === 1 ? "" : "s"})...`);
+        }
         const res = await refreshWorkspaceRepos(space, {
           fetch,
           pull,
           sync,
           force,
-          ...(repoFilter ? { repos: repoFilter.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
+          ...(filterList ? { repos: filterList } : {}),
+          ...(!asJson
+            ? {
+                onProgress: ({ index: idx, total, item, duration_ms }) => {
+                  const prefix = `  [${idx}/${total}]`;
+                  const secs = `${(duration_ms / 1000).toFixed(1)}s`;
+                  if (item.action === "rescanned") {
+                    const pullNote = item.pulled ? " [pulled]" : item.pull_skipped_reason ? ` [${item.pull_skipped_reason}]` : "";
+                    console.log(
+                      `${prefix} ↻ ${item.repo_key} (${item.status_before} -> ${item.after_commit?.slice(0, 12)}): ${item.surfaces_count} surfaces, ${item.symbols_count} symbols, ${item.wrappers_count} wrappers${pullNote} (${secs})`,
+                    );
+                    for (const w of item.warnings ?? []) {
+                      console.log(`         ⚠ ${w}`);
+                    }
+                  } else if (item.action === "error") {
+                    console.log(`${prefix} ✗ ${item.repo_key}: ${item.error} (${secs})`);
+                  } else {
+                    console.log(`${prefix} – ${item.repo_key} (${item.status_before})`);
+                  }
+                },
+              }
+            : {}),
         });
         if (asJson) {
           console.log(JSON.stringify(res, null, 2));
           return;
         }
-        console.log(`Workspace refresh: ${res.space_id} (checked=${res.checked}, rescanned=${res.rescanned}, skipped=${res.skipped}, errors=${res.errors})`);
-        for (const item of res.items) {
-          if (item.action === "rescanned") {
-            const pullNote = item.pulled ? " [pulled]" : item.pull_skipped_reason ? ` [${item.pull_skipped_reason}]` : "";
-            console.log(
-              `  ↻ ${item.repo_key} (${item.status_before} -> ${item.after_commit?.slice(0, 12)}): ${item.surfaces_count} surfaces, ${item.symbols_count} symbols, ${item.wrappers_count} wrappers${pullNote}`,
-            );
-          } else if (item.action === "error") {
-            console.log(`  ✗ ${item.repo_key}: ${item.error}`);
-          } else {
-            console.log(`  – ${item.repo_key} (${item.status_before})`);
-          }
-        }
+        console.log(`Workspace refresh complete: ${res.space_id} (checked=${res.checked}, rescanned=${res.rescanned}, skipped=${res.skipped}, errors=${res.errors})`);
         if (res.sync_results) {
           const changed = res.sync_results.filter(
             (r) =>
@@ -366,7 +618,10 @@ async function main(): Promise<void> {
     }
 
     if (cmd === "orient") {
-      const sub = args[1];
+      const sub = pos[1];
+      if (!assertSubcommand("orient", sub, ["list", "brief"])) {
+        return;
+      }
       const { space } = resolveSpaceFromArgs(args);
       const index = buildIndex(space);
 
@@ -396,8 +651,10 @@ async function main(): Promise<void> {
       }
 
       if (sub === "brief") {
-        const compId = args[2];
-        if (!compId) throw new Error("Missing <component-id>");
+        const compId = pos[2];
+        if (!compId) {
+          throw new Error("Missing <component-id>. Usage: groundwork orient brief <component-id> --workspace <ws>");
+        }
         const brief = buildOrientBrief(space, index, compId);
         if (!brief) throw new Error(`Component not found: ${compId}`);
         if (asJson) {
@@ -418,8 +675,8 @@ async function main(): Promise<void> {
     }
 
     if (cmd === "sync") {
-      const targetArg = args[1];
-      const all = hasFlag(args, "--all") || !targetArg || targetArg.startsWith("--");
+      const targetArg = pos[1];
+      const all = hasFlag(args, "--all") || !targetArg;
       const write = hasFlag(args, "--write");
       const { space } = resolveSpaceFromArgs(args);
 
@@ -454,7 +711,10 @@ async function main(): Promise<void> {
     }
 
     if (cmd === "handlers") {
-      const sub = args[1];
+      const sub = pos[1];
+      if (!assertSubcommand("handlers", sub, ["list", "brief", "scaffold"])) {
+        return;
+      }
       const { space } = resolveSpaceFromArgs(args);
       const index = buildIndex(space);
 
@@ -481,8 +741,10 @@ async function main(): Promise<void> {
       }
 
       if (sub === "brief") {
-        const compId = args[2];
-        if (!compId) throw new Error("Missing <component-id>");
+        const compId = pos[2];
+        if (!compId) {
+          throw new Error("Missing <component-id>. Usage: groundwork handlers brief <component-id> --workspace <ws>");
+        }
         const brief = buildHandlersBrief(space, index, compId);
         if (!brief) throw new Error(`Component not found: ${compId}`);
         if (asJson) {
@@ -510,8 +772,10 @@ async function main(): Promise<void> {
       }
 
       if (sub === "scaffold") {
-        const compId = args[2];
-        if (!compId) throw new Error("Missing <component-id>");
+        const compId = pos[2];
+        if (!compId) {
+          throw new Error("Missing <component-id>. Usage: groundwork handlers scaffold <component-id> --workspace <ws> [--write]");
+        }
         const write = hasFlag(args, "--write");
         const result = scaffoldComponentHandlers(space, compId, { write });
         if (!result) throw new Error(`Component not found: ${compId}`);
@@ -535,22 +799,42 @@ async function main(): Promise<void> {
     }
 
     if (cmd === "map") {
-      const sub = args[1];
-      const { space, spaceDir } = resolveSpaceFromArgs(args);
+      const sub = pos[1];
+      if (
+        !assertSubcommand("map", sub, [
+          "find",
+          "show",
+          "calls",
+          "callers",
+          "impact",
+          "trace",
+          "context",
+          "gaps",
+          "completeness",
+          "sql",
+        ])
+      ) {
+        return;
+      }
+
+      const { spaceDir } = resolveSpaceDirFromArgs(args);
 
       if (sub === "find") {
-        const query = args[2] ?? "";
+        const query = pos[2] ?? "";
         const kind = getFlag(args, "--kind");
         const system_id = getFlag(args, "--system");
         const component_id = getFlag(args, "--component");
-        const limitStr = getFlag(args, "--limit");
-        const limit = limitStr ? Number(limitStr) : undefined;
+        const limit = parsePositiveInt(getFlag(args, "--limit"), "--limit");
 
         const res = withSpaceStore(spaceDir, (store) =>
           queryFind(store, query, { kind, system_id, component_id, limit }),
         );
         if (asJson) {
           console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        if (res.hits.length === 0) {
+          console.log(`(no matches${query ? ` for '${query}'` : ""})`);
           return;
         }
         for (const h of res.hits) {
@@ -560,10 +844,15 @@ async function main(): Promise<void> {
       }
 
       if (sub === "impact") {
-        const id = args[2];
-        if (!id) throw new Error("Missing <id>");
-        const direction = (getFlag(args, "--direction") ?? "both") as "upstream" | "downstream" | "both";
-        const depth = Number(getFlag(args, "--depth") ?? "4");
+        const id = pos[2];
+        if (!id) throw new Error("Missing <id>. Usage: groundwork map impact <id> [--direction upstream|downstream|both] [--depth <n>]");
+        const direction = parseEnum(
+          getFlag(args, "--direction"),
+          ["upstream", "downstream", "both"] as const,
+          "--direction",
+          "both",
+        );
+        const depth = parsePositiveInt(getFlag(args, "--depth"), "--depth", 4)!;
         const res = withSpaceStore(spaceDir, (store) => queryImpact(store, id, { direction, depth }));
         if (asJson) {
           console.log(JSON.stringify(res, null, 2));
@@ -577,10 +866,10 @@ async function main(): Promise<void> {
       }
 
       if (sub === "trace") {
-        const fromId = args[2];
-        if (!fromId) throw new Error("Missing <from-id>");
+        const fromId = pos[2];
+        if (!fromId) throw new Error("Missing <from-id>. Usage: groundwork map trace <from-id> [--to <to-id>] [--depth <n>]");
         const to = getFlag(args, "--to");
-        const maxDepth = Number(getFlag(args, "--depth") ?? "6");
+        const maxDepth = parsePositiveInt(getFlag(args, "--depth"), "--depth", 6)!;
         const res = withSpaceStore(spaceDir, (store) => queryTrace(store, fromId, { to, maxDepth }));
         if (asJson) {
           console.log(JSON.stringify(res, null, 2));
@@ -598,21 +887,22 @@ async function main(): Promise<void> {
       }
 
       if (sub === "context") {
-        const id = args[2];
-        if (!id) throw new Error("Missing <id>");
-        const focus = (getFlag(args, "--focus") ?? "all") as ContextFocus;
-        const budget = Number(getFlag(args, "--budget") ?? "4000");
+        const id = pos[2];
+        if (!id) throw new Error("Missing <id>. Usage: groundwork map context <id> [--focus all|behavior|contracts|data|gaps|ui] [--budget <tokens>]");
+        const focus = parseEnum(
+          getFlag(args, "--focus"),
+          ["all", "behavior", "contracts", "data", "gaps", "ui"] as const,
+          "--focus",
+          "all",
+        ) as ContextFocus;
+        const budget = parsePositiveInt(getFlag(args, "--budget"), "--budget", 4000)!;
         const packet = withSpaceStore(spaceDir, (store) => queryContext(store, id, { focus, budget }));
-        if (!packet) throw new Error(`Entity not found: ${id}`);
+        if (!packet) throw new Error(`Entity not found: ${id}. Try 'groundwork map find <query>' to discover valid IDs.`);
         if (asJson) {
           console.log(JSON.stringify(packet, null, 2));
           return;
         }
-        console.log(`Context for ${packet.entity.id} [${packet.entity.kind}] (~${packet.estimated_tokens}/${packet.budget_tokens} tokens${packet.truncated ? ", truncated" : ""})`);
-        console.log(`  Edges: ${packet.edges.outgoing.length} outgoing, ${packet.edges.incoming.length} incoming`);
-        if (packet.steps) console.log(`  Steps: ${packet.steps.length}`);
-        if (packet.screens) console.log(`  Screen blueprints: ${packet.screens.length}`);
-        if (packet.gaps) console.log(`  Gaps: ${packet.gaps.length}`);
+        console.log(formatContextPacket(packet));
         return;
       }
 
@@ -622,13 +912,16 @@ async function main(): Promise<void> {
         const blocking = hasFlag(args, "--blocking") ? true : undefined;
         const component_id = getFlag(args, "--component");
         const system_id = getFlag(args, "--system");
-        const limitStr = getFlag(args, "--limit");
-        const limit = limitStr ? Number(limitStr) : undefined;
+        const limit = parsePositiveInt(getFlag(args, "--limit"), "--limit");
         const rows = withSpaceStore(spaceDir, (store) =>
           store.queryGaps({ axis, severity, blocking, component_id, system_id, limit }),
         );
         if (asJson) {
           console.log(JSON.stringify(rows, null, 2));
+          return;
+        }
+        if (rows.length === 0) {
+          console.log("(0 gaps)");
           return;
         }
         for (const g of rows) {
@@ -637,23 +930,76 @@ async function main(): Promise<void> {
         return;
       }
 
+      if (sub === "sql") {
+        const showSchema = hasFlag(args, "--schema");
+        if (showSchema) {
+          const tables = withSpaceStore(spaceDir, (store) => querySchema(store));
+          if (asJson) {
+            console.log(JSON.stringify(tables, null, 2));
+            return;
+          }
+          for (const t of tables) {
+            const cols = t.columns.map((c) => `${c.name}:${c.type}${c.pk ? "(PK)" : ""}`).join(", ");
+            console.log(`${t.name} (${t.row_count} rows): ${cols}`);
+          }
+          return;
+        }
+
+        const sqlQuery = pos[2];
+        if (!sqlQuery) {
+          throw new Error("Missing <query>. Pass a read-only SQL query or --schema to inspect tables.");
+        }
+        const limit = parsePositiveInt(getFlag(args, "--limit"), "--limit");
+        const res = withSpaceStore(spaceDir, (store) => querySql(store, sqlQuery, { limit }));
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        if (res.rows.length === 0) {
+          console.log("(0 rows)");
+          return;
+        }
+        console.log(res.columns.join("\t"));
+        for (const row of res.rows) {
+          console.log(
+            res.columns
+              .map((c) => {
+                const v = row[c];
+                if (v === null || v === undefined) return "";
+                const s = typeof v === "string" ? v : JSON.stringify(v);
+                return s.replace(/[\r\n\t]+/g, " ");
+              })
+              .join("\t"),
+          );
+        }
+        if (res.truncated) {
+          console.log(`... truncated at ${res.limit} rows (pass --limit <n> or add LIMIT/WHERE)`);
+        }
+        return;
+      }
+
+      const space = loadSpace(spaceDir);
       const index = buildIndex(space);
 
       if (sub === "show") {
-        const id = args[2];
-        if (!id) throw new Error("Missing <id>");
+        const id = pos[2];
+        if (!id) throw new Error("Missing <id>. Usage: groundwork map show <id> [--workspace <ws>]");
         const ent = index.get(id);
-        if (!ent) throw new Error(`Entity not found: ${id}`);
+        if (!ent) throw new Error(`Entity not found: ${id}. Try 'groundwork map find <query>' to discover valid IDs.`);
         console.log(JSON.stringify(ent, null, 2));
         return;
       }
 
       if (sub === "calls" || sub === "callers") {
-        const id = args[2];
-        if (!id) throw new Error("Missing <id>");
+        const id = pos[2];
+        if (!id) throw new Error(`Missing <id>. Usage: groundwork map ${sub} <id> [--workspace <ws>]`);
         const edges = sub === "calls" ? index.callsOf(id) : index.callersOf(id);
         if (asJson) {
           console.log(JSON.stringify(edges, null, 2));
+          return;
+        }
+        if (edges.length === 0) {
+          console.log(`(no ${sub === "calls" ? "outgoing calls" : "incoming callers"} for ${id})`);
           return;
         }
         for (const e of edges) console.log(`${e.from} --[${e.kind}: ${e.via}]--> ${e.to}`);
@@ -677,7 +1023,10 @@ async function main(): Promise<void> {
     }
 
     if (cmd === "cites") {
-      const sub = args[1];
+      const sub = pos[1];
+      if (!assertSubcommand("cites", sub, ["reanchor"])) {
+        return;
+      }
       if (sub === "reanchor") {
         const { space, spaceDir } = resolveSpaceFromArgs(args);
         const dryRun = hasFlag(args, "--dry-run");
@@ -718,9 +1067,12 @@ async function main(): Promise<void> {
     }
 
     if (cmd === "skills") {
-      const sub = args[1];
+      const sub = pos[1];
+      if (!assertSubcommand("skills", sub, ["sync"])) {
+        return;
+      }
       if (sub === "sync") {
-        const targetDir = args[2] ?? process.cwd();
+        const targetDir = pos[2] ?? process.cwd();
         const dryRun = hasFlag(args, "--dry-run");
         const res = syncSkillsToWorkspace(targetDir, { dryRun });
         if (asJson) {
@@ -728,17 +1080,28 @@ async function main(): Promise<void> {
           return;
         }
         console.log(`${dryRun ? "Dry-run skills sync" : "Synced"} ${res.total} GroundWork skills -> ${res.target_dir} (${res.written.length} written, ${res.unchanged.length} unchanged)`);
+        for (const link of res.symlinks) {
+          console.log(`  link: ${link.link_path} -> ${link.target} (${link.status})`);
+        }
         return;
       }
     }
 
     if (cmd === "plan") {
-      const sub = args[1];
+      const sub = pos[1];
+      if (!assertSubcommand("plan", sub, ["init", "check", "diff", "next", "export", "lock-base", "land"])) {
+        return;
+      }
       if (sub === "init") {
-        const slug = args[2];
-        if (!slug) throw new Error("Missing <slug>");
+        const slug = pos[2];
+        if (!slug) throw new Error("Missing <slug>. Usage: groundwork plan init <slug> --workspace <ws> [--template simple|distributed|game|cli] [--title <title>]");
         const { spaceDir } = resolveSpaceFromArgs(args);
-        const template = (getFlag(args, "--template") ?? "simple") as PlanTemplateKind;
+        const template = parseEnum(
+          getFlag(args, "--template"),
+          ["simple", "distributed", "game", "cli"] as const,
+          "--template",
+          "simple",
+        ) as PlanTemplateKind;
         const title = getFlag(args, "--title");
         const res = initPlan(spaceDir, slug, { template, ...(title ? { title } : {}) });
         if (asJson) {
@@ -749,15 +1112,23 @@ async function main(): Promise<void> {
         return;
       }
 
-      const planIdArg = args[2];
-      if (!planIdArg) throw new Error("Missing <plan-id>");
+      const planIdArg = pos[2];
+      if (!planIdArg) throw new Error(`Missing <plan-id>. Usage: groundwork plan ${sub} <plan-id> --workspace <ws>`);
       const planId = planIdArg.startsWith("plan:") ? planIdArg : `plan:${planIdArg}`;
       const { space } = resolveSpaceFromArgs(args);
       const plan = space.plans.find((p) => p.id === planId);
-      if (!plan) throw new Error(`Plan not found: ${planId}`);
+      if (!plan) {
+        const available = space.plans.map((p) => p.id).join(", ");
+        throw new Error(`Plan not found: ${planId}.${available ? ` Available plans: ${available}` : " No plans exist in this workspace yet."}`);
+      }
 
       if (sub === "check") {
-        const gate = (getFlag(args, "--gate") ?? plan.manifest.status) as PlanGate;
+        const gate = parseEnum(
+          getFlag(args, "--gate"),
+          ["draft", "ready", "in_progress", "landed", "abandoned"] as const,
+          "--gate",
+          plan.manifest.status as "draft" | "ready" | "in_progress" | "landed" | "abandoned",
+        ) as PlanGate;
         const milestone = getFlag(args, "--milestone");
         const report = evaluatePlanGates(space, plan, gate, milestone ? { milestone } : undefined);
         if (asJson) {
@@ -894,13 +1265,20 @@ async function main(): Promise<void> {
       }
     }
 
-    if (cmd === "design" && args[1] === "brief") {
-      const planIdArg = args[2];
-      if (!planIdArg) throw new Error("Missing <plan-id>");
+    if (cmd === "design") {
+      const sub = pos[1];
+      if (!assertSubcommand("design", sub, ["brief"])) {
+        return;
+      }
+      const planIdArg = pos[2];
+      if (!planIdArg) throw new Error("Missing <plan-id>. Usage: groundwork design brief <plan-id> --workspace <ws>");
       const planId = planIdArg.startsWith("plan:") ? planIdArg : `plan:${planIdArg}`;
       const { space } = resolveSpaceFromArgs(args);
       const plan = space.plans.find((p) => p.id === planId);
-      if (!plan) throw new Error(`Plan not found: ${planId}`);
+      if (!plan) {
+        const available = space.plans.map((p) => p.id).join(", ");
+        throw new Error(`Plan not found: ${planId}.${available ? ` Available plans: ${available}` : ""}`);
+      }
       const brief = buildDesignBrief(space, plan);
       if (asJson) {
         console.log(JSON.stringify(brief, null, 2));
@@ -918,7 +1296,10 @@ async function main(): Promise<void> {
     }
 
     if (cmd === "schema") {
-      const sub = args[1];
+      const sub = pos[1];
+      if (!assertSubcommand("schema", sub, ["export", "docs"])) {
+        return;
+      }
       if (sub === "export") {
         const outDir = path.resolve(getFlag(args, "--out") ?? "schemas");
         const written = exportJsonSchemas(outDir);
@@ -942,13 +1323,16 @@ async function main(): Promise<void> {
         }
         return;
       }
-      throw new Error("Usage: groundwork schema <export|docs> [--out <path>]");
     }
 
-    if (cmd === "id" && args[1] === "move") {
-      const oldId = args[2];
-      const newId = args[3];
-      if (!oldId || !newId) throw new Error("Usage: groundwork id move <old-id> <new-id> --workspace <ws>");
+    if (cmd === "id") {
+      const sub = pos[1];
+      if (!assertSubcommand("id", sub, ["move"])) {
+        return;
+      }
+      const oldId = pos[2];
+      const newId = pos[3];
+      if (!oldId || !newId) throw new Error("Usage: groundwork id move <old-id> <new-id> --workspace <ws> [--dry-run]");
       const { spaceDir } = resolveSpaceFromArgs(args);
       const res = moveId(spaceDir, oldId, newId, { dryRun: hasFlag(args, "--dry-run") });
       if (asJson) {
@@ -960,11 +1344,15 @@ async function main(): Promise<void> {
       return;
     }
 
-    console.error(`Unknown command: ${args.join(" ")}`);
-    printHelp();
+    const suggestion = suggestCommand(cmd, TOP_LEVEL_COMMANDS);
+    console.error(`Unknown command: '${cmd}'.${suggestion ? ` Did you mean '${suggestion}'?` : ""}`);
+    console.error(`Run 'groundwork help' for all commands, or 'groundwork help concepts' to learn how GroundWork works.`);
     process.exit(1);
   } catch (err) {
     console.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
+    if (cmd && (TOP_LEVEL_COMMANDS as readonly string[]).includes(cmd)) {
+      console.error(`Hint: run 'groundwork help ${cmd}' for usage and examples.`);
+    }
     process.exit(1);
   }
 }

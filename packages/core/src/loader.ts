@@ -68,6 +68,19 @@ import type {
   SpaceProblem,
 } from "./model.js";
 
+const validationResultCache = new WeakMap<object, { valid: boolean; errors: readonly string[] }>();
+
+function validateCached<T extends object>(
+  value: T,
+  validator: (v: unknown) => { valid: boolean; errors: readonly string[] },
+): { valid: boolean; errors: readonly string[] } {
+  const cached = validationResultCache.get(value);
+  if (cached) return cached;
+  const res = validator(value);
+  validationResultCache.set(value, res);
+  return res;
+}
+
 function listSubdirs(dir: string): string[] {
   if (!fs.existsSync(dir)) return [];
   return fs
@@ -724,41 +737,41 @@ export function loadSpace(
     const rDir = path.join(evidenceDir, repoKey);
     const repoPin = cache.readJson<RepositoryPin>(path.join(rDir, "repository.json"));
     if (!repoPin) continue;
-    const rpRes = validateRepositoryPin(repoPin);
+    const rpRes = validateCached(repoPin, validateRepositoryPin);
     if (!rpRes.valid) {
       problems.push({ severity: "error", code: "invalid_repository_json", file: path.join(rDir, "repository.json"), message: rpRes.errors.join("; ") });
     }
     const inventory = cache.readJson<SurfaceInventory>(path.join(rDir, "inventory.json"));
     if (inventory) {
-      const iRes = validateSurfaceInventory(inventory);
+      const iRes = validateCached(inventory, validateSurfaceInventory);
       if (!iRes.valid) {
         problems.push({ severity: "error", code: "invalid_inventory_json", file: path.join(rDir, "inventory.json"), message: iRes.errors.join("; ") });
       }
     }
     const anchors = cache.readJson<CiteAnchorsFile>(path.join(rDir, "cite-anchors.json"));
     if (anchors) {
-      const aRes = validateCiteAnchors(anchors);
+      const aRes = validateCached(anchors, validateCiteAnchors);
       if (!aRes.valid) {
         problems.push({ severity: "error", code: "invalid_cite_anchors", file: path.join(rDir, "cite-anchors.json"), message: aRes.errors.join("; ") });
       }
     }
     const structure = cache.readJson<StructureEvidence>(path.join(rDir, "structure.json"));
     if (structure) {
-      const sRes = validateStructureEvidence(structure);
+      const sRes = validateCached(structure, validateStructureEvidence);
       if (!sRes.valid) {
         problems.push({ severity: "error", code: "invalid_structure_json", file: path.join(rDir, "structure.json"), message: sRes.errors.join("; ") });
       }
     }
     const call_graph = cache.readJson<CallGraphEvidence>(path.join(rDir, "call-graph.json"));
     if (call_graph) {
-      const cgRes = validateCallGraphEvidence(call_graph);
+      const cgRes = validateCached(call_graph, validateCallGraphEvidence);
       if (!cgRes.valid) {
         problems.push({ severity: "error", code: "invalid_call_graph_json", file: path.join(rDir, "call-graph.json"), message: cgRes.errors.join("; ") });
       }
     }
     const screens = cache.readJson<ScreenBlueprintEvidence>(path.join(rDir, "screens.json"));
     if (screens) {
-      const scrRes = validateScreenBlueprintEvidence(screens);
+      const scrRes = validateCached(screens, validateScreenBlueprintEvidence);
       if (!scrRes.valid) {
         problems.push({ severity: "error", code: "invalid_screens_json", file: path.join(rDir, "screens.json"), message: scrRes.errors.join("; ") });
       }

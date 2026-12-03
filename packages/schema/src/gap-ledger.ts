@@ -71,8 +71,37 @@ export type GapAxis =
   | "orientation"
   | "scanner";
 
+export type GapResolutionTier =
+  | "scanner_error"
+  | "agent_populate"
+  | "red_flag_clearance"
+  | "advisory";
+
+export type AttestableRedFlagCode =
+  | "isolated_component"
+  | "disconnected_erd"
+  | "orphan_table"
+  | "dead_end_service"
+  | "unused_store"
+  | "unused_external"
+  | "one_way_topic"
+  | "orphan_topic"
+  | "screen_without_api_or_nav";
+
+export const ATTESTABLE_RED_FLAG_CODES: ReadonlySet<AttestableRedFlagCode> = new Set<AttestableRedFlagCode>([
+  "isolated_component",
+  "disconnected_erd",
+  "orphan_table",
+  "dead_end_service",
+  "unused_store",
+  "unused_external",
+  "one_way_topic",
+  "orphan_topic",
+  "screen_without_api_or_nav",
+]);
+
 export type GapCode =
-  // integrity
+  // integrity (impossible / broken)
   | "missing_required_file"
   | "unrecognized_model_file"
   | "invalid_schema"
@@ -82,6 +111,20 @@ export type GapCode =
   | "unresolved_ref"
   | "unreachable_step_effect"
   | "external_shadows_internal"
+  | "empty_table_schema"
+  | "empty_database_store"
+  | "empty_handler_logic"
+  | "empty_interface"
+  | "empty_dto_schema"
+  | "empty_topic_schema"
+  | "empty_flow"
+  | "empty_mapped_system"
+  | "disconnected_erd"
+  | "orphan_table"
+  | "unused_store"
+  | "unused_external"
+  | "orphan_topic"
+  | "one_way_topic"
   // coverage
   | "unclaimed_repo"
   | "unclaimed_package_root"
@@ -102,6 +145,9 @@ export type GapCode =
   | "observed_edge_unpromoted"
   | "unowned_resource"
   | "unreferenced_procedure"
+  | "isolated_component"
+  | "dead_end_service"
+  | "screen_without_api_or_nav"
   // freshness
   | "repo_unscanned"
   | "repo_stale"
@@ -126,6 +172,14 @@ export type GapCode =
   | "dynamic_outbound_urls"
   | "sparse_checkout_suspected"
   | "zero_surface_package"
+  | "zero_surface_repo"
+  | "route_without_call_graph"
+  | "call_graph_empty_logic"
+  | "collapsed_api_surface"
+  | "empty_screen_blueprint"
+  | "tree_sitter_load_failed"
+  | "skipped_large_source_file"
+  | "spec_parse_error"
   | "scanner_gap";
 
 export interface GapSubject {
@@ -159,6 +213,8 @@ export interface GapEntry {
   readonly axis: GapAxis;
   readonly severity: GapSeverity;
   readonly blocking: boolean;
+  /** Categorizes whether this gap is a scanner bug, requires agent population, awaits red-flag clearance, or is advisory. */
+  readonly tier?: GapResolutionTier;
   readonly message: string;
   readonly subject: GapSubject;
   readonly location?: GapLocation;
@@ -179,6 +235,7 @@ export interface GapLedger {
   readonly summary: GapBucketSummary & {
     readonly autofixable: number;
     readonly by_code: Readonly<Record<string, number>>;
+    readonly by_tier?: Readonly<Record<GapResolutionTier, number>>;
   };
   readonly by_system: Readonly<Record<string, GapBucketSummary>>;
   readonly by_component: Readonly<Record<string, GapBucketSummary>>;
