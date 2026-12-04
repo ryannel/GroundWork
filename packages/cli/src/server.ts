@@ -20,25 +20,33 @@ import {
   findTriggerSymbol,
   loadJsonObjectSafe,
   loadSpace,
+  MAX_EXPANDED_SYSTEMS,
+  mapGraphVersion,
   openSpaceStore,
   queryContext,
   queryFind,
   queryImpact,
   queryTrace,
+  readIndexedMap,
+  readMapCatalogue,
   reconcilePlanAgainstSpace,
   resolveComponentEvidence,
   resolveSpaceDir,
   type ContextFocus,
   type SpaceStore,
 } from "@groundwork/core";
-import type { CallGraphEdge, CallGraphEvidence, CallGraphLogicNode, CallGraphSymbol, ScreenBlueprintEvidence } from "@groundwork/schema";
+import type { CallGraphEdge, CallGraphEvidence, CallGraphLogicNode, CallGraphSymbol, MapView, ScreenBlueprintEvidence } from "@groundwork/schema";
 import yaml from "js-yaml";
+import { LegacySpaceCache } from "./legacy-space-cache.js";
+import { isIndexInput, WorkspaceIndexer, workspaceIncludesFile, type IndexedSpace } from "./workspace-indexer.js";
 
 export interface ServeOptions {
   readonly groundworkRoot: string;
   readonly port: number;
   readonly uiDistDir?: string;
 }
+
+class IndexNotReadyError extends Error {}
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -556,20 +564,40 @@ function readCodeTree(rootDir: string, maxDepth = 2): CodeTreeNode[] {
 export function startServer(options: ServeOptions): http.Server {
   const { groundworkRoot, port, uiDistDir } = options;
   const sseClients = new Set<http.ServerResponse>();
-  const storePool = new Map<string, SpaceStore>();
-  const spaceResponseCache = new Map<string, { json: Buffer; gzip: Buffer }>();
+  const storePool = new Map<string, { store: SpaceStore; inode: number }>();
+  const spaceResponseCache = new LegacySpaceCache();
+  const emit = (event: unknown) => {
+    const data = `data: ${JSON.stringify(event)}\n\n`;
+    for (const client of sseClients) client.write(data);
+  };
+  const indexer = new WorkspaceIndexer((space, state, result) => {
+    emit({
+      type: "map.index", workspace: space.workspace, project: space.project ?? null,
+      revision: result.ok ? result.delta.revision : null, status: state.status,
+      overview_version: result.ok ? result.overviewVersion : undefined,
+    });
+  });
 
-  const getStoreForSpaceDir = (spaceDir: string): SpaceStore => {
-    const abs = path.resolve(spaceDir);
-    let store = storePool.get(abs);
-    if (!store) {
-      store = openSpaceStore(abs, { sync: true });
-      storePool.set(abs, store);
+  const getStoreForSpaceDir = (space: IndexedSpace): SpaceStore => {
+    indexer.observe(space);
+    const stats = fs.statSync(path.join(space.spaceDir, ".groundwork", "index.db"), { throwIfNoEntry: false });
+    if (!stats?.isFile()) throw new IndexNotReadyError("Workspace index is being built");
+    const entry = storePool.get(space.spaceDir);
+    if (entry?.inode === stats.ino) return entry.store;
+    if (entry) {
+      entry.store.close();
+      storePool.delete(space.spaceDir);
     }
+    const store = openSpaceStore(space.spaceDir, { readOnly: true });
+    if (!store.getRevision()) {
+      store.close();
+      throw new IndexNotReadyError("Workspace index is being built");
+    }
+    storePool.set(space.spaceDir, { store, inode: stats.ino });
     return store;
   };
 
-  const resolveRequestSpaceDir = (reqUrl: URL): { spaceDir: string; wsId: string } | null => {
+  const resolveRequestSpaceDir = (reqUrl: URL): IndexedSpace | null => {
     const wsId = reqUrl.searchParams.get("workspace");
     const projectId = reqUrl.searchParams.get("project") ?? undefined;
     const workspaces = discoverWorkspaces(groundworkRoot);
@@ -578,48 +606,24 @@ export function startServer(options: ServeOptions): http.Server {
       : workspaces[0];
     if (!ws) return null;
     const effectiveProject = projectId ?? (ws.mode === "multi-project" ? ws.projects[0] : undefined);
-    return { spaceDir: resolveSpaceDir(ws, effectiveProject), wsId: ws.id };
+    return { spaceDir: resolveSpaceDir(ws, effectiveProject), workspace: ws.id, project: effectiveProject };
   };
 
-  // Watch examples/, workspaces/, AND external pointer workspace roots for live reload + targeted space.delta
+  // Watch bundled and registered workspace roots, including external pointers.
   const watchers: fs.FSWatcher[] = [];
   const watchedDirs = new Set<string>();
-  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
-  let syncingStores = false;
-  const broadcastReload = () => {
-    spaceResponseCache.clear();
-    clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => {
-      if (syncingStores) return;
-      syncingStores = true;
-      try {
-        for (const [spaceDir, store] of storePool.entries()) {
-          try {
-            const delta = store.sync();
-            if (delta.changed) {
-              const msg = JSON.stringify({
-                type: "space.delta",
-                space_dir: spaceDir,
-                revision: delta.revision,
-                changed_slices: delta.changed_slices,
-                changed_files: delta.changed_files,
-                at: Date.now(),
-              });
-              for (const client of sseClients) {
-                client.write(`data: ${msg}\n\n`);
-              }
-            }
-          } catch {
-            // ignore transient sync error while files are mid-write
-          }
-        }
-      } finally {
-        syncingStores = false;
-      }
-      for (const client of sseClients) {
-        client.write(`data: ${JSON.stringify({ type: "reload", at: Date.now() })}\n\n`);
-      }
-    }, 150);
+  const legacySpaces = new Map<string, IndexedSpace>();
+  const reloadTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const broadcastReload = (file: string) => {
+    for (const [spaceDir, space] of legacySpaces) {
+      if (!workspaceIncludesFile(space, file)) continue;
+      spaceResponseCache.invalidate(space.workspace, space.project);
+      clearTimeout(reloadTimers.get(spaceDir));
+      reloadTimers.set(spaceDir, setTimeout(() => {
+        reloadTimers.delete(spaceDir);
+        emit({ type: "reload", workspace: space.workspace, project: space.project ?? null });
+      }, 150));
+    }
   };
 
   const addWatchDir = (dir: string) => {
@@ -628,8 +632,10 @@ export function startServer(options: ServeOptions): http.Server {
     try {
       watchers.push(
         fs.watch(abs, { recursive: true }, (_event, filename) => {
-          if (filename && (filename.includes(".groundwork") || filename.includes(".git"))) return;
-          broadcastReload();
+          if (!filename || filename.split(path.sep).some(part => part === ".groundwork" || part === ".git")) return;
+          const file = path.join(abs, filename);
+          if (isIndexInput(file)) indexer.changed(file);
+          broadcastReload(file);
         }),
       );
       watchedDirs.add(abs);
@@ -672,10 +678,6 @@ export function startServer(options: ServeOptions): http.Server {
         sseClients.add(res);
         req.on("close", () => sseClients.delete(res));
         return;
-      }
-
-      if (req.method && req.method !== "GET" && req.method !== "HEAD" && req.method !== "OPTIONS") {
-        spaceResponseCache.clear();
       }
 
       if (pathname === "/api/workspaces") {
@@ -729,23 +731,15 @@ export function startServer(options: ServeOptions): http.Server {
       }
 
       if (pathname === "/api/space") {
-        const wsId = reqUrl.searchParams.get("workspace");
-        const projectId = reqUrl.searchParams.get("project") ?? undefined;
-        const workspaces = discoverWorkspaces(groundworkRoot);
-        const chosenId = wsId ?? workspaces[0]?.id;
-        if (!chosenId) {
-          sendJson(res, 404, { error: "No workspaces registered" });
+        const space = resolveRequestSpaceDir(reqUrl);
+        if (!space) {
+          sendJson(res, 404, { error: "Workspace not found" });
           return;
         }
-        const cacheKey = `${chosenId}::${projectId ?? ""}`;
-        let cached = spaceResponseCache.get(cacheKey);
-        if (!cached) {
-          const payload = serializeSpace(groundworkRoot, chosenId, projectId, false);
-          const json = Buffer.from(JSON.stringify(payload), "utf8");
-          const gzip = zlib.gzipSync(json, { level: 1 });
-          cached = { json, gzip };
-          spaceResponseCache.set(cacheKey, cached);
-        }
+        addWatchDir(space.spaceDir);
+        legacySpaces.set(space.spaceDir, space);
+        const cached = await spaceResponseCache.get({ groundworkRoot, workspace: space.workspace, project: space.project });
+        if (res.destroyed) return;
         const acceptsGzip = typeof req.headers["accept-encoding"] === "string" && req.headers["accept-encoding"].includes("gzip");
         res.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8",
@@ -757,6 +751,90 @@ export function startServer(options: ServeOptions): http.Server {
         return;
       }
 
+      if (pathname === "/api/map") {
+        const space = resolveRequestSpaceDir(reqUrl);
+        if (!space) {
+          sendJson(res, 404, { error: "Workspace not found" });
+          return;
+        }
+        addWatchDir(space.spaceDir);
+        const state = indexer.observe(space);
+        const scope = {
+          expanded: reqUrl.searchParams.getAll("expand").slice(0, MAX_EXPANDED_SYSTEMS),
+          selected: reqUrl.searchParams.get("select") ?? undefined,
+        };
+        let indexed: ReturnType<typeof readIndexedMap> = null;
+        try {
+          indexed = readIndexedMap(space.spaceDir, scope);
+        } catch (error) {
+          // A missing or unreadable DB must not block the authored catalogue.
+          if (!(error as { code?: string }).code?.startsWith("ERR_SQLITE")) throw error;
+        }
+        const graph = indexed?.graph ?? readMapCatalogue(space.spaceDir);
+        const payload: MapView = {
+          status: state.status === "error" ? "error" : indexed ? "ready" : "indexing",
+          message: state.message,
+          revision: indexed?.revision ?? null,
+          graph_version: mapGraphVersion(graph),
+          graph,
+          selected_system: indexed?.selected_system,
+        };
+        const etag = `"${payload.graph_version}:${payload.status}:${payload.revision ?? "none"}"`;
+        res.setHeader("ETag", etag);
+        res.setHeader("Vary", "Accept-Encoding");
+        if (req.headers["if-none-match"] === etag) {
+          res.writeHead(304, { "Cache-Control": "private, no-cache" });
+          res.end();
+          return;
+        }
+        const body = Buffer.from(JSON.stringify(payload));
+        const gzip = req.headers["accept-encoding"]?.split(",").some(entry => /^\s*gzip\s*(?:;\s*q=(?!0(?:\.0*)?\s*$)[\d.]+\s*)?$/i.test(entry));
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Cache-Control": "private, no-cache",
+          "Access-Control-Allow-Origin": "*",
+          ...(gzip ? { "Content-Encoding": "gzip" } : {}),
+        });
+        res.end(gzip ? zlib.gzipSync(body, { level: 1 }) : body);
+        return;
+      }
+
+      if (pathname === "/api/quality") {
+        const space = resolveRequestSpaceDir(reqUrl);
+        if (!space) {
+          sendJson(res, 404, { error: "Workspace not found" });
+          return;
+        }
+        const state = indexer.observe(space);
+        let quality: ReturnType<SpaceStore["getQualityOverview"]>;
+        try {
+          quality = getStoreForSpaceDir(space).getQualityOverview();
+        } catch (error) {
+          if (state.status === "error") throw new Error(state.message ?? "Workspace index update failed");
+          throw error;
+        }
+        if (!quality) {
+          if (state.status === "error") throw new Error(state.message ?? "Workspace index update failed");
+          throw new IndexNotReadyError("Workspace quality is being indexed");
+        }
+        sendJson(res, 200, {
+          ...quality, workspace: { id: space.workspace }, project_id: space.project ?? null,
+        });
+        return;
+      }
+
+      if (pathname === "/api/map/entity") {
+        const space = resolveRequestSpaceDir(reqUrl);
+        const id = reqUrl.searchParams.get("id");
+        if (!space || !id) {
+          sendJson(res, 400, { error: "Missing workspace or entity ID" });
+          return;
+        }
+        const summary = getStoreForSpaceDir(space).getEntitySummary(id);
+        sendJson(res, summary ? 200 : 404, summary ?? { error: "Entity not found" });
+        return;
+      }
+
       // ── Sliced SQLite-backed read endpoints (fast UI & AI queries) ──────────
       if (pathname === "/api/store/stats") {
         const resolved = resolveRequestSpaceDir(reqUrl);
@@ -764,7 +842,7 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 404, { error: "Workspace not found" });
           return;
         }
-        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const store = getStoreForSpaceDir(resolved);
         sendJson(res, 200, store.getStats());
         return;
       }
@@ -775,7 +853,7 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 404, { error: "Workspace not found" });
           return;
         }
-        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const store = getStoreForSpaceDir(resolved);
         sendJson(res, 200, {
           revision: store.getRevision(),
           systems: store.listEntities({ kind: "system" }).map((r) => JSON.parse(r.payload_json)),
@@ -796,7 +874,7 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 400, { error: "Missing workspace or entity id" });
           return;
         }
-        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const store = getStoreForSpaceDir(resolved);
         const entity = store.getEntity(id);
         if (!entity) {
           sendJson(res, 404, { error: `Entity not found: ${id}` });
@@ -830,7 +908,7 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 400, { error: "Missing workspace or component id" });
           return;
         }
-        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const store = getStoreForSpaceDir(resolved);
         const facet = reqUrl.searchParams.get("facet") ?? undefined;
         const status = reqUrl.searchParams.get("status") ?? undefined;
         sendJson(res, 200, {
@@ -848,7 +926,7 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 400, { error: "Missing workspace or component id" });
           return;
         }
-        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const store = getStoreForSpaceDir(resolved);
         sendJson(res, 200, {
           revision: store.getRevision(),
           component_id: id,
@@ -866,7 +944,7 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 404, { error: "Workspace not found" });
           return;
         }
-        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const store = getStoreForSpaceDir(resolved);
         const layer = reqUrl.searchParams.get("layer") ?? undefined;
         const axis = reqUrl.searchParams.get("axis") ?? undefined;
         const severity = reqUrl.searchParams.get("severity") ?? undefined;
@@ -892,7 +970,7 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 404, { error: "Workspace not found" });
           return;
         }
-        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const store = getStoreForSpaceDir(resolved);
         const q = reqUrl.searchParams.get("q") ?? "";
         const kind = reqUrl.searchParams.get("kind") ?? undefined;
         const system_id = reqUrl.searchParams.get("system") ?? undefined;
@@ -910,7 +988,7 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 400, { error: "Missing workspace or entity id" });
           return;
         }
-        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const store = getStoreForSpaceDir(resolved);
         const direction = (reqUrl.searchParams.get("direction") ?? "both") as "upstream" | "downstream" | "both";
         const depth = Number.parseInt(reqUrl.searchParams.get("depth") ?? "4", 10) || 4;
         sendJson(res, 200, queryImpact(store, id, { direction, depth }));
@@ -924,7 +1002,7 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 400, { error: "Missing workspace or from id" });
           return;
         }
-        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const store = getStoreForSpaceDir(resolved);
         const to = reqUrl.searchParams.get("to") ?? undefined;
         const maxDepth = Number.parseInt(reqUrl.searchParams.get("depth") ?? "6", 10) || 6;
         sendJson(res, 200, queryTrace(store, fromId, { to, maxDepth }));
@@ -938,7 +1016,7 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 400, { error: "Missing workspace or entity id" });
           return;
         }
-        const store = getStoreForSpaceDir(resolved.spaceDir);
+        const store = getStoreForSpaceDir(resolved);
         const focus = (reqUrl.searchParams.get("focus") ?? "all") as ContextFocus;
         const budget = Number.parseInt(reqUrl.searchParams.get("budget") ?? "4000", 10) || 4000;
         const packet = queryContext(store, id, { focus, budget });
@@ -1346,8 +1424,9 @@ export function startServer(options: ServeOptions): http.Server {
           status: "open",
           body: body.body,
         };
-        fs.writeFileSync(path.join(reviewsDir, `${noteSlug}.yaml`), yaml.dump(note), "utf8");
-        broadcastReload();
+        const reviewPath = path.join(reviewsDir, `${noteSlug}.yaml`);
+        fs.writeFileSync(reviewPath, yaml.dump(note), "utf8");
+        broadcastReload(reviewPath);
         sendJson(res, 201, { note });
         return;
       }
@@ -1368,14 +1447,18 @@ export function startServer(options: ServeOptions): http.Server {
 
       sendJson(res, 404, { error: `Not found: ${pathname}` });
     } catch (err) {
-      sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) });
+      if (res.destroyed) return;
+      sendJson(res, err instanceof IndexNotReadyError ? 503 : 500, { error: err instanceof Error ? err.message : String(err) });
     }
   });
 
   server.on("close", () => {
-    clearTimeout(debounceTimer);
+    for (const timer of reloadTimers.values()) clearTimeout(timer);
+    reloadTimers.clear();
     for (const w of watchers) w.close();
-    for (const store of storePool.values()) {
+    indexer.close();
+    spaceResponseCache.close();
+    for (const { store } of storePool.values()) {
       try {
         store.close();
       } catch {

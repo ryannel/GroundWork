@@ -1,11 +1,16 @@
+import { spaceQuery } from "../api";
 import { AlertTriangle, ArrowDown, ArrowRight, ArrowUp, CheckCircle2, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { QUALITY_LAYERS, type QualityLayer } from "@groundwork/schema/gap-ledger";
 import type { SpacePayload } from "../types";
 import { EntityLink } from "./shared/EntityLink";
 
+type QualityView = Pick<SpacePayload, "completeness" | "gaps" | "quality" | "project_id"> & {
+  workspace: Pick<SpacePayload["workspace"], "id">;
+};
+
 interface Props {
-  space: SpacePayload;
+  space: QualityView;
   onOpenEntity: (entityId: string, tab?: string) => void;
 }
 
@@ -45,7 +50,7 @@ export function GapsView({ space, onOpenEntity }: Props) {
       if (!res.ok) throw new Error(`Could not load findings (HTTP ${res.status}).`);
       const result = await res.json() as { gaps: { id: string; blocking: number; message: string; remediation_json: string }[] };
       if (!controller.signal.aborted) setRemotePage({ key: pageKey, rows: result.gaps.map(g => ({
-        id: g.id, blocking: Boolean(g.blocking), message: g.message, action: JSON.parse(g.remediation_json).summary,
+        id: g.id, blocking: Boolean(g.blocking), message: g.message, action: (JSON.parse(g.remediation_json ?? "null") as { summary?: string } | null)?.summary ?? "",
       })) });
     }).catch(err => {
       if (!controller.signal.aborted) setRemotePage({ key: pageKey, rows: [], error: String(err) });
@@ -589,4 +594,60 @@ export function GapsView({ space, onOpenEntity }: Props) {
       </div>
     </div>
   );
+}
+
+interface IndexedGapsProps extends Pick<Props, "onOpenEntity"> {
+  workspace: string;
+  project?: string;
+}
+
+export function IndexedGapsView({ workspace, project, onOpenEntity }: IndexedGapsProps) {
+  const [view, setView] = useState<QualityView>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    let flight: AbortController | undefined;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    const load = () => {
+      clearTimeout(retry);
+      flight?.abort();
+      const request = new AbortController();
+      flight = request;
+      void fetch(`/api/quality?${spaceQuery(workspace, project)}`, { signal: request.signal }).then(async response => {
+        if (request.signal.aborted) return;
+        if (response.status === 503) {
+          retry = setTimeout(load, 1500);
+          return;
+        }
+        if (!response.ok) throw new Error("Could not load workspace quality");
+        const data = (await response.json()) as QualityView;
+        if (!request.signal.aborted) {
+          setView(data);
+          setError(undefined);
+        }
+      }).catch(e => {
+        if (!request.signal.aborted) setError(e.message);
+      });
+    };
+    const events = new EventSource("/api/events");
+    events.onmessage = event => {
+      try {
+        const message = JSON.parse(event.data) as { type: string; workspace?: string; project?: string; status?: string };
+        if (message.type !== "map.index" ||
+            message.workspace?.replace(/^workspace:/, "") !== workspace.replace(/^workspace:/, "") ||
+            (project && message.project?.replace(/^project:/, "") !== project.replace(/^project:/, ""))) return;
+        load();
+      } catch {
+        // Ignore malformed live-reload events.
+      }
+    };
+    load();
+    return () => {
+      flight?.abort();
+      clearTimeout(retry);
+      events.close();
+    };
+  }, [workspace, project]);
+  return view
+    ? <GapsView space={view} onOpenEntity={onOpenEntity} />
+    : <div className="map-working" role="status">{error ?? "Loading quality findings…"}</div>;
 }

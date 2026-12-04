@@ -1,4 +1,21 @@
-import type { DerivedEdge, LoadedSystem, StoreFile, TopicFile } from "../types";
+import type { MapComponent, MapEdge, MapStore, MapSystem, MapTopic } from "@groundwork/schema";
+import type { LoadedSystem, StoreFile, TopicFile } from "../types";
+
+export type CanvasSystem = LoadedSystem | MapSystem;
+export type CanvasComponent = LoadedSystem["components"][number] | MapComponent;
+export type CanvasStore = StoreFile | MapStore;
+export type CanvasTopic = TopicFile | MapTopic;
+
+export function systemCounts(system: CanvasSystem) {
+  return "component_count" in system
+    ? { components: system.component_count, stores: system.store_count, topics: system.topic_count }
+    : { components: system.components.length, stores: system.stores.length, topics: system.topics.length };
+}
+
+export function systemChildCount(system: CanvasSystem): number {
+  const { components, stores, topics } = systemCounts(system);
+  return components + stores + topics;
+}
 
 export interface DockedInfraItem {
   readonly id: string;
@@ -23,8 +40,8 @@ export interface SystemGroupingResult {
   readonly dockedStoreOwner: ReadonlyMap<string, string>; // storeId -> componentId or unitId
   readonly dockedTopicOwner: ReadonlyMap<string, string>; // topicId -> componentId or unitId
   readonly dockedLibraryIds: ReadonlySet<string>; // module IDs folded as chips when hideLibraries=true
-  readonly standaloneStores: readonly StoreFile[];
-  readonly standaloneTopics: readonly TopicFile[];
+  readonly standaloneStores: readonly CanvasStore[];
+  readonly standaloneTopics: readonly CanvasTopic[];
 }
 
 function slugify(s: string): string {
@@ -44,7 +61,7 @@ function humanizeUnitName(raw: string): string {
     .join(" ");
 }
 
-function toDockedStore(s: StoreFile): DockedInfraItem {
+function toDockedStore(s: CanvasStore): DockedInfraItem {
   return {
     id: s.id,
     kind: "store",
@@ -54,7 +71,7 @@ function toDockedStore(s: StoreFile): DockedInfraItem {
   };
 }
 
-function toDockedTopic(t: TopicFile): DockedInfraItem {
+function toDockedTopic(t: CanvasTopic): DockedInfraItem {
   return {
     id: t.id,
     kind: "topic",
@@ -71,8 +88,8 @@ function toDockedTopic(t: TopicFile): DockedInfraItem {
  * 3. Single-publisher topics docked onto their publisher service (or unit) so consume edges route cleanly from the publisher.
  */
 export function computeSystemGrouping(
-  sys: LoadedSystem,
-  edges: readonly DerivedEdge[],
+  sys: CanvasSystem,
+  edges: readonly MapEdge[],
   opts?: { hideLibraries?: boolean },
 ): SystemGroupingResult {
   const compIds = new Set(sys.components.map((c) => c.id));
@@ -158,10 +175,12 @@ export function computeSystemGrouping(
     if (readers.has(writerId)) continue; // writer also reads -> not a split writer/reader pair
 
     const writerComp = compById.get(writerId);
-    const writerHasSubOrJob =
-      (writerComp?.contracts.subscriptions?.length ?? 0) > 0 ||
-      (writerComp?.contracts.jobs?.length ?? 0) > 0;
-    const writerHasHttpApi = (writerComp?.contracts.interfaces?.length ?? 0) > 0;
+    const writerHasSubOrJob = writerComp && ("job_count" in writerComp
+      ? writerComp.subscription_count + writerComp.job_count > 0
+      : Boolean(writerComp.contracts.subscriptions?.length || writerComp.contracts.jobs?.length));
+    const writerHasHttpApi = writerComp && ("api_count" in writerComp
+      ? writerComp.api_count > 0
+      : Boolean(writerComp.contracts.interfaces?.length));
     const isDedicatedIngestor = writerHasSubOrJob && !writerHasHttpApi;
     if (!isDedicatedIngestor) continue;
 
@@ -189,7 +208,7 @@ export function computeSystemGrouping(
     dockedByComponent.set(compId, list);
   };
 
-  const standaloneStores: StoreFile[] = [];
+  const standaloneStores: CanvasStore[] = [];
   for (const s of sys.stores) {
     if (dockedStoreOwner.has(s.id)) continue; // already docked in a CQRS unit
     const touchers = storeTouchers.get(s.id) ?? new Set<string>();
@@ -221,7 +240,7 @@ export function computeSystemGrouping(
   }
 
   // Step 3: Dock single-publisher topics onto their publisher service (or unit)
-  const standaloneTopics: TopicFile[] = [];
+  const standaloneTopics: CanvasTopic[] = [];
   for (const t of sys.topics) {
     const pubs = topicPublishers.get(t.id) ?? new Set<string>();
     const cons = topicConsumers.get(t.id) ?? new Set<string>();
@@ -305,7 +324,7 @@ export function computeSystemGrouping(
  * 0 = Apps/UIs, 1 = Gateways/Routers, 2 = Services/Units, 3 = Shared Stores/Topics, 4 = Modules
  */
 export function getComponentPartition(
-  comp: LoadedSystem["components"][number],
+  comp: CanvasComponent,
   appCalledTargets: ReadonlySet<string>,
 ): number {
   if (comp.component.kind === "app") return 0;

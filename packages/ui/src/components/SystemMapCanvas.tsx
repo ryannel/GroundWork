@@ -1,4 +1,5 @@
-import ELK from "elkjs/lib/elk.bundled.js";
+import ELK from "elkjs/lib/elk-api.js";
+import ElkWorker from "elkjs/lib/elk-worker.min.js?worker";
 import {
   Box,
   Check,
@@ -24,14 +25,18 @@ import {
   X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { DerivedEdge, LoadedExternal, LoadedSystem, SpacePayload, StoreFile, TopicFile } from "../types";
-import { computeSystemGrouping, getComponentPartition, type DockedInfraItem } from "../utils/mapGrouping";
+import type { MapDomain, MapEdge, MapExternal } from "@groundwork/schema";
+import type { SpacePayload } from "../types";
+import {
+  computeSystemGrouping, getComponentPartition, systemChildCount, systemCounts,
+  type CanvasComponent, type CanvasStore, type CanvasSystem, type CanvasTopic, type DockedInfraItem,
+} from "../utils/mapGrouping";
 import { computeMapSpotlight, edgeSelectionId } from "../utils/mapSpotlight";
 import { getStoreTables } from "../utils/spaceLookup";
 import { buildRichEndpoints } from "./shared/ApiReferenceView";
 import { InteractiveViewport, type ContentBounds, type MinimapItem, type ViewportFocusTarget } from "./shared/InteractiveViewport";
 
-const elk = new ELK();
+const elk = new ELK({ workerFactory: () => new ElkWorker() });
 
 /** Convert an orthogonal ELK polyline into a smooth rounded-corner SVG path. */
 function roundedPolylinePath(points: readonly { x: number; y: number }[], radius = 12): string {
@@ -86,6 +91,7 @@ interface GraphNodeMeta {
   readonly expanded?: boolean;
   readonly isUnit?: boolean;
   readonly isDomain?: boolean;
+  readonly domainDepth?: number;
   readonly docked?: readonly DockedInfraItem[];
   readonly diffKind?: "added" | "modified" | "removed";
 }
@@ -111,11 +117,12 @@ interface PositionedEdge {
 }
 
 interface Props {
-  systems: readonly LoadedSystem[];
-  externals: readonly LoadedExternal[];
-  unassignedStores: readonly StoreFile[];
-  unassignedTopics: readonly TopicFile[];
-  edges: readonly DerivedEdge[];
+  domains?: readonly MapDomain[];
+  systems: readonly CanvasSystem[];
+  externals: readonly MapExternal[];
+  unassignedStores: readonly CanvasStore[];
+  unassignedTopics: readonly CanvasTopic[];
+  edges: readonly MapEdge[];
   evidence?: SpacePayload["evidence"];
   componentCodeInfo?: SpacePayload["component_code_info"];
   selectedId: string | null;
@@ -208,6 +215,7 @@ function edgeLayerOf(kind: string): EdgeLayer | null {
 }
 
 export function SystemMapCanvas({
+  domains,
   systems,
   externals,
   unassignedStores,
@@ -400,9 +408,54 @@ export function SystemMapCanvas({
     [expandedSystems, onToggleExpand],
   );
 
+  // Domain hierarchy helpers (supports arbitrary parent -> sub-domain nesting)
+  const domainMetaById = useMemo(() => {
+    const map = new Map<string, MapDomain>();
+    for (const d of domains ?? []) map.set(d.id, d);
+    return map;
+  }, [domains]);
+
+  const getDomainParent = useCallback(
+    (domId: string): string | undefined => {
+      const parent = domainMetaById.get(domId)?.parent;
+      return parent && parent !== domId ? parent : undefined;
+    },
+    [domainMetaById],
+  );
+
+  const getDomainAncestors = useCallback(
+    (domId: string): string[] => {
+      const chain: string[] = [];
+      const seen = new Set<string>();
+      let curr: string | undefined = domId;
+      while (curr && !seen.has(curr)) {
+        seen.add(curr);
+        chain.push(curr);
+        curr = getDomainParent(curr);
+      }
+      return chain;
+    },
+    [getDomainParent],
+  );
+
+  const getDomainLabel = useCallback(
+    (domId: string): string => domainMetaById.get(domId)?.name ?? formatDomainLabel(domId),
+    [domainMetaById],
+  );
+
+  const allDomainIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const sys of systems) {
+      for (const anc of getDomainAncestors(sys.system.domain ?? "domain:general")) {
+        set.add(anc);
+      }
+    }
+    return [...set];
+  }, [systems, getDomainAncestors]);
+
   // Prune stale domain IDs on workspace change
   useEffect(() => {
-    const validDomains = new Set(systems.map((s) => s.system.domain ?? "domain:general"));
+    const validDomains = new Set(allDomainIds);
     setExpandedDomains((prev) => {
       let changed = false;
       const next = new Set<string>();
@@ -412,9 +465,9 @@ export function SystemMapCanvas({
       }
       return changed ? next : prev;
     });
-  }, [systems]);
+  }, [allDomainIds]);
 
-  // If a system is expanded externally (e.g., via InspectorDrawer selection), ensure its domain is expanded
+  // If a system is expanded externally (e.g., via InspectorDrawer selection), ensure its domain & ancestor domains are expanded
   // and anchor the layout transition to that system if no anchor is already pending.
   const prevExpandedSystemsRef = useRef<ReadonlySet<string>>(expandedSystems);
   useEffect(() => {
@@ -427,7 +480,11 @@ export function SystemMapCanvas({
       if (!prev.has(sysId)) {
         addedSystems.push(sysId);
         const sys = systems.find((s) => s.id === sysId);
-        if (sys) newlyExpandedDomains.push(sys.system.domain ?? "domain:general");
+        if (sys) {
+          for (const anc of getDomainAncestors(sys.system.domain ?? "domain:general")) {
+            newlyExpandedDomains.push(anc);
+          }
+        }
       }
     }
     for (const sysId of prev) {
@@ -448,7 +505,7 @@ export function SystemMapCanvas({
         return new Set([...curr, ...newlyExpandedDomains]);
       });
     }
-  }, [expandedSystems, systems]);
+  }, [expandedSystems, systems, getDomainAncestors]);
 
   const toggleUnit = (unitId: string) => {
     pendingAnchorRef.current = {
@@ -540,12 +597,47 @@ export function SystemMapCanvas({
       : systems;
 
     const hasExplicitDomain = scopedSystems.some((s) => Boolean(s.system.domain));
-    const distinctDomains = new Set(scopedSystems.map((s) => s.system.domain ?? "domain:general"));
-    const useDomainContainers = !focusedSystemId && (distinctDomains.size > 1 || (distinctDomains.size === 1 && hasExplicitDomain));
-    const canCollapseDomains = useDomainContainers && distinctDomains.size > 1;
+    const distinctDirectDomains = new Set(scopedSystems.map((s) => s.system.domain ?? "domain:general"));
+    const activeDomainIds = new Set<string>();
+    for (const domId of distinctDirectDomains) {
+      for (const anc of getDomainAncestors(domId)) activeDomainIds.add(anc);
+    }
+    const useDomainContainers = !focusedSystemId && (activeDomainIds.size > 1 || (activeDomainIds.size === 1 && hasExplicitDomain));
+    const canCollapseDomains = useDomainContainers && activeDomainIds.size > 1;
     const domainChildrenMap = new Map<string, Array<Record<string, unknown>>>();
-    const systemsByDomain = new Map<string, LoadedSystem[]>();
+    const systemsByDomain = new Map<string, CanvasSystem[]>();
+    const childDomainsByParent = new Map<string, string[]>();
+    const rootDomainIds: string[] = [];
+
     if (useDomainContainers) {
+      // Preserve authored domains.yaml order first, then any inferred domains from systems
+      const orderedActiveDomains: string[] = [];
+      const seenActive = new Set<string>();
+      for (const d of domains ?? []) {
+        if (activeDomainIds.has(d.id) && !seenActive.has(d.id)) {
+          seenActive.add(d.id);
+          orderedActiveDomains.push(d.id);
+        }
+      }
+      for (const id of activeDomainIds) {
+        if (!seenActive.has(id)) {
+          seenActive.add(id);
+          orderedActiveDomains.push(id);
+        }
+      }
+      for (const domId of orderedActiveDomains) {
+        const parent = getDomainParent(domId);
+        if (parent && activeDomainIds.has(parent)) {
+          let list = childDomainsByParent.get(parent);
+          if (!list) {
+            list = [];
+            childDomainsByParent.set(parent, list);
+          }
+          list.push(domId);
+        } else {
+          rootDomainIds.push(domId);
+        }
+      }
       for (const sys of scopedSystems) {
         const domId = sys.system.domain ?? "domain:general";
         let list = systemsByDomain.get(domId);
@@ -557,20 +649,34 @@ export function SystemMapCanvas({
       }
     }
 
+    const collapsedAncestorOf = (domId: string): string | null => {
+      if (!canCollapseDomains) return null;
+      const chain = getDomainAncestors(domId);
+      // Walk outermost -> innermost so the highest collapsed ancestor captures all descendants
+      for (let i = chain.length - 1; i >= 0; i--) {
+        const anc = chain[i]!;
+        if (!expandedDomains.has(anc)) return anc;
+      }
+      return null;
+    };
+
     for (const sys of scopedSystems) {
       const domId = sys.system.domain ?? "domain:general";
-      if (canCollapseDomains && !expandedDomains.has(domId)) {
-        // Domain is collapsed: roll all systems & their internals up to the domain card
-        compToVisible.set(sys.id, domId);
-        for (const c of sys.components) compToVisible.set(c.id, domId);
-        for (const s of sys.stores) compToVisible.set(s.id, domId);
-        for (const t of sys.topics) compToVisible.set(t.id, domId);
+      const collapsedDomId = collapsedAncestorOf(domId);
+      if (collapsedDomId) {
+        // Domain (or an ancestor cluster domain) is collapsed: roll all systems & their internals up to it
+        compToVisible.set(sys.id, collapsedDomId);
+        for (const c of sys.components) compToVisible.set(c.id, collapsedDomId);
+        for (const s of sys.stores) compToVisible.set(s.id, collapsedDomId);
+        for (const t of sys.topics) compToVisible.set(t.id, collapsedDomId);
         continue;
       }
 
-      const hasChildren = sys.components.length + sys.stores.length + sys.topics.length > 0;
-      const isExpanded = hasChildren && (focusedSystemId === sys.id || (!focusedSystemId && expandedSystems.has(sys.id)));
-      const dataCount = sys.stores.length + sys.topics.length;
+      const { components: componentCount, stores: storeCount, topics: topicCount } = systemCounts(sys);
+      const hasChildren = componentCount + storeCount + topicCount > 0;
+      const hasLoadedChildren = sys.components.length + sys.stores.length + sys.topics.length > 0;
+      const isExpanded = hasLoadedChildren && (focusedSystemId === sys.id || (!focusedSystemId && expandedSystems.has(sys.id)));
+      const dataCount = storeCount + topicCount;
       const sysDiff = diffByEntity?.get(sys.id);
 
       metaById.set(sys.id, {
@@ -581,7 +687,7 @@ export function SystemMapCanvas({
         mapped: sys.system.mapped,
         badge: sys.system.mapped ? sys.system.domain?.replace(/^domain:/, "") : "unmapped stub",
         countText: sys.system.mapped
-          ? `${plural(sys.components.length, "component")}${dataCount > 0 ? ` · ${dataCount} data` : ""}`
+          ? `${plural(componentCount, "component")}${dataCount > 0 ? ` · ${dataCount} data` : ""}`
           : "consumer-observed",
         expandable: hasChildren,
         expanded: isExpanded,
@@ -622,21 +728,24 @@ export function SystemMapCanvas({
         }
 
         const buildComponentMeta = (
-          c: LoadedSystem["components"][number],
+          c: CanvasComponent,
           docked: readonly DockedInfraItem[],
         ): { meta: GraphNodeMeta; width: number; height: number } => {
           const cDiff = diffByEntity?.get(c.id);
-          const matchedSurfaces = componentCodeInfo?.[c.id]?.matched_surfaces ?? [];
-          const richEps = buildRichEndpoints(
-            c.contracts.interfaces ?? [],
-            c.contracts.schemas ?? [],
-            matchedSurfaces,
-            c.component.triage ?? [],
-          );
-          const businessEps = richEps.filter((e) => !e.triageDisposition);
-          const apiCount = businessEps.length > 0 ? businessEps.length : richEps.length;
+          const projected = "api_count" in c;
+          let apiCount = projected ? c.api_count : 0;
+          if (!projected) {
+            const richEps = buildRichEndpoints(
+              c.contracts.interfaces ?? [], c.contracts.schemas ?? [],
+              componentCodeInfo?.[c.id]?.matched_surfaces ?? [], c.component.triage ?? [],
+            );
+            apiCount = richEps.filter(e => !e.triageDisposition).length || richEps.length;
+          }
+          const handlerCount = projected ? c.handler_count : c.handlers.handlers.length;
           const pkgStruct = componentCodeInfo?.[c.id]?.package_structure;
-          const zoneCount = c.orientation?.zones?.length ?? 0;
+          const zoneCount = projected ? c.zone_count : c.orientation?.zones?.length ?? 0;
+          const exportCount = projected ? c.export_count : c.component.public_modules?.length ?? 0;
+          const dependencyCount = projected ? c.dependency_count : c.component.depends_on?.length ?? 0;
           const usedByCount = incomingCountByComp.get(c.id)?.size ?? 0;
 
           const badge = usedByCount >= 3 ? `used by ${usedByCount}` : c.component.tech;
@@ -645,10 +754,10 @@ export function SystemMapCanvas({
               ? zoneCount > 0 && pkgStruct
                 ? `${plural(zoneCount, "zone")} · ${plural(pkgStruct.source_files, "file")}`
                 : pkgStruct
-                  ? `${plural(pkgStruct.source_files, "file")} · ${plural(c.component.depends_on?.length ?? 0, "dep")}`
-                  : `${plural(c.component.public_modules?.length ?? 0, "export")} · ${plural(c.component.depends_on?.length ?? 0, "dep")}`
-              : apiCount > 0 || c.handlers.handlers.length > 0
-                ? `${plural(apiCount, "API")} · ${plural(c.handlers.handlers.length, "handler")}`
+                  ? `${plural(pkgStruct.source_files, "file")} · ${plural(dependencyCount, "dep")}`
+                  : `${plural(exportCount, "export")} · ${plural(dependencyCount, "dep")}`
+              : apiCount > 0 || handlerCount > 0
+                ? `${plural(apiCount, "API")} · ${plural(handlerCount, "handler")}`
                 : pkgStruct
                   ? `${plural(pkgStruct.source_files, "file")}`
                   : badge === c.component.tech
@@ -816,7 +925,7 @@ export function SystemMapCanvas({
         const visibleStores = grouping ? grouping.standaloneStores : sys.stores;
         for (const s of visibleStores) {
           compToVisible.set(s.id, s.id);
-          const storeTableCount = getStoreTables(spaceLikeForStores, s).length;
+          const storeTableCount = "table_count" in s ? s.table_count : getStoreTables(spaceLikeForStores, s).length;
           metaById.set(s.id, {
             id: s.id,
             kind: "store",
@@ -841,7 +950,7 @@ export function SystemMapCanvas({
             kind: "topic",
             title: t.name,
             subtitle: `${t.form}${t.tech ? ` · ${t.tech}` : ""}`,
-            badge: plural(t.messages?.length ?? 0, "msg"),
+            badge: plural("message_count" in t ? t.message_count : t.messages?.length ?? 0, "msg"),
             diffKind: diffByEntity?.get(t.id),
           });
           innerChildren.push({
@@ -885,55 +994,96 @@ export function SystemMapCanvas({
     }
 
     if (useDomainContainers) {
-      for (const [domId, domSystems] of systemsByDomain.entries()) {
+      const descSystemsCache = new Map<string, CanvasSystem[]>();
+      const getDescendantSystems = (domId: string): CanvasSystem[] => {
+        const cached = descSystemsCache.get(domId);
+        if (cached) return cached;
+        const result: CanvasSystem[] = [...(systemsByDomain.get(domId) ?? [])];
+        for (const childDomId of childDomainsByParent.get(domId) ?? []) {
+          result.push(...getDescendantSystems(childDomId));
+        }
+        descSystemsCache.set(domId, result);
+        return result;
+      };
+
+      const buildDomainNode = (domId: string, depth: number): Record<string, unknown> => {
+        const childDomIds = childDomainsByParent.get(domId) ?? [];
+        const directSysNodes = domainChildrenMap.get(domId) ?? [];
+        const descSystems = getDescendantSystems(domId);
         const isDomExpanded = !canCollapseDomains || expandedDomains.has(domId);
+
         if (!isDomExpanded) {
-          const totalComps = domSystems.reduce((sum, s) => sum + s.components.length, 0);
-          const previewNames = domSystems.slice(0, 3).map((s) => s.system.name);
-          const more = domSystems.length > 3 ? ` +${domSystems.length - 3}` : "";
+          compToVisible.set(domId, domId);
+          for (const childDomId of childDomIds) compToVisible.set(childDomId, domId);
+          const totalComps = descSystems.reduce((sum, s) => sum + systemCounts(s).components, 0);
+          const previewItems = childDomIds.length > 0
+            ? childDomIds.map((cid) => getDomainLabel(cid))
+            : descSystems.map((s) => s.system.name);
+          const previewNames = previewItems.slice(0, 3);
+          const more = previewItems.length > 3 ? ` +${previewItems.length - 3}` : "";
+          const countParts: string[] = [];
+          if (childDomIds.length > 0) countParts.push(plural(childDomIds.length, "sub-domain"));
+          countParts.push(plural(descSystems.length, "system"));
+          if (totalComps > 0) countParts.push(plural(totalComps, "component"));
+
           metaById.set(domId, {
             id: domId,
             kind: "domain",
-            title: formatDomainLabel(domId),
+            title: getDomainLabel(domId),
             subtitle: `${previewNames.join(" · ")}${more}`,
-            countText: `${plural(domSystems.length, "system")}${totalComps > 0 ? ` · ${plural(totalComps, "component")}` : ""}`,
+            countText: countParts.join(" · "),
+            badge: depth === 0 && childDomIds.length > 0 ? "domain" : depth > 0 ? "sub-domain" : undefined,
             expandable: true,
             expanded: false,
             isDomain: true,
+            domainDepth: depth,
           });
-          elkChildren.push({
+          return {
             id: domId,
-            width: 268,
+            width: depth === 0 && childDomIds.length > 0 ? 292 : 268,
             height: 126,
-          });
-        } else {
-          const domChildren = domainChildrenMap.get(domId) ?? [];
-          metaById.set(domId, {
-            id: domId,
-            kind: "domain",
-            title: formatDomainLabel(domId),
-            subtitle: plural(domChildren.length, "system"),
-            expandable: canCollapseDomains,
-            expanded: true,
-            isDomain: true,
-          });
-          elkChildren.push({
-            id: domId,
-            layoutOptions: {
-              "elk.algorithm": "layered",
-              "elk.direction": "RIGHT",
-              "elk.aspectRatio": "1.75",
-              "elk.separateConnectedComponents": "true",
-              "elk.spacing.componentComponent": "26",
-              "elk.padding": "[top=44,left=20,bottom=20,right=20]",
-              "elk.spacing.nodeNode": "24",
-              "elk.layered.spacing.nodeNodeBetweenLayers": "52",
-              "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
-              "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
-            },
-            children: domChildren,
-          });
+          };
         }
+
+        compToVisible.set(domId, domId);
+        const nestedChildren: Array<Record<string, unknown>> = [
+          ...childDomIds.map((cid) => buildDomainNode(cid, depth + 1)),
+          ...directSysNodes,
+        ];
+        const subParts: string[] = [];
+        if (childDomIds.length > 0) subParts.push(plural(childDomIds.length, "sub-domain"));
+        subParts.push(plural(descSystems.length, "system"));
+
+        metaById.set(domId, {
+          id: domId,
+          kind: "domain",
+          title: getDomainLabel(domId),
+          subtitle: subParts.join(" · "),
+          expandable: canCollapseDomains,
+          expanded: true,
+          isDomain: true,
+          domainDepth: depth,
+        });
+        return {
+          id: domId,
+          layoutOptions: {
+            "elk.algorithm": "layered",
+            "elk.direction": "RIGHT",
+            "elk.aspectRatio": depth === 0 ? "1.8" : "1.65",
+            "elk.separateConnectedComponents": "true",
+            "elk.spacing.componentComponent": depth === 0 ? "28" : "22",
+            "elk.padding": depth === 0 ? "[top=46,left=22,bottom=22,right=22]" : "[top=42,left=16,bottom=16,right=16]",
+            "elk.spacing.nodeNode": depth === 0 ? "24" : "20",
+            "elk.layered.spacing.nodeNodeBetweenLayers": depth === 0 ? "52" : "44",
+            "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
+            "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
+          },
+          children: nestedChildren,
+        };
+      };
+
+      for (const rootDomId of rootDomainIds) {
+        elkChildren.push(buildDomainNode(rootDomId, 0));
       }
     }
 
@@ -1008,9 +1158,9 @@ export function SystemMapCanvas({
       const key = `${src}|${dst}|${e.kind}`;
       const existing = edgeByKey.get(key);
       if (existing) {
-        existing.count += 1;
+        existing.count += e.count ?? 1;
       } else {
-        edgeByKey.set(key, { src, dst, kind: e.kind, label: e.label ?? e.kind, count: 1 });
+        edgeByKey.set(key, { src, dst, kind: e.kind, label: e.label ?? e.kind, count: e.count ?? 1 });
       }
     }
 
@@ -1074,7 +1224,7 @@ export function SystemMapCanvas({
     }
 
     return { metaById, compToVisible, dockedOwnerById, elkChildren, elkEdges, hiddenSupportCount, useDomainContainers };
-  }, [systems, externals, unassignedStores, unassignedTopics, edges, expandedDomains, expandedSystems, expandedUnits, focusedSystemId, focusedNeighborIds, showExternals, hideSupportModules, connectedEntityIds, compactInfra, hideLibraries, hiddenEdgeLayers, diffByEntity, spaceLikeForStores, componentCodeInfo, incomingCountByComp, directDepsOnly]);
+  }, [domains, systems, externals, unassignedStores, unassignedTopics, edges, expandedDomains, expandedSystems, expandedUnits, focusedSystemId, focusedNeighborIds, showExternals, hideSupportModules, connectedEntityIds, compactInfra, hideLibraries, hiddenEdgeLayers, diffByEntity, spaceLikeForStores, componentCodeInfo, incomingCountByComp, directDepsOnly, getDomainAncestors, getDomainParent, getDomainLabel]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1600,11 +1750,14 @@ export function SystemMapCanvas({
       hits.push({ id, visibleId, domainId, systemId });
     };
 
+    for (const domId of allDomainIds) {
+      const domMeta = domainMetaById.get(domId);
+      if (matchesText(getDomainLabel(domId), domId, domMeta?.purpose)) {
+        pushHit(domId, domMeta?.parent);
+      }
+    }
     for (const sys of systems) {
       const domId = sys.system.domain ?? "domain:general";
-      if (matchesText(formatDomainLabel(domId), domId)) {
-        pushHit(domId, domId);
-      }
       if (matchesText(sys.system.name, sys.id, sys.system.purpose)) {
         pushHit(sys.id, domId);
       }
@@ -1636,7 +1789,7 @@ export function SystemMapCanvas({
       if (matchesText(top.name, top.id, top.tech)) pushHit(top.id);
     }
     return hits;
-  }, [normalizedQuery, systems, externals, unassignedStores, unassignedTopics, visibleModel.compToVisible, visibleModel.dockedOwnerById]);
+  }, [normalizedQuery, allDomainIds, domainMetaById, getDomainLabel, systems, externals, unassignedStores, unassignedTopics, visibleModel.compToVisible, visibleModel.dockedOwnerById]);
 
   useEffect(() => {
     setSearchMatchIdx(-1);
@@ -1657,8 +1810,11 @@ export function SystemMapCanvas({
     const idx = (base + delta + allSearchMatches.length) % allSearchMatches.length;
     setSearchMatchIdx(idx);
     const hit = allSearchMatches[idx]!;
-    if (hit.domainId && !expandedDomains.has(hit.domainId)) {
-      setExpandedDomains((prev) => new Set([...prev, hit.domainId!]));
+    if (hit.domainId) {
+      const toExpand = getDomainAncestors(hit.domainId);
+      if (toExpand.some((d) => !expandedDomains.has(d))) {
+        setExpandedDomains((prev) => new Set([...prev, ...toExpand]));
+      }
     }
     if (hit.systemId && !expandedSystems.has(hit.systemId) && focusedSystemId !== hit.systemId) {
       onToggleExpand(hit.systemId);
@@ -1699,14 +1855,10 @@ export function SystemMapCanvas({
     [nodes],
   );
 
-  const allDomainIds = useMemo(
-    () => [...new Set(systems.map((s) => s.system.domain ?? "domain:general"))],
-    [systems],
-  );
   const hasCollapsibleDomains = !focusedSystemId && allDomainIds.length > 1;
   const allDomainsExpanded = !hasCollapsibleDomains || expandedDomains.size >= allDomainIds.length;
   const anyDomainExpanded = hasCollapsibleDomains && expandedDomains.size > 0;
-  const expandableSystemsCount = systems.filter((s) => s.components.length + s.stores.length + s.topics.length > 0).length;
+  const expandableSystemsCount = systems.filter(s => systemChildCount(s) > 0).length;
   const allExpanded = allDomainsExpanded && expandableSystemsCount > 0 && expandedSystems.size >= expandableSystemsCount;
   const anyExpandedNow = focusedSystemId !== null || expandedSystems.size > 0;
   const hasLibraries = systems.some((s) => s.components.some((c) => c.component.kind === "module"));
@@ -1767,7 +1919,7 @@ export function SystemMapCanvas({
                   <option value="">Focus a system…</option>
                   {systems.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.system.name} ({s.components.length})
+                      {s.system.name} ({systemCounts(s).components})
                     </option>
                   ))}
                 </select>
@@ -1803,7 +1955,7 @@ export function SystemMapCanvas({
             )}
           </div>
 
-          {!focusedSystemId && (hasCollapsibleDomains || (expandableSystemsCount > 0 && onExpandAll && onCollapseAll)) && (
+          {!focusedSystemId && (hasCollapsibleDomains || (expandableSystemsCount > 0 && (onExpandAll || anyExpandedNow) && onCollapseAll)) && (
             <div className="pill-group">
               {hasCollapsibleDomains && !allDomainsExpanded ? (
                 <button
@@ -2119,10 +2271,11 @@ export function SystemMapCanvas({
             {/* Domain, System & Conceptual Unit Containers first */}
             {containerNodes.map((n) => {
                 const isDomain = Boolean(n.meta.isDomain);
+                const isSubDomain = isDomain && (n.meta.domainDepth ?? 0) > 0;
                 const isUnit = Boolean(n.meta.isUnit);
                 const isRecentToggle = recentToggledId === n.id;
                 const isEntering = enteringNodeIds.has(n.id);
-                const headerH = isDomain ? 38 : isUnit && n.meta.docked?.length ? 64 : 46;
+                const headerH = isSubDomain ? 36 : isDomain ? 40 : isUnit && n.meta.docked?.length ? 64 : 46;
                 return (
                   <g key={n.id} opacity={isEntering ? enteringNodeOpacity : 1}>
                     <rect
@@ -2130,27 +2283,37 @@ export function SystemMapCanvas({
                       y={n.y}
                       width={n.width}
                       height={n.height}
-                      rx={isDomain ? 18 : isUnit ? 12 : 14}
-                      fill={isDomain ? "var(--canvas-domain-bg, rgba(99, 102, 241, 0.035))" : isUnit ? "var(--surface)" : "var(--canvas-container)"}
+                      rx={isSubDomain ? 14 : isDomain ? 20 : isUnit ? 12 : 14}
+                      fill={
+                        isSubDomain
+                          ? "var(--canvas-subdomain-bg, rgba(99, 102, 241, 0.055))"
+                          : isDomain
+                            ? "var(--canvas-domain-bg, rgba(99, 102, 241, 0.032))"
+                            : isUnit
+                              ? "var(--surface)"
+                              : "var(--canvas-container)"
+                      }
                       fillOpacity={isUnit ? 0.55 : 1}
                       stroke={
                         selectedId === n.id || isRecentToggle
                           ? "var(--accent)"
-                          : isDomain
-                            ? "var(--border-strong)"
-                            : isUnit
-                              ? "var(--accent)"
-                              : "var(--border-strong)"
+                          : isSubDomain
+                            ? "var(--accent)"
+                            : isDomain
+                              ? "var(--border-strong)"
+                              : isUnit
+                                ? "var(--accent)"
+                                : "var(--border-strong)"
                       }
-                      strokeOpacity={isRecentToggle ? 0.95 : isDomain ? 0.6 : isUnit && selectedId !== n.id ? 0.5 : 1}
-                      strokeWidth={selectedId === n.id || isRecentToggle ? 2.25 : isDomain ? 1.25 : 1.5}
+                      strokeOpacity={isRecentToggle ? 0.95 : isSubDomain ? 0.32 : isDomain ? 0.65 : isUnit && selectedId !== n.id ? 0.5 : 1}
+                      strokeWidth={selectedId === n.id || isRecentToggle ? 2.25 : isSubDomain ? 1.15 : isDomain ? 1.35 : 1.5}
                       strokeDasharray={isDomain ? "none" : isUnit ? "4 3" : "6 4"}
                       style={isRecentToggle ? { filter: "drop-shadow(0 0 10px rgba(99, 102, 241, 0.28))" } : undefined}
                     />
                     <foreignObject x={n.x} y={n.y} width={n.width} height={headerH}>
                       {isDomain ? (
                         <div
-                          className="domain-container-header"
+                          className={`domain-container-header${isSubDomain ? " is-subdomain" : ""}`}
                           data-no-pan
                           data-node-id={n.id}
                           style={{ cursor: "pointer" }}

@@ -720,7 +720,7 @@ export interface SpacePayload {
     readonly actors?: readonly { readonly id: string; readonly name: string; readonly summary: string }[];
     readonly organisations?: readonly { readonly id: string; readonly name: string; readonly categories?: readonly string[] }[];
   };
-  readonly domains: readonly { readonly id: string; readonly name: string; readonly purpose: string }[];
+  readonly domains: readonly { readonly id: string; readonly name: string; readonly parent?: string; readonly purpose: string }[];
   readonly glossary?: readonly { readonly term: string; readonly definition: string; readonly refers_to?: string }[];
   readonly design_system?: {
     readonly direction?: {

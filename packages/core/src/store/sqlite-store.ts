@@ -18,6 +18,14 @@ import { buildStepGraph, type StepGraph } from "../step-graph.js";
 
 export const SQLITE_SCHEMA_VERSION = "4";
 
+export class StaleIndexInputsError extends Error {}
+
+export interface IndexedQualityOverview {
+  readonly completeness: ReturnType<typeof computeCompleteness>;
+  readonly gaps: SpaceIndex["gaps"];
+  readonly quality: { readonly counts: GapLedger["summary"]["by_layer"] };
+}
+
 export type SliceName =
   | "graph"
   | "gaps"
@@ -398,13 +406,13 @@ function collectSpaceInputFiles(spaceDir: string): FileStatEntry[] {
         walk(abs, rel);
       } else if (ent.isFile()) {
         const lower = ent.name.toLowerCase();
-        if (lower.endsWith(".yaml") || lower.endsWith(".yml") || lower.endsWith(".json")) {
+        if (lower.endsWith(".yaml") || lower.endsWith(".yml") || lower.endsWith(".json") || lower.endsWith(".json.gz")) {
           try {
             const st = fs.statSync(abs);
             results.push({
               relPath: rel,
               absPath: abs,
-              mtimeMs: Math.trunc(st.mtimeMs),
+              mtimeMs: st.mtimeMs,
               sizeBytes: st.size,
             });
           } catch {
@@ -415,6 +423,9 @@ function collectSpaceInputFiles(spaceDir: string): FileStatEntry[] {
     }
   };
   walk(spaceDir, "");
+  if (path.basename(path.dirname(spaceDir)) === "projects") {
+    walk(path.resolve(spaceDir, "..", "..", "shared", "externals"), "../../shared/externals");
+  }
   results.sort((a, b) => a.relPath.localeCompare(b.relPath));
   return results;
 }
@@ -476,14 +487,16 @@ export class SpaceStore {
   private cachedBindings?: SpaceBindingIndex;
   private cachedGapLedger?: GapLedger;
 
-  constructor(spaceDir: string, options?: { readonly dbPath?: string }) {
+  constructor(spaceDir: string, options?: { readonly dbPath?: string; readonly readOnly?: boolean }) {
     this.spaceDir = path.resolve(spaceDir);
     const gwDir = path.join(this.spaceDir, ".groundwork");
-    if (!options?.dbPath) {
+    if (!options?.dbPath && !options?.readOnly) {
       fs.mkdirSync(gwDir, { recursive: true });
     }
     this.dbPath = options?.dbPath ?? path.join(gwDir, "index.db");
-    this.db = this.openDatabase(this.dbPath);
+    this.db = options?.readOnly
+      ? new DatabaseSync(this.dbPath, { readOnly: true, timeout: 50 })
+      : this.openDatabase(this.dbPath);
   }
 
   private openDatabase(dbPath: string): DatabaseSync {
@@ -571,10 +584,15 @@ export class SpaceStore {
    * Synchronizes the SQLite database with the YAML + evidence files on disk.
    * Fast-paths in <5ms when no tracked file mtime/size/hash has changed.
    */
-  sync(options?: { readonly force?: boolean }): SyncDelta {
+  sync(options?: {
+    readonly force?: boolean;
+    readonly verifyPaths?: ReadonlySet<string>;
+    readonly deferUnstableInputs?: boolean;
+  }): SyncDelta {
     const t0 = performance.now();
     const currentSchemaVer = this.getMeta("db_schema_version");
     const force = options?.force === true || currentSchemaVer !== SQLITE_SCHEMA_VERSION;
+    const baseRevision = this.getRevision();
 
     const diskFiles = collectSpaceInputFiles(this.spaceDir);
     const existingRows = this.db
@@ -592,7 +610,7 @@ export class SpaceStore {
 
     for (const f of diskFiles) {
       const prev = existingMap.get(f.relPath);
-      if (!force && prev && prev.mtime_ms === f.mtimeMs && prev.size_bytes === f.sizeBytes) {
+      if (!force && !options?.verifyPaths?.has(f.relPath) && prev && prev.mtime_ms === f.mtimeMs && prev.size_bytes === f.sizeBytes) {
         nextHashes.set(f.relPath, { sha256: prev.sha256, mtimeMs: prev.mtime_ms, sizeBytes: prev.size_bytes });
         continue;
       }
@@ -610,6 +628,13 @@ export class SpaceStore {
     }
 
     if (!force && changedFiles.length === 0) {
+      const update = this.db.prepare("UPDATE file_hashes SET mtime_ms = ?, size_bytes = ? WHERE rel_path = ? AND sha256 = ?");
+      for (const [file, next] of nextHashes) {
+        const prev = existingMap.get(file);
+        if (prev && (prev.mtime_ms !== next.mtimeMs || prev.size_bytes !== next.sizeBytes)) {
+          update.run(next.mtimeMs, next.sizeBytes, file, next.sha256);
+        }
+      }
       return {
         revision: this.getRevision(),
         changed: false,
@@ -622,6 +647,9 @@ export class SpaceStore {
 
     // Single canonical pipeline: loadSpace -> StepGraph -> SpaceBindingIndex -> Completeness -> Index -> Citations -> GapLedger
     const model = loadSpace(this.spaceDir);
+    if (options?.deferUnstableInputs && model.problems.some(p => p.code === "mixed_scan_generation")) {
+      throw new StaleIndexInputsError("Scanner evidence contains mixed generations");
+    }
     const stepGraph = buildStepGraph(model);
     const bindings = buildSpaceBindings(model, stepGraph);
     const completeness = computeCompleteness(model, { stepGraph, bindings });
@@ -642,8 +670,17 @@ export class SpaceStore {
     this.cachedBindings = bindings;
     this.cachedGapLedger = gapLedger;
 
-    const nextRevision = this.getRevision() + 1;
-    this.writeSnapshot(model, index, stepGraph, bindings, citations, gapLedger, nextHashes, nextRevision);
+    if (options?.deferUnstableInputs) {
+      const after = collectSpaceInputFiles(this.spaceDir);
+      if (after.length !== diskFiles.length || after.some((file, i) => {
+        const before = diskFiles[i];
+        return file.relPath !== before?.relPath || file.mtimeMs !== before.mtimeMs || file.sizeBytes !== before.sizeBytes;
+      })) {
+        throw new StaleIndexInputsError("Workspace changed while the index was being built");
+      }
+    }
+    const nextRevision = baseRevision + 1;
+    this.writeSnapshot(model, index, stepGraph, bindings, citations, gapLedger, completeness, nextHashes, nextRevision, baseRevision);
 
     return {
       revision: nextRevision,
@@ -662,11 +699,16 @@ export class SpaceStore {
     bindings: SpaceBindingIndex,
     citations: readonly IndexedCitation[],
     gapLedger: GapLedger,
+    completeness: ReturnType<typeof computeCompleteness>,
     fileHashes: Map<string, { sha256: string; mtimeMs: number; sizeBytes: number }>,
     revision: number,
+    baseRevision: number,
   ): void {
     this.db.exec("BEGIN IMMEDIATE");
     try {
+      if (this.getRevision() !== baseRevision) {
+        throw new StaleIndexInputsError("Another process published a workspace revision");
+      }
       this.db.exec(`
         DELETE FROM file_hashes;
         DELETE FROM entities;
@@ -1187,6 +1229,21 @@ export class SpaceStore {
       }
 
       // Edges from SpaceIndex
+      for (const [kind, assets] of [
+        ["store", model.unassigned_stores],
+        ["topic", model.unassigned_topics],
+      ] as const) {
+        for (const asset of assets) {
+          recordEntity({
+            id: asset.id, kind, name: asset.name, system_id: null, component_id: null,
+            summary: asset.summary ?? null, surface_key: null,
+            file_path: `unassigned/${kind}s/${asset.id.replace(/^[^:]+:/, "")}.yaml`,
+            line: null, payload: asset,
+            body: [asset.form, asset.tech].filter(Boolean).join(" "),
+          });
+        }
+      }
+
       const insertEdge = this.db.prepare(`
         INSERT INTO edges
           (kind, from_id, to_id, from_system_id, to_system_id, via_entity_id, via_step_id, label, metadata_json)
@@ -1456,7 +1513,9 @@ export class SpaceStore {
         );
       }
 
-      // Glossary (placeholder for future workspace glossary terms)
+      this.setMeta("quality_overview", JSON.stringify({
+        completeness, gaps: index.gaps, quality: { counts: gapLedger.summary.by_layer },
+      } satisfies IndexedQualityOverview));
       this.setMeta("db_schema_version", SQLITE_SCHEMA_VERSION);
       this.setMeta("revision", String(revision));
       this.setMeta("synced_at", new Date().toISOString());
@@ -1552,6 +1611,23 @@ export class SpaceStore {
 
   getEntity(id: string): StoredEntityRow | undefined {
     return this.db.prepare("SELECT * FROM entities WHERE id = ?").get(id) as StoredEntityRow | undefined;
+  }
+
+  getQualityOverview(): IndexedQualityOverview | undefined {
+    const json = this.getMeta("quality_overview");
+    return json ? JSON.parse(json) as IndexedQualityOverview : undefined;
+  }
+
+  getEntitySummary(id: string): { name: string; summary: string | null; gaps: number } | undefined {
+    return this.db.prepare(`
+      SELECT e.name, e.summary, (
+        SELECT COUNT(*) FROM gaps g
+         WHERE g.subject_id = e.id
+            OR (e.kind = 'system' AND g.system_id = e.id)
+            OR (e.kind = 'component' AND g.component_id = e.id)
+      ) AS gaps
+        FROM entities e WHERE e.id = ?
+    `).get(id) as { name: string; summary: string | null; gaps: number } | undefined;
   }
 
   listEntities(filter?: {
@@ -1925,9 +2001,9 @@ export class SpaceStore {
   }
 }
 
-export function openSpaceStore(spaceDir: string, options?: { readonly sync?: boolean }): SpaceStore {
-  const store = new SpaceStore(spaceDir);
-  if (options?.sync !== false) {
+export function openSpaceStore(spaceDir: string, options?: { readonly sync?: boolean; readonly readOnly?: boolean }): SpaceStore {
+  const store = new SpaceStore(spaceDir, options);
+  if (!options?.readOnly && options?.sync !== false) {
     store.sync();
   }
   return store;

@@ -1,11 +1,8 @@
 import { AlertTriangle, FileCode2, GitBranch, Map as MapIcon, Search } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { CommandPalette, type SearchHit } from "./components/CommandPalette";
-import { EntityDetailPage } from "./components/EntityDetailPage";
-import { FlowsView } from "./components/FlowsView";
-import { GapsView } from "./components/GapsView";
-import { InspectorDrawer } from "./components/InspectorDrawer";
-import { PlanStudio } from "./components/PlanStudio";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import type { SearchHit } from "./components/CommandPalette";
+import { IndexedCommandPalette } from "./components/IndexedCommandPalette";
+import { MapWorkspace } from "./components/MapWorkspace";
 import { SystemMapCanvas } from "./components/SystemMapCanvas";
 import { ThemeToggle } from "./components/shared/ThemeToggle";
 import { WorkspaceLanding } from "./components/WorkspaceLanding";
@@ -24,16 +21,30 @@ import {
 } from "./router";
 import type { SpacePayload, WorkspaceSummary } from "./types";
 
+const CommandPalette = lazy(() => import("./components/CommandPalette").then(module => ({ default: module.CommandPalette })));
+const EntityDetailPage = lazy(() => import("./components/EntityDetailPage").then(module => ({ default: module.EntityDetailPage })));
+const FlowsView = lazy(() => import("./components/FlowsView").then(module => ({ default: module.FlowsView })));
+const IndexedGapsView = lazy(() => import("./components/GapsView").then(module => ({ default: module.IndexedGapsView })));
+const GapsView = lazy(() => import("./components/GapsView").then(module => ({ default: module.GapsView })));
+const InspectorDrawer = lazy(() => import("./components/InspectorDrawer").then(module => ({ default: module.InspectorDrawer })));
+const PlanStudio = lazy(() => import("./components/PlanStudio").then(module => ({ default: module.PlanStudio })));
+
 export function App() {
   const [route, setRoute] = useState<AppRoute>(() => getCurrentRoute());
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
-  const [space, setSpace] = useState<SpacePayload | null>(null);
+  const [loadedSpace, setLoadedSpace] = useState<{ key: string; payload: SpacePayload } | null>(null);
+  const [spaceError, setSpaceError] = useState<string>();
+  const liveMap = !IS_STATIC_DEMO && route.kind === "map";
+  const liveGaps = !IS_STATIC_DEMO && route.kind === "gaps";
+  const useLegacySpace = !liveMap && !liveGaps;
   const [expandedSystems, setExpandedSystems] = useState<Set<string>>(new Set());
   const [cmdOpen, setCmdOpen] = useState(false);
 
   const activeWs = route.kind === "landing" ? null : route.ws;
   const activeProject = route.kind === "landing" ? undefined : route.project;
   const selectedMapId = route.kind === "map" ? route.select ?? null : null;
+  const spaceKey = JSON.stringify([activeWs, activeProject]);
+  const space = useLegacySpace && loadedSpace?.key === spaceKey ? loadedSpace.payload : null;
 
   // Listen to native Browser Back / Forward (and hashchange in static demo mode)
   useEffect(() => {
@@ -63,51 +74,49 @@ export function App() {
     setWorkspaces(data.workspaces);
   }, []);
 
-  const loadActiveSpace = useCallback(async (wsId: string, projectId?: string, resetExpand = false) => {
-    if (!wsId) return;
-    const data = await fetchSpace(wsId, projectId);
-    setSpace(data);
-    setExpandedSystems((prev) => {
-      if (!resetExpand && prev.size > 0) return prev;
-      const mapped = data.systems.filter((s) => s.system.mapped);
-      const totalChildren = mapped.reduce(
-        (acc, s) => acc + s.components.length + s.stores.length + s.topics.length,
-        0,
-      );
-      if (mapped.length > 3 || totalChildren > 10) return new Set();
-      return new Set(mapped.map((s) => s.id));
-    });
+  const loadActiveSpace = useCallback(async (wsId: string, projectId?: string, resetExpand = false, signal?: AbortSignal) => {
+    try {
+      const data = await fetchSpace(wsId, projectId, signal);
+      if (signal?.aborted) return;
+      setLoadedSpace({ key: JSON.stringify([wsId, projectId]), payload: data });
+      setSpaceError(undefined);
+      if (resetExpand && IS_STATIC_DEMO) {
+        const mapped = data.systems.filter(s => s.system.mapped);
+        const totalChildren = mapped.reduce((n, s) => n + s.components.length + s.stores.length + s.topics.length, 0);
+        setExpandedSystems(mapped.length > 3 || totalChildren > 10 ? new Set() : new Set(mapped.map(s => s.id)));
+      }
+    } catch (error) {
+      if (!signal?.aborted) setSpaceError(error instanceof Error ? error.message : String(error));
+    }
   }, []);
 
   useEffect(() => {
-    loadWorkspaces();
+    void loadWorkspaces();
   }, [loadWorkspaces]);
 
   useEffect(() => {
-    if (activeWs) {
-      setSpace(null);
-      loadActiveSpace(activeWs, activeProject, true);
-    } else {
-      setSpace(null);
-      setExpandedSystems(new Set());
-    }
-  }, [activeWs, activeProject, loadActiveSpace]);
+    if (!activeWs || !useLegacySpace) return;
+    const controller = new AbortController();
+    setSpaceError(undefined);
+    void loadActiveSpace(activeWs, activeProject, true, controller.signal);
+    if (IS_STATIC_DEMO) return () => controller.abort();
 
-  useEffect(() => {
-    if (IS_STATIC_DEMO) return;
-    const ev = new EventSource("/api/events");
-    ev.onmessage = (msg) => {
+    const events = new EventSource("/api/events");
+    events.onmessage = event => {
       try {
-        const parsed = JSON.parse(msg.data) as { type: string };
-        if (parsed.type === "reload" && activeWs) {
-          loadActiveSpace(activeWs, activeProject, false);
-        }
+        const message = JSON.parse(event.data) as { type: string; workspace?: string; project?: string | null };
+        if (message.type !== "reload" || message.workspace?.replace(/^workspace:/, "") !== activeWs.replace(/^workspace:/, "")) return;
+        if (activeProject && message.project?.replace(/^project:/, "") !== activeProject.replace(/^project:/, "")) return;
+        void loadActiveSpace(activeWs, activeProject, false, controller.signal);
       } catch {
-        // ignore
+        // Ignore malformed live-reload events.
       }
     };
-    return () => ev.close();
-  }, [activeWs, activeProject, loadActiveSpace]);
+    return () => {
+      controller.abort();
+      events.close();
+    };
+  }, [activeWs, activeProject, useLegacySpace, loadActiveSpace]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -251,6 +260,10 @@ export function App() {
   }, [activeWs, activeProject, navigate]);
 
   const currentWsMeta = workspaces.find((w) => w.id === activeWs || w.id === `workspace:${activeWs}`);
+  const effectiveProject = activeProject ?? (currentWsMeta?.mode === "multi-project" ? currentWsMeta.projects[0] : undefined);
+  const planCount = space?.plans.length ?? (currentWsMeta?.mode === "multi-project"
+    ? currentWsMeta.project_summaries?.find(p => p.id === effectiveProject)?.plans_count
+    : currentWsMeta?.plans_count);
 
   const activePlan = useMemo(() => {
     if (!space || space.plans.length === 0) return null;
@@ -388,7 +401,7 @@ export function App() {
                     ...(space?.plans[0] ? { plan: space.plans[0].slug } : {}),
                   },
                   route.kind === "plans",
-                  <><FileCode2 size={13} /> Plans {fmtCount(space?.plans.length)}</>,
+                  <><FileCode2 size={13} /> Plans {fmtCount(planCount)}</>,
                 )}
                 {navLink(
                   { kind: "gaps", ws: activeWs, ...(activeProject ? { project: activeProject } : {}) },
@@ -412,6 +425,7 @@ export function App() {
         </header>
 
         <main className="main-area">
+          <Suspense fallback={<div className="map-working" role="status">Loading view…</div>}>
           {route.kind === "landing" ? (
             <WorkspaceLanding
               workspaces={workspaces}
@@ -422,10 +436,13 @@ export function App() {
                 navigate({ kind: "plans", ws: wsId, ...(projId ? { project: projId } : {}) })
               }
             />
+          ) : route.kind === "map" && liveMap ? (
+            <MapWorkspace key={JSON.stringify([route.ws, effectiveProject])} route={route} project={effectiveProject}
+              onNavigate={navigate} onOpenEntity={openEntity} />
+          ) : route.kind === "gaps" && liveGaps ? (
+            <IndexedGapsView key={spaceKey} workspace={route.ws} project={effectiveProject} onOpenEntity={openEntity} />
           ) : !space ? (
-            <div style={{ flex: 1, display: "grid", placeItems: "center", color: "var(--text-faint)" }}>
-              Loading workspace…
-            </div>
+            <div className="map-working" role="status">{spaceError ?? "Loading workspace…"}</div>
           ) : route.kind === "entity" ? (
             <EntityDetailPage
               space={space}
@@ -499,6 +516,7 @@ export function App() {
             return (
               <>
                 <SystemMapCanvas
+                  domains={space.domains}
                   systems={space.systems}
                   externals={space.externals}
                   unassignedStores={space.unassigned_stores}
@@ -599,11 +617,17 @@ export function App() {
           ) : (
             <GapsView space={space} onOpenEntity={(id, t) => openEntity(id, t)} />
           )}
+          </Suspense>
         </main>
 
-        {space && (
-          <CommandPalette open={cmdOpen} space={space} onClose={() => setCmdOpen(false)} onSelect={handleSearchSelect} />
-        )}
+        <Suspense>
+        {cmdOpen && (IS_STATIC_DEMO ? space && (
+          <CommandPalette open space={space} onClose={() => setCmdOpen(false)} onSelect={handleSearchSelect} />
+        ) : activeWs && (
+          <IndexedCommandPalette key={spaceKey} workspace={activeWs} project={effectiveProject}
+            onClose={() => setCmdOpen(false)} onSelect={handleSearchSelect} />
+        ))}
+        </Suspense>
       </div>
     </LinkContext.Provider>
   );

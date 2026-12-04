@@ -95,3 +95,5 @@ export const validatePlanDesign = makeValidator(ajv.compile(planDesignSchema));
 export const validatePlanExecution = makeValidator(ajv.compile(planExecutionSchema));
 export const validatePlanProof = makeValidator(ajv.compile(planProofSchema));
 export const validateReviewNote = makeValidator(ajv.compile(reviewNoteSchema));
+
+export type * from "./map-view.js";
