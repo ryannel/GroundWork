@@ -16,7 +16,7 @@ import { loadSpace } from "../loader.js";
 import type { SpaceModel } from "../model.js";
 import { buildStepGraph, type StepGraph } from "../step-graph.js";
 
-export const SQLITE_SCHEMA_VERSION = "3";
+export const SQLITE_SCHEMA_VERSION = "4";
 
 export type SliceName =
   | "graph"
@@ -83,6 +83,7 @@ export interface StoredStepRow {
 }
 
 export interface StoredGapRow {
+  readonly layer: string;
   readonly id: string;
   readonly axis: string;
   readonly code: string;
@@ -307,6 +308,7 @@ CREATE INDEX IF NOT EXISTS idx_citations_entity ON citations(entity_id);
 CREATE INDEX IF NOT EXISTS idx_citations_status ON citations(status);
 
 CREATE TABLE IF NOT EXISTS gaps (
+  layer TEXT NOT NULL,
   id TEXT PRIMARY KEY,
   axis TEXT NOT NULL,
   code TEXT NOT NULL,
@@ -1389,8 +1391,8 @@ export class SpaceStore {
       // Gaps from GapLedger
       const insertGap = this.db.prepare(`
         INSERT OR REPLACE INTO gaps
-          (id, axis, code, severity, blocking, subject_kind, subject_id, system_id, component_id, surface_key, message, file_path, line, remediation_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, layer, axis, code, severity, blocking, subject_kind, subject_id, system_id, component_id, surface_key, message, file_path, line, remediation_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `);
 
       for (const g of gapLedger.entries) {
@@ -1411,6 +1413,7 @@ export class SpaceStore {
                 : "space";
         insertGap.run(
           g.id,
+          g.layer,
           g.axis,
           g.code,
           g.severity,
@@ -1641,6 +1644,8 @@ export class SpaceStore {
   }
 
   queryGaps(filter?: {
+    readonly offset?: number;
+    readonly layer?: string;
     readonly axis?: string;
     readonly severity?: string;
     readonly blocking?: boolean;
@@ -1650,6 +1655,10 @@ export class SpaceStore {
   }): StoredGapRow[] {
     const clauses: string[] = [];
     const params: (string | number)[] = [];
+    if (filter?.layer) {
+      clauses.push("layer = ?");
+      params.push(filter.layer);
+    }
     if (filter?.axis) {
       clauses.push("axis = ?");
       params.push(filter.axis);
@@ -1671,10 +1680,10 @@ export class SpaceStore {
       params.push(filter.component_id);
     }
     const where = clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "";
-    const limitSql = filter?.limit ? `LIMIT ${Math.max(1, Math.min(filter.limit, 2000))}` : "";
+    const limit = filter?.limit ? Math.max(1, Math.min(filter.limit, 2000)) : -1;
     return this.db
-      .prepare(`SELECT * FROM gaps ${where} ORDER BY blocking DESC, severity ASC, axis ASC, id ASC ${limitSql}`)
-      .all(...params) as unknown as StoredGapRow[];
+      .prepare(`SELECT * FROM gaps ${where} ORDER BY blocking DESC, severity ASC, axis ASC, id ASC LIMIT ? OFFSET ?`)
+      .all(...params, limit, filter?.offset ?? 0) as unknown as StoredGapRow[];
   }
 
   getComponentMetrics(): Array<{

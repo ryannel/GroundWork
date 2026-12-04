@@ -1,5 +1,6 @@
 import { AlertTriangle, ArrowDown, ArrowRight, ArrowUp, CheckCircle2, Search } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { QUALITY_LAYERS, type QualityLayer } from "@groundwork/schema/gap-ledger";
 import type { SpacePayload } from "../types";
 import { EntityLink } from "./shared/EntityLink";
 
@@ -8,7 +9,7 @@ interface Props {
   onOpenEntity: (entityId: string, tab?: string) => void;
 }
 
-type ActiveSection = "gaps" | "ledger";
+type ActiveSection = "quality" | "gaps" | "ledger";
 type LedgerSortKey = "accounted_pct" | "unpromoted_observed_edges" | "component_id" | "depth";
 
 function pctTone(pct: number): "emerald" | "amber" | "rose" {
@@ -29,7 +30,30 @@ function pctColor(pct: number): string {
  * with filterable gap categories, worst-first sortable component ledger, and direct deep-links.
  */
 export function GapsView({ space, onOpenEntity }: Props) {
-  const [section, setSection] = useState<ActiveSection>(space.gaps.length > 0 ? "gaps" : "ledger");
+  const [section, setSection] = useState<ActiveSection>(space.quality ? "quality" : space.gaps.length > 0 ? "gaps" : "ledger");
+  const [layer, setLayer] = useState<QualityLayer>("scanner_error");
+  const [page, setPage] = useState(0);
+  const pageSize = 25;
+  const [remotePage, setRemotePage] = useState<{ key: string; rows: { id: string; blocking: boolean; message: string; action: string }[]; error?: string }>();
+  const params = new URLSearchParams({ workspace: space.workspace.id, layer, limit: String(pageSize), offset: String(page * pageSize) });
+  if (space.project_id) params.set("project", space.project_id);
+  const pageKey = params.toString();
+  useEffect(() => {
+    if (section !== "quality" || !space.quality || space.quality.findings) return;
+    const controller = new AbortController();
+    fetch(`/api/gaps?${pageKey}`, { signal: controller.signal }).then(async res => {
+      if (!res.ok) throw new Error(`Could not load findings (HTTP ${res.status}).`);
+      const result = await res.json() as { gaps: { id: string; blocking: number; message: string; remediation_json: string }[] };
+      if (!controller.signal.aborted) setRemotePage({ key: pageKey, rows: result.gaps.map(g => ({
+        id: g.id, blocking: Boolean(g.blocking), message: g.message, action: JSON.parse(g.remediation_json).summary,
+      })) });
+    }).catch(err => {
+      if (!controller.signal.aborted) setRemotePage({ key: pageKey, rows: [], error: String(err) });
+    });
+    return () => controller.abort();
+  }, [pageKey, section, space.quality]);
+  const resultPage = remotePage?.key === pageKey ? remotePage : undefined;
+  const findings = space.quality?.findings?.filter(f => f.layer === layer).slice(page * pageSize, (page + 1) * pageSize) ?? resultPage?.rows;
   const [kindFilter, setKindFilter] = useState("ALL");
   const [query, setQuery] = useState("");
   const [ledgerQuery, setLedgerQuery] = useState("");
@@ -154,6 +178,7 @@ export function GapsView({ space, onOpenEntity }: Props) {
             </p>
           </div>
           <div className="pill-group">
+            {space.quality && <button className={`icon-btn ${section === "quality" ? "active" : ""}`} onClick={() => setSection("quality")}>Quality findings</button>}
             <button
               type="button"
               className={`icon-btn ${section === "gaps" ? "active" : ""}`}
@@ -268,6 +293,30 @@ export function GapsView({ space, onOpenEntity }: Props) {
             </div>
           </div>
         </div>
+
+        {section === "quality" && space.quality && (
+          <section className="section-card">
+            <div className="pill-group" style={{ flexWrap: "wrap" }}>
+              {(Object.keys(QUALITY_LAYERS) as QualityLayer[]).map(key => (
+                <button key={key} aria-pressed={key === layer} className={`icon-btn ${key === layer ? "active" : ""}`}
+                  onClick={() => { setLayer(key); setPage(0); }}>
+                  {QUALITY_LAYERS[key]} ({space.quality!.counts[key].total})
+                </button>
+              ))}
+            </div>
+            <p>{space.quality.counts[layer].blocking} blocking · {space.quality.counts[layer].total} total</p>
+            {resultPage?.error && <p role="alert">{resultPage.error}</p>}
+            {!findings && <p role="status">Loading findings…</p>}
+            {findings?.map(f => (
+              <details key={f.id} style={{ padding: "8px 0", borderTop: "1px solid var(--border)" }}>
+                <summary style={{ cursor: "pointer" }}>{f.blocking && <strong>Blocking · </strong>}{f.message}</summary>
+                <p>{f.action}</p>
+              </details>
+            ))}
+            {page > 0 && <button className="icon-btn" onClick={() => setPage(page - 1)}>Previous 25</button>}
+            {(page + 1) * pageSize < space.quality.counts[layer].total && <button className="icon-btn" onClick={() => setPage(page + 1)}>Next 25</button>}
+          </section>
+        )}
 
         {/* Active Tab: Explicit Gaps Triage Queue */}
         {section === "gaps" && (

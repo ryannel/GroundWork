@@ -221,4 +221,71 @@ describe("SQL DDL, Tree-sitter ORM, NSwag, Config URL, and Manifest scanners", (
     expect(cols.find((c) => c.name === "sku_code")).toMatchObject({ required: true });
     expect(cols.find((c) => c.name === "order_id")).toMatchObject({ references: "Order.id", required: true });
   });
+
+  it("filters non-screen helper files under pages/, indexes .env* URLs, and extracts Backstage catalog-info.yaml deps", async () => {
+    const repo = makeTempRepo({
+      "package.json": JSON.stringify({ name: "connect-ui", dependencies: { next: "14" } }),
+      ".env.production": `
+        ORDERS_API_URL=https://orders.volvocars.biz/orders-api/v1
+        ANALYTICS_KEY=abc123
+      `,
+      "catalog-info.yaml": `
+apiVersion: backstage.io/v1alpha1
+kind: Component
+metadata:
+  name: connect-ui
+spec:
+  system: connect
+  owner: cld-connect-sg
+  dependsOn:
+    - component:default/orders-api
+  consumesApis:
+    - api:rdm-api
+`,
+      "src/pages/orders/index.tsx": `export default function OrdersPage() { return <main>Orders</main>; }`,
+      "src/pages/orders/[id].tsx": `export default function OrderDetailPage() { return <main>Detail</main>; }`,
+      "src/pages/orders/components/OrderCard.tsx": `export function OrderCard() { return <div>Card</div>; }`,
+      "src/pages/orders/hooks/useOrders.ts": `export function useOrders() { return []; }`,
+      "src/pages/orders/cells/StatusCell.tsx": `export function StatusCell() { return <span>ok</span>; }`,
+      "src/pages/orders/ChangeStatusDialog.tsx": `export function ChangeStatusDialog() { return <div>Dialog</div>; }`,
+      "src/pages/orders/editorUtils.ts": `export const formatOrder = (x: string) => x.trim();`,
+      "src/api/client.ts": "export const load = () => fetch(`${process.env.ORDERS_API_URL}/orders`);",
+    });
+
+    const res = await scanRepository(repo);
+
+    // Only real pages become screens — subcomponents, hooks, cells, dialogs, and plain utils are excluded
+    const screens = res.inventory.surfaces.filter((s) => s.kind === "screen").map((s) => s.surface_id).sort();
+    expect(screens).toEqual(["screen:/orders", "screen:/orders/{id}"]);
+
+    // .env.production service URL is extracted as a config-service-url surface
+    const envCfg = res.inventory.surfaces.find((s) => s.extractor === "config-service-url" && s.details?.host === "orders.volvocars.biz");
+    expect(envCfg?.details).toMatchObject({ target_service: "orders-api", host: "orders.volvocars.biz" });
+
+    // ${process.env.ORDERS_API_URL} in fetch() is resolved to concrete host
+    const resolvedFetch = res.inventory.surfaces.find((s) => s.extractor === "ts-fetch" && s.details?.host === "orders.volvocars.biz");
+    expect(resolvedFetch).toBeDefined();
+    expect(resolvedFetch?.details?.dynamic).toBeUndefined();
+
+    // Backstage catalog-info.yaml dependsOn & consumesApis emit module_dep surfaces
+    const bsDeps = res.inventory.surfaces
+      .filter((s) => s.kind === "module_dep" && s.extractor === "backstage-catalog")
+      .map((s) => s.details?.to)
+      .sort();
+    expect(bsDeps).toEqual(["orders-api", "rdm-api"]);
+  });
+});
+
+it("distinguishes an explicitly empty table, a reference, and a declared field", async () => {
+  const root = makeTempRepo({
+    "schema.sql": 'CREATE TABLE empty_table ();\nCREATE TABLE inherited (LIKE other_table);\nCREATE TABLE quoted ("invoice-id" uuid);',
+    "package.json": '{"name":"sample"}',
+    ".pnp.cjs": 'app.get("/generated",handler);',
+  });
+  const result = await scanRepository(root);
+  const tables = result.inventory.surfaces.filter(s => s.kind === "table");
+  expect(tables.find(s => s.details?.table === "empty_table")?.details?.explicitly_empty).toBe(true);
+  expect(tables.find(s => s.details?.table === "inherited")?.details?.source_declares_columns).toBeUndefined();
+  expect(tables.find(s => s.details?.table === "quoted")?.details).toMatchObject({ source_declares_columns: true, columns: ["invoice-id"] });
+  expect(result.inventory.surfaces.some(s => s.file === ".pnp.cjs")).toBe(false);
 });

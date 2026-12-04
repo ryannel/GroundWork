@@ -1,7 +1,9 @@
+import { connectionDiagnostics } from "./connection-diagnostics.js";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
 import {
+  apiObservationRole,
   deriveSurfaceKeyFromRecord,
   validateCallGraphEvidence,
   validateCiteAnchors,
@@ -16,6 +18,7 @@ import {
   type ScreenBlueprintEvidence,
   type StructureEvidence,
   type SurfaceInventory,
+  type ScanIssue,
   type SurfaceRecord,
   type WorkspaceMemberRef,
 } from "@groundwork/schema";
@@ -25,6 +28,7 @@ import { crossCheckRoutes } from "./cross-check.js";
 import { extractDeclarativeSurfaces } from "./declarative.js";
 import {
   buildRepoConfigIndex,
+  resolveSpringChannels,
   enrichSurfacesWithConfig,
   extractConfigServiceUrlSurfaces,
 } from "./declarative-config.js";
@@ -35,7 +39,7 @@ import { buildScreenBlueprints } from "./screens.js";
 import { buildStructureEvidence } from "./structure.js";
 import { ensureTreeSitterLanguages } from "./tree-sitter.js";
 
-export const SCANNER_VERSION = "0.4.0-screens";
+export const SCANNER_VERSION = "0.6.0-quality-layers";
 
 export interface ScanResult {
   readonly repository: RepositoryPin;
@@ -185,7 +189,12 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
 
   const scanned_at = new Date().toISOString();
   const git = readGitPin(absRepo);
-  const allFiles = walkFiles(absRepo);
+  if (!fs.statSync(absRepo).isDirectory()) throw new Error(`Repository path is not a directory: ${absRepo}`);
+  const issues: ScanIssue[] = [];
+  const allFiles = walkFiles(absRepo, 20, (dir, reason) => {
+    if (dir === absRepo) throw new Error(`${reason}: ${absRepo}`);
+    issues.push({ code: "incomplete_file_walk", package_root: ".", file: path.relative(absRepo, dir), message: reason });
+  });
   const package_roots = detectPackageRoots(absRepo, allFiles, git.repo_name, git.submodules);
   const workspace_members = extractCodeWorkspaceMembers(absRepo, allFiles);
 
@@ -244,11 +253,15 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
     }
   };
 
-  const declarative = extractDeclarativeSurfaces(absRepo, allFiles, package_roots);
+  const declarative = extractDeclarativeSurfaces(absRepo, allFiles, package_roots, (file, pkg, empty) => {
+    issues.push({ code: empty ? "empty_api_spec" : "invalid_api_spec", package_root: pkg, file, message: empty ? "API specification contains no operations or document content." : "API specification could not be parsed as a JSON or YAML object. Check its syntax and rescan." });
+  });
   const configUrls = extractConfigServiceUrlSurfaces(absRepo, allFiles, package_roots);
   const heuristics = extractHeuristicSurfaces(absRepo, allFiles, package_roots, readFileCached);
   const configIndex = buildRepoConfigIndex(absRepo, allFiles);
-  const initialSurfaces = enrichSurfacesWithConfig([...declarative, ...configUrls, ...heuristics], configIndex);
+  const enriched = enrichSurfacesWithConfig([...declarative, ...configUrls, ...heuristics], configIndex);
+  const initialSurfaces = resolveSpringChannels(absRepo, allFiles, package_roots, enriched, issues);
+  const partialFiles = new Map<string, string[]>();
   const { callGraph, propagatedOutbounds, resolvedWrapperSpans } = buildCallGraphEvidence(
     absRepo,
     allFiles,
@@ -258,7 +271,16 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
     scanned_at,
     initialSurfaces,
     readFileCached,
+    (pkg, file) => {
+      const files = partialFiles.get(pkg) ?? [];
+      files.push(file);
+      partialFiles.set(pkg, files);
+    },
   );
+  for (const [pkg, files] of partialFiles) {
+    issues.push({ code: "partial_ast_coverage", package_root: pkg, file: files[0]!,
+      message: `The call-graph parser used fallback or recovered from syntax errors in ${files.length} file(s). Traces may be incomplete. Inspect ${files.slice(0, 3).join(", ")}.` });
+  }
   // Drop only dynamic wrapper surfaces whose specific wrapper span was resolved via AST call-site propagation
   const isCoveredByResolvedWrapper = (s: SurfaceRecord): boolean => {
     if (s.kind !== "outbound_call" || s.details?.dynamic !== true) return false;
@@ -273,8 +295,10 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
   ];
   const attributed = mergedSurfaces.map((s) => {
     const computed = deriveSurfaceKeyFromRecord(s);
+    const role = apiObservationRole(s);
     const withKey: SurfaceRecord = {
       ...s,
+      ...(role ? { details: { ...s.details, api_role: role } } : {}),
       surface_key: computed.surface_key,
       ...(computed.match_keys.length > 0 ? { match_keys: computed.match_keys } : {}),
     };
@@ -329,7 +353,8 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
   fileCache.clear();
 
   // Compute deterministic scan quality red-flag warnings (zero LLM)
-  const warnings: string[] = [...treeSitterWarnings];
+  issues.push(...connectionDiagnostics(package_roots, surfaces, structure.packages));
+  const warnings: string[] = [...treeSitterWarnings, ...issues.map(issue => `${issue.code} [${issue.file}] ${issue.message}`)];
   if (git.sparse_checkout) {
     warnings.push(
       "git core.sparsecheckout is enabled — many packages may have 0 source files on disk. Run `git sparse-checkout disable` to scan the full repository.",
@@ -411,7 +436,7 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
   if (skippedLargeFiles.length > 0) {
     const sample = skippedLargeFiles.slice(0, 5).join(", ");
     warnings.push(
-      `Skipped ${skippedLargeFiles.length} large source/spec file(s) (>512KB): ${sample}${skippedLargeFiles.length > 5 ? "…" : ""}`,
+      `Skipped ${skippedLargeFiles.length} large source/spec file(s) (>1,024,000 bytes): ${sample}${skippedLargeFiles.length > 5 ? "…" : ""}`,
     );
   }
 
@@ -424,6 +449,7 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
     ? {
         ...repository,
         diagnostics: {
+          ...(issues.length ? { issues } : {}),
           ...(warnings.length > 0 ? { warnings } : {}),
           ...(treeSitterWarnings.length > 0 ? { tree_sitter_errors: [...treeSitterWarnings] } : {}),
           ...(skippedLargeFiles.length > 0 ? { skipped_large_files: skippedLargeFiles } : {}),
@@ -461,7 +487,6 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
   if (options.outDir) {
     const out = path.resolve(options.outDir);
     fs.mkdirSync(out, { recursive: true });
-    fs.writeFileSync(path.join(out, "repository.json"), JSON.stringify(finalRepository, null, 2) + "\n");
     fs.writeFileSync(path.join(out, "inventory.json"), JSON.stringify(inventory, null, 2) + "\n");
     fs.writeFileSync(path.join(out, "cite-anchors.json"), JSON.stringify(anchors, null, 2) + "\n");
     fs.writeFileSync(path.join(out, "structure.json"), JSON.stringify(structure, null, 2) + "\n");
@@ -478,7 +503,11 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
     }
     if (screens.screens.length > 0) {
       fs.writeFileSync(path.join(out, "screens.json"), JSON.stringify(screens, null, 2) + "\n");
+    } else {
+      fs.rmSync(path.join(out, "screens.json"), { force: true });
     }
+    // Publish the scan pin after its artefacts so a partial generation is detectable.
+    fs.writeFileSync(path.join(out, "repository.json"), JSON.stringify(finalRepository, null, 2) + "\n");
   }
 
   return { repository: finalRepository, inventory, anchors, structure, callGraph, screens, warnings };

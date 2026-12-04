@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import yaml from "js-yaml";
+import { isConfiguredApiClient, isDeclarationOnlyOutbound } from "@groundwork/schema";
 import type {
   ContractsFile,
   EndpointDef,
@@ -48,6 +49,8 @@ export interface TriggerItem {
 }
 
 export interface UnmodeledScannedTrigger {
+  readonly reason: string;
+  readonly extractor: string;
   readonly surface_key: string;
   readonly surface_id: string;
   readonly kind: string;
@@ -132,7 +135,7 @@ export function evaluateComponentHandlers(
   // Index scanned surfaces by normalized route key & surface_id for file/line/symbol enrichment
   const scannedByRoute = new Map<string, (typeof resolved.surfaces)[number]>();
   const scannedById = new Map<string, (typeof resolved.surfaces)[number]>();
-  for (const s of resolved.surfaces) {
+  for (const s of table.entries.map((entry) => entry.primary_occurrence)) {
     if (!scannedById.has(s.surface_id)) scannedById.set(s.surface_id, s);
     if (s.kind === "route") {
       const method = String(s.details?.method ?? "ANY").toUpperCase();
@@ -257,10 +260,10 @@ export function evaluateComponentHandlers(
         : undefined;
     const rawPath =
       entry.kind === "route"
-        ? (typeof declarative?.details?.path === "string"
-            ? declarative.details.path
-            : typeof primary.details?.path === "string"
-              ? primary.details.path
+        ? (typeof primary.details?.path === "string"
+            ? primary.details.path
+            : typeof declarative?.details?.path === "string"
+              ? declarative.details.path
               : undefined)
         : entry.kind === "ws_channel"
           ? entry.surface_key.replace(/^ws:/, "")
@@ -274,6 +277,8 @@ export function evaluateComponentHandlers(
     const everyRaw = typeof primary.details?.every === "string" ? primary.details.every : undefined;
 
     unmodeled_scanned_triggers.push({
+      reason: `Unmodelled ${primary.kind} observed by ${primary.extractor} in package ${primary.package_root} (${primary.denominator}).`,
+      extractor: primary.extractor,
       surface_key: entry.surface_key,
       surface_id: primary.surface_id,
       kind: entry.kind,
@@ -358,8 +363,7 @@ export function buildHandlersBrief(
       if (s.kind !== "outbound_call") continue;
       const d = (s.details ?? {}) as Record<string, unknown>;
       if (d.dynamic === true) continue;
-      if (d.client_kind === "openapi-codegen" && typeof d.usage_count === "number" && d.usage_count === 0) continue;
-      if (d.client_kind === "openapi-client-spec" && !(typeof d.usage_count === "number" && d.usage_count > 0)) continue;
+      if (isConfiguredApiClient(s) || isDeclarationOnlyOutbound(s)) continue;
       const method = String(d.method ?? "ANY").toUpperCase();
       const p = typeof d.path === "string" ? d.path : undefined;
       if (!p) continue;
@@ -392,6 +396,7 @@ export function buildHandlersBrief(
 export interface ScaffoldHandlersResult {
   readonly component_id: string;
   readonly written: boolean;
+  readonly trigger_additions: readonly UnmodeledScannedTrigger[];
   readonly promoted_contracts: number;
   readonly promoted_screens: number;
   readonly created_count: number;
@@ -426,47 +431,7 @@ function buildCiteBase(
   resolved: ReturnType<typeof resolveComponentEvidence>,
   compSlug: string,
 ): string {
-  const repoPrefix = resolved.home_repo ?? compSlug;
-  let relInRepo = file;
-  const stripPrefix =
-    resolved.package_root?.path && resolved.package_root.path !== "."
-      ? resolved.package_root.path
-      : resolved.repo_subpath;
-  if (stripPrefix && relInRepo.startsWith(`${stripPrefix}/`)) {
-    relInRepo = relInRepo.slice(stripPrefix.length + 1);
-  }
-  return `${repoPrefix}:${relInRepo}`;
-}
-
-function matchStoreTable(
-  sys: LoadedSystem,
-  pathStr: string | undefined,
-  group: string,
-): { storeId: string; schemaId: string; tableName: string } | null {
-  const tokens = new Set<string>([group.toLowerCase()]);
-  if (pathStr) {
-    for (const seg of pathStr.split("/")) {
-      const clean = seg.replace(/^\{|\}$/g, "").replace(/-/g, "_").toLowerCase();
-      if (clean && !/^v\d+$/.test(clean) && clean !== "api" && clean !== "id") {
-        tokens.add(clean);
-        if (clean.endsWith("s")) tokens.add(clean.slice(0, -1));
-        else tokens.add(`${clean}s`);
-      }
-    }
-  }
-  // Prefer deeper/more specific path tokens (e.g. speaker_labels, transcriptions, messages) over top-level group
-  const orderedTokens = [...tokens].reverse();
-  for (const tok of orderedTokens) {
-    for (const st of sys.stores) {
-      for (const rec of st.records ?? []) {
-        const tName = (rec.table ?? rec.id.split("/").pop() ?? "").toLowerCase();
-        if (tName === tok || tName === `${tok}s` || `${tName}s` === tok) {
-          return { storeId: st.id, schemaId: rec.id, tableName: tName };
-        }
-      }
-    }
-  }
-  return null;
+  return `${resolved.home_repo ?? compSlug}:${file}`;
 }
 
 /**
@@ -759,54 +724,9 @@ export function scaffoldComponentHandlers(
       sharedProcMap = sharedRes.sharedMap;
     }
 
-    // Collect deterministically matched outbound calls keyed by their source file (fallback when no call_graph)
-    const autoCallsByFile = new Map<string, Array<{ stepId: string; endpointId: string; say: string }>>();
-    if (resolved) {
-      const normPath = (p: string) =>
-        p
-          .replace(/\/v\{[^}]+\}/gi, "/v*")
-          .replace(/\/v\d+(?:\.\d+)?(?=\/|$)/gi, "/v*")
-          .replace(/\{[^}]+\}/g, ":param")
-          .replace(/:[A-Za-z0-9_]+/g, ":param")
-          .replace(/\/+$/, "")
-          .toLowerCase() || "/";
-
-      for (const s of resolved.surfaces) {
-        if (s.kind !== "outbound_call") continue;
-        const d = (s.details ?? {}) as Record<string, unknown>;
-        if (d.dynamic === true) continue;
-        if (d.client_kind === "openapi-codegen" && typeof d.usage_count === "number" && d.usage_count === 0) continue;
-        if (d.client_kind === "openapi-client-spec" && !(typeof d.usage_count === "number" && d.usage_count > 0)) continue;
-        if (typeof d.path !== "string") continue;
-
-        const m = String(d.method ?? "ANY").toUpperCase();
-        const np = normPath(d.path);
-        const stripped = np.replace(/^\/[^/]+(?=\/api\/)/, "");
-        const matched = targetEndpointsByRoute.get(`${m} ${np}`) ?? targetEndpointsByRoute.get(`${m} ${stripped}`);
-        if (!matched) continue;
-
-        const callFiles = Array.isArray(d.used_in_files) && d.used_in_files.length > 0
-          ? (d.used_in_files as string[])
-          : [s.file];
-        const targetSlug = matched.componentId.replace(/^[a-z]+:/, "");
-        for (const cf of callFiles) {
-          const arr = autoCallsByFile.get(cf) ?? [];
-          if (!arr.some((x) => x.endpointId === matched.endpointId)) {
-            arr.push({
-              stepId: `call-${targetSlug}-${arr.length + 1}`,
-              endpointId: matched.endpointId,
-              say: `Call ${matched.label}`,
-            });
-            autoCallsByFile.set(cf, arr);
-          }
-        }
-      }
-    }
-
     for (const t of missing) {
       const meta = triggerMeta.get(t.id);
       const slug = meta?.slug ?? t.id.replace(/[^a-z0-9-]+/gi, "-").toLowerCase();
-      const method = meta?.method ?? (t.kind === "http" ? t.label.split(" ")[0] : undefined);
       let steps: HandlerStep[] = [];
       let failures: HandlerDef["failures"] | undefined;
       let status: "scaffold" | "traced" = "scaffold";
@@ -818,10 +738,6 @@ export function scaffoldComponentHandlers(
           steps = [...synth.steps];
           status = "traced";
           if (synth.failures.length > 0) failures = synth.failures;
-          if (t.kind === "http" && !steps.some((st) => st.return !== undefined)) {
-            const retStatus = method === "POST" ? 201 : method === "DELETE" ? 204 : 200;
-            steps.push({ id: "respond", say: `Return HTTP ${retStatus} response`, return: retStatus });
-          }
         }
       }
 
@@ -911,6 +827,7 @@ export function scaffoldComponentHandlers(
     return {
       component_id: comp.id,
       written: Boolean(opts.write),
+      trigger_additions: check.unmodeled_scanned_triggers,
       promoted_contracts: promotedContractsCount,
       promoted_screens: promotedScreensCount,
       created_count: files.reduce((n, f) => n + f.handlers_added.length, 0),

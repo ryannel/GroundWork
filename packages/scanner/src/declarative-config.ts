@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import yaml from "js-yaml";
-import type { PackageRoot, SurfaceRecord } from "@groundwork/schema";
+import type { PackageRoot, ScanIssue, SurfaceRecord } from "@groundwork/schema";
 import { resolvePackageRoot } from "./package-roots.js";
 
 const TEST_DIR_RX = /(^|\/)(?:__tests__|tests?|spec|fixtures?|mocks?|e2e)\//i;
@@ -56,9 +56,25 @@ function parseJsonWithComments(raw: string): Record<string, unknown> | undefined
   }
 }
 
+function parseDotEnvFlat(raw: string, out: Map<string, string>): void {
+  for (const rawLine of raw.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const cleaned = line.replace(/^export\s+/, "");
+    const m = cleaned.match(/^([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/);
+    if (!m?.[1]) continue;
+    const val = (m[2] ?? "").trim().replace(/^["']|["']$/g, "").trim();
+    if (val) out.set(m[1].toLowerCase(), val);
+  }
+}
+
+function isDotEnvFile(base: string): boolean {
+  return /^\.env(?:\.(?:production|prod|staging|stage|default|example|sample|template|development|dev|local))?$/i.test(base);
+}
+
 /**
- * Indexes flattened config key -> value pairs from Spring `application*.yml/.properties`
- * and .NET `appsettings*.json` files. Base and prod files take priority over dev/local.
+ * Indexes flattened config key -> value pairs from Spring `application*.yml/.properties`,
+ * .NET `appsettings*.json`, and `.env*` files. Base and prod files take priority over dev/local.
  */
 export function buildRepoConfigIndex(
   repoDir: string,
@@ -71,16 +87,17 @@ export function buildRepoConfigIndex(
     return (
       /^appsettings(?:\.[a-z0-9_-]+)?\.json$/i.test(base) ||
       base === "local.settings.json" ||
-      /^(?:application|bootstrap)(?:-[a-z0-9_-]+)?\.(?:ya?ml|properties)$/i.test(base)
+      /^(?:application|bootstrap)(?:-[a-z0-9_-]+)?\.(?:ya?ml|properties)$/i.test(base) ||
+      isDotEnvFile(base)
     );
   });
 
-  // Sort so dev/local load first and base/prod overwrite them (highest priority wins)
+  // Sort so dev/local/example load first and base/prod overwrite them (highest priority wins)
   const priority = (f: string): number => {
     const b = path.basename(f).toLowerCase();
     if (/prod|production/.test(b)) return 3;
-    if (/^(?:appsettings\.json|application\.(?:ya?ml|properties))$/.test(b)) return 2;
-    if (/dev|local|test/.test(b)) return 0;
+    if (/^(?:appsettings\.json|application\.(?:ya?ml|properties)|\.env)$/.test(b)) return 2;
+    if (/dev|local|test|example|sample|template/.test(b)) return 0;
     return 1;
   };
   configFiles.sort((a, b) => priority(a) - priority(b) || a.localeCompare(b));
@@ -93,8 +110,11 @@ export function buildRepoConfigIndex(
     } catch {
       continue;
     }
+    const base = path.basename(abs).toLowerCase();
     const ext = path.extname(abs).toLowerCase();
-    if (ext === ".properties") {
+    if (isDotEnvFile(base)) {
+      parseDotEnvFlat(raw, index);
+    } else if (ext === ".properties") {
       parsePropertiesFlat(raw, index);
     } else if (ext === ".json") {
       const doc = parseJsonWithComments(raw);
@@ -109,6 +129,47 @@ export function buildRepoConfigIndex(
     }
   }
   return index;
+}
+
+/** Resolve channel names only when the package's base and profile files agree. */
+export function resolveSpringChannels(
+  repoDir: string, allFiles: readonly string[], packages: readonly PackageRoot[],
+  observations: readonly SurfaceRecord[], issues: ScanIssue[],
+): SurfaceRecord[] {
+  const hasExpression = (s: SurfaceRecord) => s.extractor === "spring-kafka" &&
+    typeof s.details?.channel === "string" && /[#$]\{/.test(s.details.channel);
+  if (!observations.some(hasExpression)) return [...observations];
+  const settings = new Map<string, { base: boolean; values: Set<string> }>();
+  for (const file of allFiles) {
+    const name = path.basename(file);
+    if (!/^application(?:-[\w-]+)?\.(?:ya?ml|properties)$/i.test(name)) continue;
+    const pkg = resolvePackageRoot(path.relative(repoDir, file), packages);
+    for (const [key, value] of buildRepoConfigIndex(repoDir, [file])) {
+      const id = pkg + ":" + key;
+      const setting = settings.get(id) ?? { base: false, values: new Set<string>() };
+      setting.base ||= /^application\./i.test(name);
+      setting.values.add(value);
+      settings.set(id, setting);
+    }
+  }
+  return observations.flatMap(s => {
+    if (!hasExpression(s)) return [s];
+    const expression = String(s.details?.channel);
+    const list = expression.match(/^#\{'(\$\{[^}]+\})'\.split\(','\)\}$/);
+    const property = (list?.[1] ?? expression).match(/^\$\{([\w.-]+)\}$/)?.[1];
+    const setting = property && !/secret|password|credential|token/i.test(property) ?
+      settings.get(s.package_root + ":" + property.toLowerCase()) : undefined;
+    if (setting?.base && setting.values.size === 1) {
+      const [value] = setting.values;
+      const channels = list ? value!.split(",").map(x => x.trim()) : [value!];
+      if (channels.every(c => /^[\w.-]+$/.test(c))) return channels.map(channel => ({
+        ...s, surface_id: `${s.kind}:${channel}`, details: { ...s.details, channel, expression },
+      }));
+    }
+    issues.push({ code: "unresolved_message_channel", package_root: s.package_root, file: s.file, line: s.lines?.[0],
+      message: `Unresolved channel expression at line ${s.lines?.[0]}: ${expression}` });
+    return [];
+  });
 }
 
 /**
@@ -156,6 +217,43 @@ export function enrichSurfacesWithConfig(
   }
 
   return surfaces.map((s) => {
+    if (s.kind === "outbound_call") {
+      const details = { ...(s.details ?? {}) };
+      const rawTarget = typeof details.target === "string" ? details.target : undefined;
+      if (rawTarget && rawTarget.includes("${")) {
+        let changed = false;
+        const resolvedTarget = rawTarget.replace(
+          /\$\{(?:process\.env\.|import\.meta\.env\.|env\.|config\.)?([A-Za-z0-9_.-]+)\}/g,
+          (full, rawKey: string) => {
+            const key = rawKey.toLowerCase();
+            const val = configIndex.get(key) ?? configIndex.get(key.replace(/_/g, "."));
+            if (val && /^https?:\/\//i.test(val)) {
+              changed = true;
+              return val.replace(/\/+$/, "");
+            }
+            return full;
+          },
+        );
+        if (changed && /^https?:\/\//i.test(resolvedTarget)) {
+          try {
+            const parsed = new URL(resolvedTarget.replace(/\$\{[^}]+\}/g, "param"));
+            if (!IGNORED_URL_HOST_RX.test(parsed.hostname)) {
+              details.target = resolvedTarget;
+              details.host = parsed.host;
+              if (!details.path && parsed.pathname && parsed.pathname !== "/") {
+                details.path = parsed.pathname;
+              }
+              delete details.dynamic;
+              return { ...s, details };
+            }
+          } catch {
+            // ignore malformed resolved URL
+          }
+        }
+      }
+      return s;
+    }
+
     if (s.kind !== "job") return s;
     const details = { ...(s.details ?? {}) };
     let changed = false;
@@ -261,7 +359,8 @@ export function extractConfigServiceUrlSurfaces(
       /^appsettings(?:\.[a-z0-9_-]+)?\.json$/i.test(base) ||
       base === "local.settings.json" ||
       /^(?:application|bootstrap)(?:-[a-z0-9_-]+)?\.(?:ya?ml|properties)$/i.test(base) ||
-      /^values(?:[.-][a-z0-9_-]+)?\.ya?ml$/i.test(base);
+      /^values(?:[.-][a-z0-9_-]+)?\.ya?ml$/i.test(base) ||
+      isDotEnvFile(base);
     if (!isConfigFile) continue;
 
     let raw: string;
@@ -273,7 +372,9 @@ export function extractConfigServiceUrlSurfaces(
 
     const flat = new Map<string, string>();
     const ext = path.extname(absFile).toLowerCase();
-    if (ext === ".properties") {
+    if (isDotEnvFile(base)) {
+      parseDotEnvFlat(raw, flat);
+    } else if (ext === ".properties") {
       parsePropertiesFlat(raw, flat);
     } else if (ext === ".json") {
       const doc = parseJsonWithComments(raw);

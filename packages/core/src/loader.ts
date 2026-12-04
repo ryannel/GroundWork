@@ -735,55 +735,86 @@ export function loadSpace(
   const evidenceDir = path.join(absDir, "evidence");
   for (const repoKey of listSubdirs(evidenceDir)) {
     const rDir = path.join(evidenceDir, repoKey);
-    const repoPin = cache.readJson<RepositoryPin>(path.join(rDir, "repository.json"));
-    if (!repoPin) continue;
+    function readEvidence<T>(file: string): T | undefined {
+      try {
+        const value = cache.readJson<T>(file);
+        if (value !== undefined && (!value || typeof value !== "object" || Array.isArray(value))) {
+          throw new Error("Expected an evidence object");
+        }
+        return value;
+      }
+      catch (err) {
+        problems.push({ severity: "error", code: "invalid_evidence_json", file,
+          message: `Cannot read evidence: ${err instanceof Error ? err.message : String(err)}` });
+        return undefined;
+      }
+    }
+    const repoPin = readEvidence<RepositoryPin>(path.join(rDir, "repository.json"));
+    if (!repoPin || !Array.isArray(repoPin.package_roots)) {
+      problems.push({ severity: "error", code: "invalid_repository_json", file: path.join(rDir, "repository.json"),
+        message: "Missing or unreadable repository pin. Scan coverage cannot be assessed." });
+      continue;
+    }
     const rpRes = validateCached(repoPin, validateRepositoryPin);
     if (!rpRes.valid) {
       problems.push({ severity: "error", code: "invalid_repository_json", file: path.join(rDir, "repository.json"), message: rpRes.errors.join("; ") });
     }
-    const inventory = cache.readJson<SurfaceInventory>(path.join(rDir, "inventory.json"));
+    let inventory = readEvidence<SurfaceInventory>(path.join(rDir, "inventory.json"));
     if (inventory) {
       const iRes = validateCached(inventory, validateSurfaceInventory);
       if (!iRes.valid) {
         problems.push({ severity: "error", code: "invalid_inventory_json", file: path.join(rDir, "inventory.json"), message: iRes.errors.join("; ") });
+        if (!Array.isArray(inventory.surfaces) || iRes.errors.some(error => error.startsWith("/surfaces/"))) inventory = undefined;
       }
     }
-    const anchors = cache.readJson<CiteAnchorsFile>(path.join(rDir, "cite-anchors.json"));
+    let anchors = readEvidence<CiteAnchorsFile>(path.join(rDir, "cite-anchors.json"));
     if (anchors) {
       const aRes = validateCached(anchors, validateCiteAnchors);
       if (!aRes.valid) {
         problems.push({ severity: "error", code: "invalid_cite_anchors", file: path.join(rDir, "cite-anchors.json"), message: aRes.errors.join("; ") });
+        anchors = undefined;
       }
     }
-    const structure = cache.readJson<StructureEvidence>(path.join(rDir, "structure.json"));
+    let structure = readEvidence<StructureEvidence>(path.join(rDir, "structure.json"));
     if (structure) {
       const sRes = validateCached(structure, validateStructureEvidence);
       if (!sRes.valid) {
         problems.push({ severity: "error", code: "invalid_structure_json", file: path.join(rDir, "structure.json"), message: sRes.errors.join("; ") });
+        if (!Array.isArray(structure.packages) || sRes.errors.some(error => error.startsWith("/packages/"))) structure = undefined;
       }
     }
-    const call_graph = cache.readJson<CallGraphEvidence>(path.join(rDir, "call-graph.json"));
+    let call_graph = readEvidence<CallGraphEvidence>(path.join(rDir, "call-graph.json"));
     if (call_graph) {
       const cgRes = validateCached(call_graph, validateCallGraphEvidence);
       if (!cgRes.valid) {
         problems.push({ severity: "error", code: "invalid_call_graph_json", file: path.join(rDir, "call-graph.json"), message: cgRes.errors.join("; ") });
+        if (!Array.isArray(call_graph.symbols) || cgRes.errors.some(error => error.startsWith("/symbols/"))) call_graph = undefined;
       }
     }
-    const screens = cache.readJson<ScreenBlueprintEvidence>(path.join(rDir, "screens.json"));
+    let screens = readEvidence<ScreenBlueprintEvidence>(path.join(rDir, "screens.json"));
     if (screens) {
       const scrRes = validateCached(screens, validateScreenBlueprintEvidence);
       if (!scrRes.valid) {
         problems.push({ severity: "error", code: "invalid_screens_json", file: path.join(rDir, "screens.json"), message: scrRes.errors.join("; ") });
+        if (!Array.isArray(screens.screens) || scrRes.errors.some(error => error.startsWith("/screens/"))) screens = undefined;
+      }
+    }
+    const artifacts = { inventory, structure, screens, call_graph, anchors };
+    for (const key of Object.keys(artifacts)) {
+      const name = key as keyof typeof artifacts;
+      const artifact = artifacts[name];
+      if (!artifact) continue;
+      if ((artifact.commit && repoPin.commit && artifact.commit !== repoPin.commit) ||
+          ("scanned_at" in artifact && artifact.scanned_at && repoPin.scanned_at && artifact.scanned_at !== repoPin.scanned_at)) {
+        artifacts[name] = undefined;
+        problems.push({ severity: "error", code: "mixed_scan_generation", file: rDir,
+          message: `${name} and repository.json identify different scans. Refresh '${repoKey}' before using this evidence.` });
       }
     }
     evidence[repoKey] = {
       repo_key: repoKey,
       repository: repoPin,
-      ...(inventory ? { inventory } : {}),
-      ...(anchors ? { anchors } : {}),
-      ...(structure ? { structure } : {}),
-      ...(call_graph ? { call_graph } : {}),
-      ...(screens ? { screens } : {}),
+      ...artifacts,
     };
   }
 

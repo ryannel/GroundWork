@@ -607,10 +607,10 @@ describe("packages/core", () => {
             surface_id: "route:POST:/orders",
             kind: "route",
             facet: "interfaces",
-            denominator: "declarative_spec",
-            extractor: "openapi",
+            denominator: "source_heuristic",
+            extractor: "go-router",
             package_root: ".",
-            file: "openapi.json",
+            file: "src/router.go",
             details: { method: "POST", path: "/orders" },
           },
           {
@@ -630,20 +630,20 @@ describe("packages/core", () => {
             surface_id: "topic:orders.created.v1",
             kind: "topic",
             facet: "messages_published",
-            denominator: "declarative_spec",
-            extractor: "asyncapi",
+            denominator: "source_heuristic",
+            extractor: "go-pubsub",
             package_root: ".",
-            file: "asyncapi.yaml",
+            file: "src/events.go",
             details: { channel: "orders.created.v1" },
           },
           {
             surface_id: "subscription:orders.created.v1",
             kind: "subscription",
             facet: "messages_consumed",
-            denominator: "declarative_spec",
-            extractor: "asyncapi",
+            denominator: "source_heuristic",
+            extractor: "go-pubsub",
             package_root: ".",
-            file: "asyncapi.yaml",
+            file: "src/events.go",
             details: { channel: "orders.created.v1" },
           },
           {
@@ -796,7 +796,7 @@ describe("packages/core", () => {
               extractor: "openapi-3.0.1",
               package_root: "Providers",
               file: "Providers/Pretax.json",
-              details: { method: "POST", path: "/api/v6/pretax", client_kind: "openapi-client-spec" },
+              details: { method: "POST", path: "/api/v6/pretax", client_kind: "openapi-client-spec", usage_count: 1 },
             },
             {
               surface_id: "outbound:GET:/unused-vendor@Providers/Vendor.json",
@@ -1052,6 +1052,146 @@ describe("packages/core", () => {
       const gaps = buildIndex(loadSpace(tmpDir)).gaps.filter((g) => g.kind === "missing_schema");
       expect(gaps).toHaveLength(1);
       expect(gaps[0]!.entity_id).toBe("endpoint:api/post-dangling-schema");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("does not false-match bare POST /graphql outbound calls against operation-specific /graphql#op endpoints", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-graphql-match-"));
+    try {
+      const write = (rel: string, text: string) => {
+        const full = path.join(tmpDir, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, text);
+      };
+      write("workspace.yaml", "schema_version: 1\nid: ws\nname: WS\nrepos:\n  web:\n    path: ./web\n  pricing:\n    path: ./pricing\n");
+      write("systems/ecom/system.yaml", "id: ecom\nname: Ecom\npurpose: Ecom\nmapped: true\nhomes:\n  web:\n    repo: web\n  pricing:\n    repo: pricing\n");
+      write("systems/ecom/components/web/component.yaml", "id: web\nname: Web\nkind: app\ndepth: full\ndoes: Web\nhome: web\n");
+      write("systems/ecom/components/web/contracts.yaml", "interfaces: []\n");
+      write("systems/ecom/components/web/handlers.yaml", "handlers: []\n");
+      write("systems/ecom/components/pricing/component.yaml", "id: pricing\nname: Pricing\nkind: service\ndepth: full\ndoes: Pricing\nhome: pricing\n");
+      write(
+        "systems/ecom/components/pricing/contracts.yaml",
+        "interfaces:\n  - id: gql\n    kind: graphql\n    known_from: implementation\n    entries:\n      - id: part-price\n        method: POST\n        path: /graphql#partPrice\n",
+      );
+      write("systems/ecom/components/pricing/handlers.yaml", "handlers:\n  - id: part-price\n    on: endpoint:pricing/part-price\n    summary: Part price\n    steps:\n      - { id: ok, say: ok, return: 200 }\n");
+      write(
+        "evidence/web/repository.json",
+        JSON.stringify({ schema_version: 1, repo_name: "web", commit: "a", branch: "main", dirty: false, scanned_at: "2026-01-01T00:00:00Z", package_roots: [{ path: ".", language: "typescript", frameworks: [] }] }),
+      );
+      write(
+        "evidence/web/inventory.json",
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "web",
+          commit: "a",
+          scanned_at: "2026-01-01T00:00:00Z",
+          surfaces: [
+            {
+              surface_id: "outbound:POST:/graphql@src/gql.ts#L10",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "source_heuristic",
+              extractor: "ts-fetch",
+              package_root: ".",
+              file: "src/gql.ts",
+              details: { method: "POST", path: "/graphql" },
+            },
+            {
+              surface_id: "outbound:POST:/graphql#partPrice@src/price.ts#L20",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "source_heuristic",
+              extractor: "ts-fetch",
+              package_root: ".",
+              file: "src/price.ts",
+              details: { method: "POST", path: "/graphql#partPrice" },
+            },
+          ],
+          cross_checks: [],
+          summary: { total_surfaces: 2, by_kind: { outbound_call: 2 }, by_denominator: { declarative_spec: 0, source_heuristic: 2, infra_manifest: 0 }, by_package: { ".": 2 } },
+        }),
+      );
+
+      const space = loadSpace(tmpDir);
+      const errors = buildIndex(space).problems.filter((p) => p.code === "unmodeled_connection");
+      // Only the operation-specific /graphql#partPrice call should match service:pricing — bare /graphql must NOT false-match it
+      const pricingMatches = errors.filter((e) => e.message.includes("service:pricing"));
+      expect(pricingMatches).toHaveLength(1);
+      expect(pricingMatches[0]!.message).toContain("src/price.ts");
+      const bareGql = errors.find((e) => e.message.includes("src/gql.ts"));
+      expect(bareGql?.message).toContain("external/unmapped");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("emits scanned call edges + warnings (not errors) for module-boundary internal HTTP calls and ignores generic config tokens", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-mb-edges-"));
+    try {
+      const write = (rel: string, text: string) => {
+        const full = path.join(tmpDir, rel);
+        fs.mkdirSync(path.dirname(full), { recursive: true });
+        fs.writeFileSync(full, text);
+      };
+      write("workspace.yaml", "schema_version: 1\nid: ws\nname: WS\nrepos:\n  ui:\n    path: ./ui\n  orders:\n    path: ./orders\n");
+      write("systems/ecom/system.yaml", "id: ecom\nname: Ecom\npurpose: Ecom\nmapped: true\nhomes:\n  ui:\n    repo: ui\n  orders:\n    repo: orders\n");
+      write("systems/ecom/components/ui/component.yaml", "id: ui\nname: UI\nkind: app\ndepth: module-boundary\ndoes: UI\nhome: ui\n");
+      write("systems/ecom/components/ui/contracts.yaml", "interfaces: []\n");
+      write("systems/ecom/components/ui/handlers.yaml", "handlers: []\n");
+      write("systems/ecom/components/orders/component.yaml", "id: svc:volvo-orders-api\nname: Orders\nkind: service\ndepth: module-boundary\ndoes: Orders\nhome: orders\n");
+      write(
+        "systems/ecom/components/orders/contracts.yaml",
+        "interfaces:\n  - id: rest\n    kind: rest\n    known_from: implementation\n    entries:\n      - id: get-orders\n        method: GET\n        path: /v1/orders\n",
+      );
+      write("systems/ecom/components/orders/handlers.yaml", "handlers: []\n");
+      write(
+        "evidence/ui/repository.json",
+        JSON.stringify({ schema_version: 1, repo_name: "ui", commit: "a", branch: "main", dirty: false, scanned_at: "2026-01-01T00:00:00Z", package_roots: [{ path: ".", language: "typescript", frameworks: [] }] }),
+      );
+      write(
+        "evidence/ui/inventory.json",
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "ui",
+          commit: "a",
+          scanned_at: "2026-01-01T00:00:00Z",
+          surfaces: [
+            {
+              surface_id: "outbound:GET:/v1/orders@src/api.ts#L5",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "source_heuristic",
+              extractor: "ts-fetch",
+              package_root: ".",
+              file: "src/api.ts",
+              details: { method: "GET", path: "/v1/orders" },
+            },
+            {
+              surface_id: "outbound:HTTP:config:volvo",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "infra_manifest",
+              extractor: "config-service-url",
+              package_root: ".",
+              file: ".env.prod",
+              details: { method: "HTTP", path: "/", target_service: "volvo", host: "volvo.example.com" },
+            },
+          ],
+          cross_checks: [],
+          summary: { total_surfaces: 2, by_kind: { outbound_call: 2 }, by_denominator: { declarative_spec: 0, source_heuristic: 1, infra_manifest: 1 }, by_package: { ".": 2 } },
+        }),
+      );
+
+      const idx = buildIndex(loadSpace(tmpDir));
+      // No blocking errors at module-boundary depth
+      expect(idx.problems.filter((p) => p.severity === "error")).toEqual([]);
+      // Concrete HTTP call surfaces a scanned call edge to svc:volvo-orders-api
+      const callEdges = idx.edges.filter((e) => e.from === "app:ui" && e.kind === "call");
+      expect(callEdges).toHaveLength(1);
+      expect(callEdges[0]!.to).toBe("svc:volvo-orders-api");
+      expect(callEdges[0]!.label).toContain("GET /v1/orders (scanned)");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

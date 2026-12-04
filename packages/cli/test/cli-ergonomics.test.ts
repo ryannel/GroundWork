@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -8,11 +9,11 @@ import { getHelpText, TOP_LEVEL_COMMANDS } from "../src/help.js";
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const CLI_ENTRY = path.join(REPO_ROOT, "packages/cli/src/index.ts");
 const EXAMPLE_ACME = path.join(REPO_ROOT, "packages/core/test/fixtures/acme-org");
-const TSX_BIN = path.join(REPO_ROOT, "node_modules/.bin/tsx");
+const TSX_LOADER = createRequire(import.meta.url).resolve("tsx");
 
 function runCli(args: string[], cwd = REPO_ROOT): { stdout: string; stderr: string; status: number } {
   try {
-    const stdout = execFileSync(TSX_BIN, [CLI_ENTRY, ...args], {
+    const stdout = execFileSync(process.execPath, ["--import", TSX_LOADER, CLI_ENTRY, ...args], {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],

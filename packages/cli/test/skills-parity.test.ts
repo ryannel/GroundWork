@@ -1,3 +1,4 @@
+import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -8,7 +9,7 @@ const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
 const SKILLS_DIR = path.join(REPO_ROOT, "skills");
 const CLI_ENTRY = path.join(REPO_ROOT, "packages/cli/src/index.ts");
 const EXAMPLE_ACME = path.join(REPO_ROOT, "packages/core/test/fixtures/acme-org");
-const TSX_BIN = path.join(REPO_ROOT, "node_modules/.bin/tsx");
+const TSX_LOADER = createRequire(import.meta.url).resolve("tsx");
 
 describe("GroundWork skills parity", () => {
   it("manifest lists all 7 GroundWork skills with valid frontmatter and existing files", () => {
@@ -87,7 +88,7 @@ describe("GroundWork skills parity", () => {
 
 describe("GroundWork CLI map ergonomics", () => {
   function runCli(args: string[]): string {
-    return execFileSync(TSX_BIN, [CLI_ENTRY, ...args], {
+    return execFileSync(process.execPath, ["--import", TSX_LOADER, CLI_ENTRY, ...args], {
       cwd: REPO_ROOT,
       encoding: "utf8",
     });

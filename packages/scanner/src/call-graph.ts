@@ -8,7 +8,7 @@ import type {
   SurfaceRecord,
 } from "@groundwork/schema";
 import { resolvePackageRoot } from "./package-roots.js";
-import { parseWithTreeSitter } from "./tree-sitter.js";
+import { extToTreeSitterLang, parseWithTreeSitter } from "./tree-sitter.js";
 import { apexCallGraphExtractor } from "./call-graph/extract-apex.js";
 import { csharpCallGraphExtractor } from "./call-graph/extract-csharp.js";
 import { goCallGraphExtractor } from "./call-graph/extract-go.js";
@@ -48,6 +48,7 @@ export function buildCallGraphEvidence(
   scannedAt: string,
   surfaces: readonly SurfaceRecord[],
   readFileCached: (absPath: string) => string | undefined,
+  onPartialParse?: (pkg: string, file: string) => void,
 ): CallGraphBuildResult {
   const relFiles = allFiles.map((f) =>
     path.isAbsolute(f) ? path.relative(absRepo, f).replace(/\\/g, "/") : f.replace(/\\/g, "/"),
@@ -75,6 +76,7 @@ export function buildCallGraphEvidence(
 
     const tree = parseWithTreeSitter(ext, content);
     try {
+      if (extToTreeSitterLang(ext) && (!tree || tree.rootNode.hasError())) onPartialParse?.(pkgRoot, relFile);
       const res = extractor.extract({ relFile, content, pkgRoot, fileSet, surfaceIdx, tree });
       symbols.push(...res.symbols);
       rawEdges.push(...res.edges);

@@ -27,7 +27,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DerivedEdge, LoadedExternal, LoadedSystem, SpacePayload, StoreFile, TopicFile } from "../types";
 import { computeSystemGrouping, getComponentPartition, type DockedInfraItem } from "../utils/mapGrouping";
 import { computeMapSpotlight, edgeSelectionId } from "../utils/mapSpotlight";
-import { getStoreTables, isServedApiSurface } from "../utils/spaceLookup";
+import { getStoreTables } from "../utils/spaceLookup";
 import { buildRichEndpoints } from "./shared/ApiReferenceView";
 import { InteractiveViewport, type ContentBounds, type MinimapItem, type ViewportFocusTarget } from "./shared/InteractiveViewport";
 
@@ -627,11 +627,10 @@ export function SystemMapCanvas({
         ): { meta: GraphNodeMeta; width: number; height: number } => {
           const cDiff = diffByEntity?.get(c.id);
           const matchedSurfaces = componentCodeInfo?.[c.id]?.matched_surfaces ?? [];
-          const scannedRoutes = matchedSurfaces.filter(isServedApiSurface);
           const richEps = buildRichEndpoints(
             c.contracts.interfaces ?? [],
             c.contracts.schemas ?? [],
-            scannedRoutes,
+            matchedSurfaces,
             c.component.triage ?? [],
           );
           const businessEps = richEps.filter((e) => !e.triageDisposition);

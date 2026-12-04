@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@groundwork/schema": "0.1.0",
     "elkjs": "^0.9.3",
     "lucide-react": "^0.475.0",
     "react": "^19.0.0",

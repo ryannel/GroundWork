@@ -92,32 +92,60 @@ export function buildTopicMessageMap(model: SpaceModel): Map<string, string> {
   return map;
 }
 
+export interface CallGraphLookup {
+  readonly symbolsByFile: ReadonlyMap<string, readonly CallGraphSymbol[]>;
+  readonly symbolsById: ReadonlyMap<string, CallGraphSymbol>;
+  readonly wrappersBySymbol: ReadonlyMap<string, CallGraphEvidence["wrappers"][number]>;
+  readonly edgesByFrom: ReadonlyMap<string, readonly CallGraphEvidence["edges"][number][]>;
+}
+
+export function buildCallGraphLookup(callGraph: CallGraphEvidence): CallGraphLookup {
+  const symbolsByFile = new Map<string, CallGraphSymbol[]>();
+  const symbolsById = new Map<string, CallGraphSymbol>();
+  for (const symbol of callGraph.symbols) {
+    symbolsById.set(symbol.id, symbol);
+    if (symbol.kind !== "function" && symbol.kind !== "method" && symbol.kind !== "arrow") continue;
+    const symbols = symbolsByFile.get(symbol.file) ?? [];
+    symbols.push(symbol);
+    symbolsByFile.set(symbol.file, symbols);
+  }
+  const edgesByFrom = new Map<string, CallGraphEvidence["edges"][number][]>();
+  for (const edge of callGraph.edges) {
+    const edges = edgesByFrom.get(edge.from_symbol) ?? [];
+    edges.push(edge);
+    edgesByFrom.set(edge.from_symbol, edges);
+  }
+  return {
+    symbolsByFile,
+    symbolsById,
+    wrappersBySymbol: new Map(callGraph.wrappers.map((w) => [w.symbol_id, w])),
+    edgesByFrom,
+  };
+}
+
 export function findTriggerSymbol(
   callGraph: CallGraphEvidence,
   file?: string,
   lines?: readonly [number, number],
   symbolName?: string,
+  lookup?: CallGraphLookup,
 ): CallGraphSymbol | undefined {
   if (!file) return undefined;
-  const inFile = callGraph.symbols.filter(
+  const inFile = lookup?.symbolsByFile.get(file) ?? (lookup ? [] : callGraph.symbols.filter(
     (s) => s.file === file && (s.kind === "function" || s.kind === "method" || s.kind === "arrow"),
-  );
+  ));
   if (inFile.length === 0) return undefined;
 
   if (symbolName) {
-    const exact = inFile.find((s) => s.name === symbolName || `${s.parent_class}.${s.name}` === symbolName);
-    if (exact) return exact;
-    // Class-level job triggers (e.g. Apex Schedulable / Database.Batchable / Queueable)
-    const classMethods = inFile.filter(
-      (s) => s.parent_class && s.parent_class.toLowerCase() === symbolName.toLowerCase(),
-    );
-    if (classMethods.length > 0) {
-      const entry =
-        classMethods.find((s) => s.name.toLowerCase() === "execute") ??
-        classMethods.find((s) => s.name.toLowerCase() === "start") ??
-        classMethods[0];
-      if (entry) return entry;
-    }
+    const exact = inFile.filter(s => s.name === symbolName || (s.parent_class && `${s.parent_class}.${s.name}` === symbolName));
+    if (exact.length === 1) return exact[0];
+    if (exact.length && lines) return exact.find(s => s.lines[0] <= lines[0] && lines[0] <= s.lines[1]);
+    // Class-level job triggers expose a framework-defined entry method.
+    const methods = inFile.filter(s => s.parent_class?.toLowerCase() === symbolName.toLowerCase());
+    const entries = methods.filter(s => s.name.toLowerCase() === "execute");
+    if (entries.length === 1) return entries[0];
+    const starts = methods.filter(s => s.name.toLowerCase() === "start");
+    return starts.length === 1 ? starts[0] : undefined;
   }
   if (lines) {
     // Prefer tightest enclosing function/method around the trigger line
@@ -126,6 +154,7 @@ export function findTriggerSymbol(
       .sort((a, b) => (a.lines[1] - a.lines[0]) - (b.lines[1] - b.lines[0]));
     if (containing[0]) return containing[0];
     // Or closest function starting right after an attribute/decorator line (e.g. C# [HttpGet] above method)
+    if (!/\.(?:cs|java|kt|py)$/i.test(file)) return undefined;
     const nearby = inFile
       .filter((s) => s.lines[0] >= lines[0] && s.lines[0] <= lines[0] + 6)
       .sort((a, b) => a.lines[0] - b.lines[0]);
@@ -140,16 +169,7 @@ function makeCite(
   resolved: ResolvedComponentEvidence,
   compSlug: string,
 ): string {
-  const repoPrefix = resolved.home_repo ?? compSlug;
-  let rel = file;
-  const stripPrefix =
-    resolved.package_root?.path && resolved.package_root.path !== "."
-      ? resolved.package_root.path
-      : resolved.repo_subpath;
-  if (stripPrefix && rel.startsWith(`${stripPrefix}/`)) {
-    rel = rel.slice(stripPrefix.length + 1);
-  }
-  return `${repoPrefix}:${rel}#L${line}`;
+  return `${resolved.home_repo ?? compSlug}:${file}#L${line}`;
 }
 
 function slugifyStep(raw: string, fallback = "step"): string {
@@ -195,42 +215,28 @@ function matchHttpTarget(
 
 function matchStoreForCallee(
   sys: LoadedSystem,
+  owner: string,
   callee: string | undefined,
+  surfaceId?: string,
 ): { storeId: string; schemaId: string; tableName: string } | undefined {
   if (!callee) return undefined;
-  const isApexDataOp = /^(?:SOQL(?:-describe)?:|DML:)/i.test(callee);
-  // Extract the concrete object name from `SOQL:Lead`, `SOQL-describe:Obj.Field`, `DML:update:Lead`
-  let searchToken = callee.toLowerCase();
-  if (isApexDataOp) {
-    const parts = callee.split(":");
-    const rawObj = (parts[parts.length - 1] ?? "").split(".")[0] ?? "";
-    if (!rawObj || rawObj.startsWith("dynamic(") || rawObj.toLowerCase() === "sobject") {
-      return undefined;
-    }
-    searchToken = rawObj.toLowerCase();
-  }
-  for (const st of sys.stores) {
-    for (const rec of st.records ?? []) {
-      const tbl = (rec.table ?? rec.id.split("/").pop() ?? "").toLowerCase();
-      if (!tbl) continue;
-      const singular = tbl.endsWith("s") ? tbl.slice(0, -1) : tbl;
-      if (searchToken.includes(tbl) || (singular.length >= 3 && searchToken.includes(singular))) {
-        return { storeId: st.id, schemaId: rec.id, tableName: tbl };
-      }
-    }
-  }
-  // Never misattribute explicit Apex SOQL/DML object names to an unrelated default store
-  if (isApexDataOp) return undefined;
-  // Fallback to first owned database record if any
-  const firstStore = sys.stores[0];
-  const firstRec = firstStore?.records?.[0];
-  if (firstStore && firstRec) {
-    return { storeId: firstStore.id, schemaId: firstRec.id, tableName: firstRec.table ?? firstRec.id.split("/").pop() ?? "records" };
-  }
-  return undefined;
+  // Current logic nodes encode concrete object names for Apex. Other extractors
+  // report a callee, without proving which persistent record its receiver maps to.
+  const mappedTable = surfaceId?.startsWith("table:") ? surfaceId.slice(6).toLowerCase() : undefined;
+  const object = mappedTable ?? /^(?:SOQL:|DML:[^:]+:)([a-z][a-z0-9_]*)$/i.exec(callee)?.[1]?.toLowerCase();
+  if (!object || object === "sobject") return undefined;
+  const matches = sys.stores.filter(store => store.owner === owner).flatMap((store) =>
+    (store.records ?? []).flatMap((record) => {
+      const table = record.table ?? record.id.split("/").pop();
+      return table?.toLowerCase() === object
+        ? [{ storeId: store.id, schemaId: record.id, tableName: table }]
+        : [];
+    }),
+  );
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
-function formatUnboundDataOpSay(kind: "db_read" | "db_write", target: string): { idBase: string; say: string } | null {
+function formatUnboundDataOpSay(target: string): { idBase: string; say: string } | null {
   if (target.startsWith("SOQL-describe:")) {
     const ref = target.slice("SOQL-describe:".length);
     return { idBase: `describe-${ref}`, say: `Read picklist/schema metadata for ${ref}` };
@@ -250,10 +256,7 @@ function formatUnboundDataOpSay(kind: "db_read" | "db_write", target: string): {
   }
   const cleanTarget = target.trim();
   if (!cleanTarget) return null;
-  if (kind === "db_read") {
-    return { idBase: `read-${cleanTarget}`, say: `Query data via ${cleanTarget}` };
-  }
-  return { idBase: `write-${cleanTarget}`, say: `Persist data via ${cleanTarget}` };
+  return { idBase: `call-${cleanTarget}`, say: `Call ${cleanTarget}` };
 }
 
 export interface SynthesizedHandlerResult {
@@ -338,7 +341,7 @@ export function synthesizeHandlerLogic(
       }
 
       if (node.kind === "db_read" || node.kind === "db_write") {
-        const st = matchStoreForCallee(ctx.sys, node.target);
+        const st = matchStoreForCallee(ctx.sys, ctx.comp.id, node.target, node.surface_id);
         if (st) {
           if (node.kind === "db_read") {
             steps.push({
@@ -358,7 +361,7 @@ export function synthesizeHandlerLogic(
             });
           }
         } else if (node.target) {
-          const unbound = formatUnboundDataOpSay(node.kind, node.target);
+          const unbound = formatUnboundDataOpSay(node.target);
           if (unbound) {
             steps.push({
               id: nextUniqueId(unbound.idBase, usedStepIds),
@@ -628,16 +631,8 @@ export function computeTriggerReachability(
   callGraph: CallGraphEvidence,
   triggerSymbolId: string,
   maxDepth = 8,
+  lookup: CallGraphLookup = buildCallGraphLookup(callGraph),
 ): ReachabilityReport {
-  const symById = new Map(callGraph.symbols.map((s) => [s.id, s]));
-  const wrapperBySymbol = new Map(callGraph.wrappers.map((w) => [w.symbol_id, w]));
-  const edgesByFrom = new Map<string, typeof callGraph.edges[number][]>();
-  for (const e of callGraph.edges) {
-    const arr = edgesByFrom.get(e.from_symbol) ?? [];
-    arr.push(e);
-    edgesByFrom.set(e.from_symbol, arr);
-  }
-
   const reachableSymbols = new Set<string>();
   const reachableFiles = new Set<string>();
   const reachableHttpKeys = new Set<string>();
@@ -650,7 +645,7 @@ export function computeTriggerReachability(
     if (reachableSymbols.has(id) || depth > maxDepth) continue;
     reachableSymbols.add(id);
 
-    const sym = symById.get(id);
+    const sym = lookup.symbolsById.get(id);
     if (sym) reachableFiles.add(sym.file);
 
     const visitLogic = (nodes: readonly CallGraphLogicNode[]) => {
@@ -685,9 +680,9 @@ export function computeTriggerReachability(
     const logic = callGraph.logic_by_symbol[id];
     if (logic) visitLogic(logic);
 
-    for (const e of edgesByFrom.get(id) ?? []) {
+    for (const e of lookup.edgesByFrom.get(id) ?? []) {
       if (!e.to_symbol || reachableSymbols.has(e.to_symbol)) continue;
-      const wrapper = wrapperBySymbol.get(e.to_symbol);
+      const wrapper = lookup.wrappersBySymbol.get(e.to_symbol);
       // If this edge calls an HTTP wrapper with a concrete literal URL, its resolved
       // http_call is already propagated onto the caller; don't walk into the wrapper's
       // generic dynamic fetch(base + path) body.

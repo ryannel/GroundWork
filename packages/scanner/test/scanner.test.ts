@@ -1169,6 +1169,7 @@ describe("packages/scanner", () => {
         "js-svc/src/routes.mjs",
         [
           `import express from 'express';`,
+          `const app = express();`,
           `const router = express.Router();`,
           `router.post('/submit', handler);`,
           `app.use('/api/v1/leads', router);`,

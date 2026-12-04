@@ -1,45 +1,16 @@
 ---
 name: groundwork-refresh-sync
-description: Refresh scanned repository evidence after code changes, detect stale citations or drifted surfaces, reanchor moved citations, and sync the SQLite index.
+description: Refreshes GroundWork evidence and synchronises reviewed model data. Use when source or scanner changes require a rescan, citations have moved, or a repeated sync produces unexpected additions.
 ---
 
-# GroundWork Refresh & Sync
+# Refresh and sync GroundWork
 
-Use this skill after code changes in one or more mapped repositories to bring GroundWork evidence, citations, and `.groundwork/index.db` back into sync.
+Run `groundwork workspace refresh <ws>`. For a single repository use `--repo <key>`. Use `--force` when testing extractor changes against unchanged source commits.
 
-## Workflow
+Inspect `groundwork workspace check <ws> --json` and its `scanner_findings_by_code`. Investigate failures with `groundwork map gaps --workspace <ws> --axis scanner`. A missing inventory, unreadable artifact or mixed scan generation makes the affected coverage unknown. Regenerate the evidence before using it to update the model.
 
-1. **Refresh repository evidence**:
-   ```bash
-   groundwork workspace refresh <ws>
-   ```
-   Or scan a single repository directly:
-   ```bash
-   groundwork scan <repo-path> --out <space-dir>/evidence/<repo-key>
-   ```
-   Re-scans configured repositories, regenerating `evidence/<repo>/{repository.json,inventory.json,cite-anchors.json,structure.json,call-graph.json}` and checking citation anchor freshness.
+Preview additions with `groundwork sync --all --workspace <ws> --json`. For each proposed trigger, check its extractor, file, source span when available, and reason. A server registration establishes an inbound route. A copied client specification, fixture, router fragment or configured base URL alone cannot establish one. Check the mount chain for the deployed path and any activation conditions.
 
-2. **Inspect freshness & drift gaps**:
-   ```bash
-   groundwork map gaps --workspace <ws> --axis freshness --json
-   groundwork map gaps --workspace <ws> --axis coverage --json
-   ```
+When updating model data, apply the reviewed scope with `groundwork sync --all --workspace <ws> --write --json` or substitute the component ID for `--all`. Repeat the preview against the same evidence. It should propose zero additions. For a convergence regression, repeat the write and compare the model files, including reviewed steps and shared procedures.
 
-3. **Auto-reanchor moved citations** (line-number shifts where the symbol/code hash still matches):
-   ```bash
-   groundwork cites reanchor --workspace <ws> --dry-run
-   groundwork cites reanchor --workspace <ws>
-   ```
-   This preserves YAML comments and formatting while updating moved line ranges.
-
-4. **Verify and report remaining drift**:
-   ```bash
-   groundwork workspace check <ws>
-   groundwork map gaps --workspace <ws> --blocking
-   ```
-   If new routes, tables, topics, screens, or broken citations remain, hand off to `groundwork-map-close-gaps`.
-
-## Rules
-
-- Never silently delete citations whose code changed; inspect the new code and update the model accurately.
-- Always run `--dry-run` before writing reanchored citations when reviewing large refactors.
+For citation drift, inspect `groundwork map gaps --workspace <ws> --axis freshness`. Preview moved anchors with `groundwork cites reanchor --workspace <ws> --dry-run` and apply verified moves by omitting `--dry-run`. Read changed source before revising a claim. Finish with `groundwork workspace check <ws>` and report remaining blocking findings separately from the sync result.

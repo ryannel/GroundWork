@@ -14,6 +14,7 @@ export interface FileImports {
 }
 
 export interface FileSurfaceIndex {
+  readonly efSets?: ReadonlyMap<string, SurfaceRecord | null>;
   readonly byFileLine: Map<string, SurfaceRecord[]>;
 }
 

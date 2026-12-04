@@ -5,6 +5,8 @@ import type {
   GapBucketSummary,
   GapCode,
   GapEntry,
+  QualityLayer,
+  QualityCounts,
   GapLedger,
   GapResolutionTier,
   GapSeverity,
@@ -12,8 +14,9 @@ import type {
   RedFlagAttestation,
   SurfaceKind,
 } from "@groundwork/schema";
+import { apiObservationRole, isConfiguredApiClient, isDeclarationOnlyOutbound } from "@groundwork/schema";
 import { buildSpaceBindings, type SpaceBindingIndex } from "./binding.js";
-import { collectSpaceCitations, type IndexedCitation } from "./cites.js";
+import { collectSpaceCitations, parseCodeCiteString, type IndexedCitation } from "./cites.js";
 import type { SpaceCompletenessReport } from "./completeness.js";
 import type { SpaceIndex } from "./index-builder.js";
 import type { SpaceModel } from "./model.js";
@@ -49,6 +52,10 @@ export function classifyGapTier(code: GapCode, axis: GapAxis): GapResolutionTier
     case "empty_screen_blueprint":
     case "tree_sitter_load_failed":
     case "skipped_large_source_file":
+    case "incomplete_file_walk":
+    case "invalid_api_spec":
+    case "missing_scan_artifact":
+    case "missing_scan_inventory":
     case "spec_parse_error":
     case "dynamic_outbound_urls":
     case "sparse_checkout_suspected":
@@ -137,6 +144,10 @@ export function classifyGapBlocking(
     case "empty_screen_blueprint":
     case "tree_sitter_load_failed":
     case "skipped_large_source_file":
+    case "incomplete_file_walk":
+    case "invalid_api_spec":
+    case "missing_scan_artifact":
+    case "missing_scan_inventory":
     case "spec_parse_error":
     case "sparse_checkout_suspected":
       return { severity: "error", blocking: true };
@@ -173,6 +184,21 @@ export function classifyGapBlocking(
     case "unreferenced_procedure":
     case "unclaimed_repo":
     case "unclaimed_package_root":
+    case "configured_api_client":
+    case "unmodeled_module_dependency":
+    case "partial_ast_coverage":
+    case "no_observed_api_connections":
+    case "no_observed_inbound_api":
+    case "no_observed_outbound_api":
+    case "only_dynamic_api_calls":
+    case "unassessed_invariants":
+    case "missing_component_purpose":
+    case "no_observed_callers":
+    case "endpoint_cites_router_mount":
+    case "unknown_table_fields":
+    case "empty_api_spec":
+    case "unresolved_message_channel":
+    case "unresolved_router_mount":
     case "spec_code_discrepancy":
     case "unresolved_call":
     case "unowned_resource":
@@ -234,6 +260,27 @@ function addToBucket(
   bucket.by_axis[entry.axis]++;
 }
 
+/** The work needed to resolve a finding is independent of whether it blocks a check. */
+export function qualityLayer(entry: GapEntry): QualityLayer {
+  switch (entry.code) {
+    case "spec_parse_error": case "invalid_api_spec": case "missing_scan_artifact":
+    case "missing_scan_inventory": case "incomplete_file_walk": case "tree_sitter_load_failed":
+    case "skipped_large_source_file": case "sparse_checkout_suspected":
+      return "scanner_error";
+    case "empty_table_schema":
+      return entry.axis === "scanner" ? "scanner_error" : "maintenance";
+    case "unassessed_invariants": case "missing_component_purpose": case "mechanical_component_does":
+    case "empty_handler_logic": case "scaffold_handler": case "empty_flow":
+    case "unclassified_store": case "missing_orientation": case "orientation_low_coverage":
+      return "semantic";
+    case "unreachable_step_effect": case "unresolved_call": case "spec_code_discrepancy":
+    case "no_observed_callers":
+      return "warning";
+    default:
+      return entry.axis === "scanner" || entry.tier === "red_flag_clearance" ? "warning" : "maintenance";
+  }
+}
+
 /** Build a deterministically sorted, deduplicated GapLedger from raw GapEntries. */
 export function buildGapLedger(spaceId: string, rawEntries: readonly GapEntry[]): GapLedger {
   const deduped = new Map<string, GapEntry>();
@@ -245,7 +292,10 @@ export function buildGapLedger(spaceId: string, rawEntries: readonly GapEntry[])
   }
 
   const entries = [...deduped.values()]
-    .map((e) => (e.tier ? e : { ...e, tier: classifyGapTier(e.code, e.axis) }))
+    .map(e => {
+      const finding = { ...e, tier: e.tier ?? classifyGapTier(e.code, e.axis) };
+      return { ...finding, layer: qualityLayer(finding) };
+    })
     .sort((a, b) => {
       const sev = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
       if (sev !== 0) return sev;
@@ -263,6 +313,10 @@ export function buildGapLedger(spaceId: string, rawEntries: readonly GapEntry[])
   const root = emptyBucket();
   let autofixable = 0;
   const byCode: Record<string, number> = {};
+  const byLayer: QualityCounts = {
+    scanner_error: { total: 0, blocking: 0 }, warning: { total: 0, blocking: 0 },
+    semantic: { total: 0, blocking: 0 }, maintenance: { total: 0, blocking: 0 },
+  };
   const byTier: Record<GapResolutionTier, number> = {
     scanner_error: 0,
     agent_populate: 0,
@@ -274,6 +328,8 @@ export function buildGapLedger(spaceId: string, rawEntries: readonly GapEntry[])
 
   for (const e of entries) {
     addToBucket(root, e);
+    byLayer[e.layer].total++;
+    if (e.blocking) byLayer[e.layer].blocking++;
     if (e.remediation.autofixable) autofixable++;
     byCode[e.code] = (byCode[e.code] ?? 0) + 1;
     byTier[e.tier ?? "advisory"]++;
@@ -309,6 +365,7 @@ export function buildGapLedger(spaceId: string, rawEntries: readonly GapEntry[])
       autofixable,
       by_code: byCode,
       by_tier: byTier,
+      by_layer: byLayer,
     },
     by_system,
     by_component,
@@ -370,6 +427,8 @@ function mapIndexProblemCode(code: string): { readonly code: GapCode; readonly a
       return { code: "unrecognized_model_file", axis: "integrity" };
     case "invalid_schema":
       return { code: "invalid_schema", axis: "integrity" };
+    case "invalid_evidence_json":
+    case "mixed_scan_generation":
     case "invalid_repository_json":
     case "invalid_inventory_json":
     case "invalid_cite_anchors":
@@ -473,7 +532,8 @@ export function buildSpaceGapLedger(args: {
 
     for (const b of table.entries) {
       if (b.status === "unaccounted") {
-        const code = surfaceKindToCoverageGapCode(b.kind);
+        const configured = b.occurrences.every(isConfiguredApiClient);
+        const code = configured ? "configured_api_client" : b.kind === "module_dep" ? "unmodeled_module_dependency" : surfaceKindToCoverageGapCode(b.kind);
         const gate = classifyGapBlocking(code, { depth, systemMapped: mappedSys });
         const prim = b.primary_occurrence;
         entries.push({
@@ -482,7 +542,7 @@ export function buildSpaceGapLedger(args: {
           axis: "coverage",
           severity: gate.severity,
           blocking: gate.blocking,
-          message: `Unaccounted ${b.kind} surface '${b.surface_key}' on ${compId} (${prim.file})`,
+          message: configured ? `Configured API destination '${b.surface_key}' in ${prim.file}. Runtime usage has not been established.` : `Unaccounted ${b.kind} surface '${b.surface_key}' on ${compId} (${prim.file})`,
           subject: {
             system_id: sysId,
             component_id: compId,
@@ -490,11 +550,11 @@ export function buildSpaceGapLedger(args: {
           },
           location: {
             code_file: prim.file,
-            ...(prim.lines ? { code_lines: prim.lines } : {}),
+            ...(prim.lines ? { lines: prim.lines } : {}),
           },
           remediation: {
-            kind: "triage_with_approval",
-            summary: `Model '${b.surface_key}' in ${compId} or triage with user approval`,
+            kind: configured ? "manual_review" : "triage_with_approval",
+            summary: configured ? "Inspect the client registration and its callers to establish runtime usage." : `Model '${b.surface_key}' in ${compId} or triage with user approval`,
             autofixable: false,
           },
         });
@@ -514,7 +574,7 @@ export function buildSpaceGapLedger(args: {
           },
           location: {
             code_file: prim.file,
-            ...(prim.lines ? { code_lines: prim.lines } : {}),
+            ...(prim.lines ? { lines: prim.lines } : {}),
           },
           remediation: {
             kind: "author_yaml",
@@ -855,6 +915,7 @@ export function buildSpaceGapLedger(args: {
 
   // Precompute graph degree & read/write/publish/consume sets
   const connectedIds = new Set<string>();
+  const servicesWithCallers = new Set<string>();
   const outboundRuntimeByComp = new Set<string>();
   const storeReaders = new Set<string>();
   const storeWriters = new Set<string>();
@@ -863,6 +924,7 @@ export function buildSpaceGapLedger(args: {
   const touchedSchemas = new Set<string>();
 
   for (const edge of index.edges) {
+    if (edge.kind === "call" && edge.from !== edge.to) servicesWithCallers.add(edge.to);
     connectedIds.add(edge.from);
     connectedIds.add(edge.to);
     if (edge.kind === "call" || edge.kind === "read" || edge.kind === "write" || edge.kind === "publish") {
@@ -1347,6 +1409,86 @@ export function buildSpaceGapLedger(args: {
           .map((h) => (h.on ?? "").toLowerCase()),
       );
       const compEvidence = bindings.byComponent.get(comp.id)?.evidence;
+      if (depth === "full" && !isSupporting && comp.component.invariants === undefined) {
+        entries.push({
+          id: `gap:unassessed_invariants:${comp.id}`, code: "unassessed_invariants",
+          axis: "depth", severity: "warning", blocking: false, tier: "agent_populate",
+          message: `Full-depth component '${comp.id}' has no recorded assessment of its invariants.`,
+          subject: { system_id: sys.id, component_id: comp.id, entity_id: comp.id },
+          remediation: { kind: "author_yaml", summary: "Review the implementation and tests for rules the component must preserve. Record supported invariants and citations in component.yaml. An explicit empty invariants list records a review that found none.", autofixable: false },
+        });
+      }
+      if (depth === "full" && !comp.component.does?.trim() && !isSupporting) {
+        entries.push({
+          id: `gap:missing_component_purpose:${comp.id}`, code: "missing_component_purpose",
+          axis: "orientation", severity: "warning", blocking: false, tier: "agent_populate",
+          message: `Full-depth component '${comp.id}' has no description of its business responsibility.`,
+          subject: { system_id: sys.id, component_id: comp.id, entity_id: comp.id },
+          remediation: { kind: "author_yaml", summary: "Read the implementation and tests, then describe the responsibility in component.yaml under does and cite the supporting source.", autofixable: false },
+        });
+      }
+      if (compEvidence?.evidence_key) {
+        const mounts = new Set<string>();
+        for (const observation of compEvidence.surfaces) {
+          if (!Array.isArray(observation.details?.mounts)) continue;
+          for (const site of observation.details.mounts) {
+            if (site && typeof site.file === "string" && Number.isInteger(site.line)) mounts.add(`${site.file}#L${site.line}`);
+          }
+        }
+        for (const iface of comp.contracts.interfaces ?? []) for (const ep of iface.entries) {
+          if (!mounts.size || ep.method?.toUpperCase() !== "ANY") continue;
+          for (const cite of ep.cites ?? []) {
+            const raw = typeof cite === "string" ? cite : "code" in cite ? cite.code : undefined;
+            if (!raw) continue;
+            const source = parseCodeCiteString(raw, { homes: sys.system.homes, default_home_key: comp.component.home });
+            if (source.repo_key !== compEvidence.evidence_key || !source.lines || source.lines[0] !== source.lines[1] ||
+                !mounts.has(`${source.code_file}#L${source.lines[0]}`)) continue;
+            entries.push({
+              id: `gap:endpoint_cites_router_mount:${ep.id}`, code: "endpoint_cites_router_mount",
+              axis: "scanner", severity: "warning", blocking: false, tier: "advisory",
+              message: `Endpoint ${ep.id} cites a router mount at ${raw}. Verify whether an independent terminal handler also serves this path.`,
+              subject: { system_id: sys.id, component_id: comp.id, entity_id: ep.id, repo_key: compEvidence.evidence_key },
+              remediation: { kind: "manual_review", summary: "Review the mounted endpoints and any references before retiring the alias.", autofixable: false },
+            });
+            break;
+          }
+        }
+      }
+      if (kind === "service" && !isSupporting && compEvidence?.evidence?.inventory &&
+          compEvidence.package_structure?.source_files && depth !== "contract-only") {
+        const records = compEvidence.surfaces;
+        const hasBackground = !!comp.contracts.jobs?.length || !!comp.contracts.subscriptions?.length ||
+          records.some(s => s.kind === "job" || (s.kind === "subscription" && s.denominator === "source_heuristic"));
+        const hasApi = records.some(s => {
+          if (s.kind === "outbound_call") return s.denominator === "source_heuristic" && !isDeclarationOnlyOutbound(s);
+          const role = apiObservationRole(s);
+          return (s.kind === "route" || s.kind === "ws_channel") && (role === "implementation" || role === "conditional");
+        });
+        const routes = records.filter(s => s.kind === "route" && apiObservationRole(s) === "implementation");
+        const pkg = compEvidence.package_structure.package_root;
+        const issues = compEvidence.evidence.repository.diagnostics?.issues ?? [];
+        const limitations = [...new Set(issues.filter(i => i.package_root === pkg || i.code === "incomplete_file_walk").map(i => i.code))];
+        const startup = compEvidence.package_structure.entrypoints.map(ep => ep.name);
+        const coverage = `Scanned ${compEvidence.evidence_key} (${pkg}), ${compEvidence.package_structure.source_files} source files. Entrypoints: ${startup.slice(0, 3).join(", ") || "none detected"}.${limitations.length ? " Scan findings: " + limitations.join(", ") + "." : ""}`;
+        if (routes.length && !servicesWithCallers.has(comp.id) && !isRedFlagAttested(compAtts, "no_observed_callers")) {
+          entries.push({
+            id: `gap:no_observed_callers:${comp.id}`, code: "no_observed_callers",
+            axis: "coverage", severity: "warning", blocking: false, tier: "advisory",
+            message: `Service '${comp.id}' has ${routes.length} runtime route observation(s) and no incoming API call from another component in the workspace graph. ${coverage}`,
+            subject: { system_id: sys.id, component_id: comp.id, entity_id: comp.id, repo_key: compEvidence.evidence_key },
+            remediation: { kind: "manual_review", summary: "Inspect client call sites, gateway routing, external consumers and caller scan coverage. Record a source-backed caller or document a verified exception with the evidence checked.", autofixable: false },
+          });
+        }
+        if (!hasApi && !hasBackground) {
+          entries.push({
+            id: `gap:no_observed_api_connections:${comp.id}`, code: "no_observed_api_connections",
+            axis: "scanner", severity: "warning", blocking: false, tier: "advisory",
+            message: `No runtime API registrations or outbound API calls were observed in the scanned code for service '${comp.id}'. Check its code home, startup and integration code, or confirm that it operates without an API. ${coverage}`,
+            subject: { system_id: sys.id, component_id: comp.id, entity_id: comp.id, repo_key: compEvidence.evidence_key },
+            remediation: { kind: "rescan", summary: "Verify the service role and its source coverage before adding model relationships.", autofixable: false },
+          });
+        }
+      }
       const allRepoScreens =
         kind === "app" && compEvidence?.evidence_key
           ? model.evidence[compEvidence.evidence_key]?.screens?.screens ?? []
@@ -1472,6 +1614,38 @@ export function buildSpaceGapLedger(args: {
     const pkgRoots = ev.repository.package_roots ?? [];
     const diag = ev.repository.diagnostics;
 
+    for (const issue of diag?.issues ?? []) {
+      const incomplete = issue.code === "incomplete_file_walk" || issue.code === "invalid_api_spec";
+      entries.push({
+        id: `gap:${issue.code}:${repoKey}:${issue.package_root}:${issue.file}${issue.line ? "#L" + issue.line : ""}`,
+        code: issue.code, axis: "scanner", severity: incomplete ? "error" : "warning",
+        blocking: incomplete, tier: incomplete ? "scanner_error" : "advisory",
+        message: `${issue.message} (${repoKey}:${issue.file})`,
+        subject: { repo_key: repoKey, entity_id: `repo:${repoKey}:${issue.package_root}` },
+        remediation: { kind: "rescan", summary: `Inspect ${issue.file} and rerun the scanner after correcting the source or extractor.`, autofixable: false },
+      });
+    }
+    if (ev.repository.scanner_version && /^(?:[1-9]\d*\.|0\.(?:[5-9]|[1-9]\d+)\.)/.test(ev.repository.scanner_version)) {
+      for (const [file, artifact] of [["structure.json", ev.structure], ["call-graph.json", ev.call_graph], ["cite-anchors.json", ev.anchors]] as const) {
+        if (artifact) continue;
+        entries.push({
+          id: `gap:missing_scan_artifact:${repoKey}:${file}`, code: "missing_scan_artifact", axis: "scanner",
+          severity: "error", blocking: true, tier: "scanner_error",
+          message: `Scan of '${repoKey}' is missing readable, matching ${file} evidence.`,
+          subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+          remediation: { kind: "rescan", summary: "Refresh the repository and verify all evidence files were published together.", autofixable: false },
+        });
+      }
+    }
+    if (!ev.inventory) {
+      entries.push({
+        id: `gap:missing_scan_inventory:${repoKey}`, code: "missing_scan_inventory", axis: "scanner",
+        severity: "error", blocking: true, tier: "scanner_error",
+        message: `No readable surface inventory for '${repoKey}'. API coverage is unknown.`,
+        subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+        remediation: { kind: "rescan", summary: "Regenerate inventory.json and verify that it loads.", autofixable: false },
+      });
+    }
     if (diag?.sparse_checkout) {
       entries.push({
         id: `gap:sparse_checkout_suspected:${repoKey}`,
@@ -1507,7 +1681,7 @@ export function buildSpaceGapLedger(args: {
         severity: "error",
         blocking: true,
         tier: "scanner_error",
-        message: `Repository '${repoKey}' skipped ${diag.skipped_large_files.length} source/spec file(s) exceeding 512KB (${sample}${diag.skipped_large_files.length > 5 ? ", …" : ""})`,
+        message: `Repository '${repoKey}' skipped ${diag.skipped_large_files.length} source/spec file(s) exceeding the scanner file-size limit (${sample}${diag.skipped_large_files.length > 5 ? ", …" : ""})`,
         subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
         remediation: { kind: "rescan", summary: `Inspect or raise size cap for large source/spec files in '${repoKey}'`, autofixable: false },
       });
@@ -1516,7 +1690,7 @@ export function buildSpaceGapLedger(args: {
     // zero_surface_repo: structurally classify non-runtime repositories using structure.json
     // (docs sites, .github/CI scripts, pure library/SDK/contract packages with no web/server framework,
     // or <= 2 source files) so only genuine runtime repos with unparsed code block Tier 1.
-    if (surfaces.length === 0) {
+    if (ev.inventory && surfaces.length === 0) {
       const hasStructure = Boolean(ev.structure);
       const structPkgs = ev.structure?.packages ?? [];
       const totalSourceFiles = structPkgs.reduce((sum, p) => sum + (p.source_files ?? 0), 0);
@@ -1592,12 +1766,24 @@ export function buildSpaceGapLedger(args: {
     const relTables = surfaces.filter(
       (s) => s.kind === "table" && !NON_TABLE_EXTRACTORS.has(s.extractor),
     );
-    const emptyScannedTables = relTables.filter((s) => {
+    const tablesWithoutFields = relTables.filter((s) => {
       if (s.details?.external_entity === true) return false;
       const colDefs = s.details?.column_defs;
       const cols = s.details?.columns;
       return (!Array.isArray(colDefs) || colDefs.length === 0) && (!Array.isArray(cols) || cols.length === 0);
     });
+    const emptyScannedTables = tablesWithoutFields.filter(s => s.details?.source_declares_columns === true);
+    for (const table of tablesWithoutFields) {
+      if (table.details?.source_declares_columns === true || table.details?.explicitly_empty === true) continue;
+      entries.push({
+        id: `gap:unknown_table_fields:${repoKey}:${table.file}:${table.surface_id}`, code: "unknown_table_fields",
+        axis: "scanner", severity: "warning", blocking: false, tier: "advisory",
+        message: `Table observation ${table.surface_id} at ${repoKey}:${table.file} has no field definitions. The observation alone cannot establish its schema.`,
+        subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+        location: { code_file: table.file, lines: table.lines },
+        remediation: { kind: "manual_review", summary: "Check the migration or entity mapping for field definitions and compare it with the scanned evidence.", autofixable: false },
+      });
+    }
     if (emptyScannedTables.length > 0) {
       const sample = emptyScannedTables
         .slice(0, 6)
@@ -1623,7 +1809,7 @@ export function buildSpaceGapLedger(args: {
 
     // Tier 1: route_without_call_graph & call_graph_empty_logic
     const codeRoutes = surfaces.filter((s) => {
-      if (s.kind !== "route" || s.denominator === "declarative_spec") return false;
+      if (s.kind !== "route" || !["implementation", "conditional"].includes(apiObservationRole(s) ?? "")) return false;
       const dotIdx = s.file.lastIndexOf(".");
       const ext = dotIdx >= 0 ? s.file.slice(dotIdx).toLowerCase() : "";
       return CALL_GRAPH_CODE_EXTS.has(ext);

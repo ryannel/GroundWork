@@ -4,7 +4,8 @@ import path from "node:path";
 import zlib from "node:zlib";
 import {
   applyPlan,
-  buildComponentBindings,
+  buildSpaceBindings,
+  buildSpaceGapLedger,
   buildIndex,
   buildStepGraph,
   checkPlanDrift,
@@ -115,15 +116,18 @@ function readRequestBody(req: http.IncomingMessage): Promise<string> {
   });
 }
 
-export function serializeSpace(groundworkRoot: string, wsId: string, projectId?: string) {
+export function serializeSpace(groundworkRoot: string, wsId: string, projectId?: string, includeFindings = true) {
   const workspaces = discoverWorkspaces(groundworkRoot);
   const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
   if (!ws) throw new Error(`Workspace not found: ${wsId}`);
   const effectiveProject = projectId ?? (ws.mode === "multi-project" ? ws.projects[0] : undefined);
   const spaceDir = resolveSpaceDir(ws, effectiveProject);
   const space = loadSpace(spaceDir);
-  const index = buildIndex(space);
-  const completeness = computeCompleteness(space);
+  const stepGraph = buildStepGraph(space);
+  const bindings = buildSpaceBindings(space, stepGraph);
+  const index = buildIndex(space, { stepGraph, bindings });
+  const completeness = computeCompleteness(space, { stepGraph, bindings });
+  const ledger = buildSpaceGapLedger({ model: space, index, completeness, stepGraph, bindings });
 
   const plans = space.plans.map((p) => {
     const applied = applyPlan(space, p.id);
@@ -163,8 +167,7 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
   });
 
   const component_code_info: Record<string, unknown> = {};
-  const stepGraph = buildStepGraph(space);
-  const symbolIndexCache = new Map<string, Map<string, CallGraphSymbol>>();
+
   for (const sys of space.systems) {
     for (const comp of sys.components) {
       const resolved = resolveComponentEvidence(space, sys, comp);
@@ -236,7 +239,7 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
           space,
           sys,
           comp,
-          buildComponentBindings(space, sys, comp, stepGraph, symbolIndexCache as never),
+          bindings.byComponent.get(comp.id),
         ),
         ...(call_graph_summary ? { call_graph_summary } : {}),
         ...(screens_summary ? { screens_summary } : {}),
@@ -292,6 +295,12 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
     flows: space.flows,
     edges: index.edges,
     gaps: index.gaps,
+    quality: {
+      counts: ledger.summary.by_layer,
+      ...(includeFindings ? { findings: ledger.entries.map(({ id, layer, blocking, message, remediation }) => ({
+        id, layer, blocking, message, action: remediation.summary,
+      })) } : {}),
+    },
     roles: Object.fromEntries(index.rolesByComponent.entries()),
     completeness,
     evidence: lightEvidence,
@@ -731,7 +740,7 @@ export function startServer(options: ServeOptions): http.Server {
         const cacheKey = `${chosenId}::${projectId ?? ""}`;
         let cached = spaceResponseCache.get(cacheKey);
         if (!cached) {
-          const payload = serializeSpace(groundworkRoot, chosenId, projectId);
+          const payload = serializeSpace(groundworkRoot, chosenId, projectId, false);
           const json = Buffer.from(JSON.stringify(payload), "utf8");
           const gzip = zlib.gzipSync(json, { level: 1 });
           cached = { json, gzip };
@@ -858,6 +867,7 @@ export function startServer(options: ServeOptions): http.Server {
           return;
         }
         const store = getStoreForSpaceDir(resolved.spaceDir);
+        const layer = reqUrl.searchParams.get("layer") ?? undefined;
         const axis = reqUrl.searchParams.get("axis") ?? undefined;
         const severity = reqUrl.searchParams.get("severity") ?? undefined;
         const blockingParam = reqUrl.searchParams.get("blocking");
@@ -866,7 +876,12 @@ export function startServer(options: ServeOptions): http.Server {
         const system_id = reqUrl.searchParams.get("system") ?? undefined;
         const limitParam = reqUrl.searchParams.get("limit");
         const limit = limitParam ? Number.parseInt(limitParam, 10) || undefined : undefined;
-        const gaps = store.queryGaps({ axis, severity, blocking, component_id, system_id, limit });
+        const offset = Number(reqUrl.searchParams.get("offset") ?? 0);
+        if (!Number.isSafeInteger(offset) || offset < 0) {
+          sendJson(res, 400, { error: "offset must be a non-negative integer" });
+          return;
+        }
+        const gaps = store.queryGaps({ layer, axis, severity, blocking, component_id, system_id, limit, offset });
         sendJson(res, 200, { revision: store.getRevision(), total: gaps.length, gaps });
         return;
       }

@@ -73,7 +73,8 @@ export function parseCodeCiteString(
   if (lineMatch) {
     const start = Number(lineMatch[1]);
     const end = lineMatch[2] ? Number(lineMatch[2]) : start;
-    lines = [start, Math.max(start, end)];
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 1 || end < start) return { valid: false };
+    lines = [start, end];
     text = text.slice(0, lineMatch.index);
   }
 
@@ -113,7 +114,7 @@ function getFileLineCount(absFile: string, cache?: Map<string, number>): number 
   try {
     if (fs.existsSync(absFile) && fs.statSync(absFile).isFile()) {
       const content = fs.readFileSync(absFile, "utf8");
-      count = content.split("\n").length;
+      count = content ? content.split("\n").length - Number(content.endsWith("\n")) : 0;
     }
   } catch {
     count = -1;
@@ -160,10 +161,10 @@ function verifyCodeCite(
     if (lineCount < 0) {
       return { status: "stale", reason: `Cited file does not exist: ${parsed.code_file}` };
     }
-    if (parsed.lines && parsed.lines[0] > lineCount) {
+    if (parsed.lines && parsed.lines[1] > lineCount) {
       return {
         status: "stale",
-        reason: `Cited line ${parsed.lines[0]} exceeds file length (${lineCount} lines) in ${parsed.code_file}`,
+        reason: `Cited line ${parsed.lines[1]} exceeds file length (${lineCount} lines) in ${parsed.code_file}`,
       };
     }
     return { status: "fresh" };

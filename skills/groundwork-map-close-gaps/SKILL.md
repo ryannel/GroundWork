@@ -1,48 +1,23 @@
 ---
 name: groundwork-map-close-gaps
-description: Systematically inspect and close blocking and warning gaps in GroundWork's unified GapLedger across coverage, behavior, integrity, freshness, orientation, and UI screens.
+description: Investigates and closes GroundWork model gaps using cited source evidence. Use when a workspace fails completeness checks, a service shows no API connections, or scanner warnings suggest missing or misleading data.
 ---
 
-# GroundWork Map & Close Gaps
+# Investigate GroundWork gaps
 
-Use this skill to close information gaps surfaced by GroundWork's unified `GapLedger`.
+Read `by_layer` in `groundwork workspace check <ws> --json` for total and blocking counts. Filter `groundwork map gaps --workspace <ws>` with `--layer scanner_error` for failed or contradictory scans, `--layer warning` for findings to investigate, or `--layer semantic` for source-backed modelling. Routine workspace tasks appear under `maintenance`. Use `groundwork map gaps --workspace <ws> --blocking --json` for completion gates. Include `--axis scanner` without `--blocking` to see advisories. Narrow a model investigation with `--component <component-id>`.
 
-## Workflow
+| Finding | Evidence to inspect |
+| --- | --- |
+| Missing artifact, mixed generation or skipped source | Check the repository pin, named artifact and source scope. Refresh the affected repo before interpreting the absence of routes. |
+| No observed callers | The service exposes a route. Check incoming calls across the workspace, including gateways and external consumers. Its own outbound calls cannot establish who uses it. |
+| No observed API connections | Verify the component’s code home and startup. Look for an HTTP host, an invoked client, a scheduled job or a message consumer. A worker can legitimately have no HTTP API. |
+| Only dynamic calls or unresolved channel names | Follow the receiver or configuration expression from its cited location. Keep the destination open when deployment settings or runtime data determine it. |
+| Endpoint cites a router mount | Follow the mount to a terminal handler, check prefixes and guards, then review references to the existing endpoint before changing its ID. |
+| Partial syntax-tree coverage | Inspect the listed files for unsupported syntax or parser recovery. Check affected traces directly against source. |
 
-1. **List blocking gaps by tier first**:
-   ```bash
-   groundwork workspace check <ws>
-   groundwork map gaps --workspace <ws> --blocking --json
-   ```
-   GroundWork enforces **3 blocking tiers** — a scan/mapping pass is **incomplete** until all 3 reach **0 blocking gates**:
-   - **Tier 1 (`scanner_error`)**: Impossible scanner output (`empty_table_schema`, `route_without_call_graph`, `zero_surface_repo`, `empty_screen_blueprint`, `skipped_large_source_file`). Fix the scanner and rescan — never attest away Tier 1.
-   - **Tier 2 (`agent_populate`)**: Incomplete model population (`empty_handler_logic`, `unmodeled_connection`, `unmodeled_trigger`, `unmodeled_store_table`, `unmodeled_topic_message`). **Never stop after `handlers scaffold --write` with `status: scaffold` and `steps: []`** — even on `depth: module-boundary` components, `empty_handler_logic` blocks until concrete, evidence-grounded `steps:` are populated.
-   - **Tier 3 (`red_flag_clearance`)**: Possible-but-rare architectural red flags (`isolated_component`, `dead_end_service`, `disconnected_erd`, `orphan_table`, `screen_without_api_or_nav`, `one_way_topic`, `unused_store`, `orphan_topic`). Wire real missing relationships/FKs first; only add a cited `red_flag_attestations` (`state: verified_exception`, with explicit `target:` for `orphan_table` and `screen_without_api_or_nav`) when the architecture is genuinely standalone or external.
+Use each gap’s `blocking`, `tier` and `remediation` fields. For a blocking scanner error, correct the extraction or scan input and regenerate evidence. For an incomplete model, add the source-proven contract, screen, store or handler step in the workspace YAML. A scaffold marks work still to investigate. A generic save or collection operation needs a resolved receiver and entity mapping before it can establish a typed store effect.
 
-2. **Work one component at a time**:
-   ```bash
-   groundwork map gaps --workspace <ws> --component <component-id> --json
-   groundwork map context <component-id> --workspace <ws> --focus gaps --budget 3000
-   ```
-   For each gap, follow its `remediation` hint:
-   - **Unaccounted route / table / topic / job / screen (`coverage`)**:
-     - If it is real product behavior, add it to `contracts.yaml`, `stores.yaml`, `topics.yaml`, or `screens.yaml`.
-     - If it is noise (healthcheck, generated asset, internal debug route), add a concise `triage:` rule in `component.yaml` with `surface: "<surface_key>"`, `disposition: "ignored" | "deferred"`, and `reason`.
-   - **Unmodeled handler or incomplete step (`behavior`)**:
-     - Read the cited source file directly, then author the handler in `handlers.yaml` with explicit `cite`, `triggers`, and `steps` (`read`, `write`, `call`, `publish`, `run`, `dispatch`, `branch`).
-   - **Broken reference or duplicate step ID (`integrity`)**:
-     - Fix the target ID in YAML (`store:`, `ep:`, `msg:`, `proc:`, `screen:`) so `StepGraph` and `SpaceIndex` resolve cleanly.
-   - **Missing UI screen blueprint binding (`ui` / `screens`)**:
-     - Check `map context <component-id> --workspace <ws> --focus ui` to inspect scanned `screens.json` blueprints and align `screens.yaml`.
+For a structural red flag, trace the missing relationship. When the source confirms an intentional exception, record a cited `verified_exception` attestation and identify the target for table or screen findings. For triaged surfaces, use a canonical surface key, an applicable disposition (`operational`, `dead_code`, `test_only` or `deferred`) and a reason.
 
-3. **Verify zero blocking gaps**:
-   ```bash
-   groundwork workspace check <ws>
-   groundwork map gaps --workspace <ws> --blocking
-   ```
-
-## Rules
-
-- Always use canonical `SurfaceKey` patterns in `triage:` rules (e.g., `route:GET:/healthz`, `table:schema_migrations`).
-- Never invent behavior; every handler step and contract must be backed by real source code and a valid `cite`.
-- Keep commits/edits focused on the workspace YAML; never edit `evidence/` or `.groundwork/index.db`.
+Rerun the workspace check after edits. Report which findings cleared, which remain blocking, and where the evidence runs out. Generate evidence and the SQLite index through GroundWork.

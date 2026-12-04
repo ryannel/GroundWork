@@ -285,7 +285,7 @@ describe("Consolidation golden invariants (B1-B7, N1-N4)", () => {
 
       const store = openSpaceStore(tmpDir);
       try {
-        expect(store.getStats().schema_version).toBe("3");
+        expect(store.getStats().schema_version).toBe("4");
         expect(store.getStats().counts.entities).toBeGreaterThan(0);
 
         // Word-level FTS5 search matches tokens inside path/ID segments
@@ -488,12 +488,16 @@ describe("Schema v2 readability, explicitness & governance", () => {
             ],
             "classes/BatchableRetentionDateUpdate.cls::BatchableRetentionDateUpdate.execute": [
               { kind: "db_write", line: 12, target: "DML:update:sObject" },
+              { kind: "db_write", line: 13, target: "DML:update:Lead" },
             ],
           },
         }),
         "utf8",
       );
 
+      fs.mkdirSync(path.join(tmpDir, "systems/crm/stores"), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, "systems/crm/stores/crm.yaml"),
+        "id: crm\nname: CRM\nowner: service:sf-org\nform: database\nrecords:\n  - { id: lead, table: Lead, kind: record }\n");
       const model = loadSpace(tmpDir);
       const res = scaffoldComponentHandlers(model, "service:sf-org", { write: true });
       expect(res?.created_count).toBe(1);
@@ -503,6 +507,7 @@ describe("Schema v2 readability, explicitness & governance", () => {
       expect(jobsYaml).toContain("Execute batch job BatchableRetentionDateUpdate");
       expect(jobsYaml).toContain("Query target sObject dynamically");
       expect(jobsYaml).toContain("Update sObject records (DML:update)");
+      expect(jobsYaml).toContain("write: schema:crm/lead");
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -590,6 +595,8 @@ describe("Schema v2 readability, explicitness & governance", () => {
           wrappers: [],
           logic_by_symbol: {
             "src/OrderController.java::OrderController.cleanupExpired": [
+              { kind: "db_write", line: 6, target: "result.Remove" },
+              { kind: "db_write", line: 6, target: "orderCache.Save" },
               { kind: "db_read", line: 7, target: "OrderRepository.findExpired" },
               { kind: "http_call", line: 8, target: "POST /external/notify" },
               { kind: "publish", line: 9, target: "orders.purged" },
@@ -599,6 +606,9 @@ describe("Schema v2 readability, explicitness & governance", () => {
         "utf8",
       );
 
+      fs.mkdirSync(path.join(tmpDir, "systems/billing/stores"), { recursive: true });
+      fs.writeFileSync(path.join(tmpDir, "systems/billing/stores/orders.yaml"),
+        "id: orders\nname: Orders\nowner: service:worker\nform: database\nrecords:\n  - { id: order, table: orders, kind: record }\n");
       const model = loadSpace(tmpDir);
       const res = scaffoldComponentHandlers(model, "service:worker", { write: true });
       expect(res?.created_count).toBe(1);
@@ -608,7 +618,11 @@ describe("Schema v2 readability, explicitness & governance", () => {
 
       const jobsYaml = fs.readFileSync(path.join(tmpDir, "systems/billing/components/worker/handlers/jobs.yaml"), "utf8");
       expect(jobsYaml).toContain("status: traced");
-      expect(jobsYaml).toContain("Query data via OrderRepository.findExpired");
+      expect(jobsYaml).toContain("Call OrderRepository.findExpired");
+      expect(jobsYaml).toContain("Call result.Remove");
+      expect(jobsYaml).toContain("src/OrderController.java#L6");
+      expect(jobsYaml).toContain("Call orderCache.Save");
+      expect(jobsYaml).not.toMatch(/(?:write|read): schema:/);
       expect(jobsYaml).toContain("unresolved_call:");
       expect(jobsYaml).toContain("target_hint: POST /external/notify");
       expect(jobsYaml).toContain("Publish event to orders.purged");

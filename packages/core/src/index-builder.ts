@@ -1,11 +1,12 @@
 import type { SurfaceRecord } from "@groundwork/schema";
-import { canonicalizePath } from "@groundwork/schema";
+import { canonicalizePath, isConfiguredApiClient, isDeclarationOnlyOutbound } from "@groundwork/schema";
 import {
   buildSpaceBindings,
   isServedSurface,
   type SpaceBindingIndex,
 } from "./binding.js";
 import {
+  buildCallGraphLookup,
   computeTriggerReachability,
   findTriggerSymbol,
   normalizeRoutePath,
@@ -82,6 +83,7 @@ export interface BuildIndexOptions {
 export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIndex {
   const stepGraph = opts?.stepGraph ?? buildStepGraph(model);
   const bindings = opts?.bindings ?? buildSpaceBindings(model, stepGraph);
+  const callGraphLookups = new Map<NonNullable<SpaceModel["evidence"][string]["call_graph"]>, ReturnType<typeof buildCallGraphLookup>>();
   const byId = new Map<string, IndexedEntity>();
   const handlerByTrigger = new Map<string, IndexedEntity>();
   const ownerOfEndpoint = new Map<string, { componentId: string; systemId?: string }>();
@@ -932,16 +934,12 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
         );
 
       for (const s of outbound) {
+        if (isDeclarationOnlyOutbound(s)) continue;
         const d = (s.details ?? {}) as Record<string, unknown>;
         if (d.dynamic === true) {
           dynamicFiles.add(s.file);
           continue;
         }
-        // For OpenAPI codegen clients, only emit edges for endpoints actually invoked in app code
-        if (d.client_kind === "openapi-codegen" && typeof d.usage_count === "number" && d.usage_count === 0) {
-          continue;
-        }
-
         // Case 1: Outbound WebSocket client connection (e.g. outbound:ws:...)
         if (s.surface_id.startsWith("outbound:ws:")) {
           if (compDepth !== "full" || sys.system.mapped === false) continue;
@@ -969,100 +967,8 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
         const rawPath = typeof d.path === "string" ? d.path : undefined;
         if (!rawPath) continue;
 
-        // Case 1b: Service-level config clients (appsettings.json BaseUrl, Spring application config, Apollo Router subgraphs, NSwag, config-service-url, Ocelot)
-        if (
-          d.client_kind === "appsettings-http-client" ||
-          d.client_kind === "spring-config-http-client" ||
-          d.client_kind === "apollo-router-subgraph" ||
-          d.client_kind === "nswag-client" ||
-          d.client_kind === "config-service-url" ||
-          d.client_kind === "ocelot-gateway"
-        ) {
-          const urlPathSegs: string[] = [];
-          if (typeof d.url === "string" && /^https?:\/\//i.test(d.url)) {
-            try {
-              const parsedUrl = new URL(d.url);
-              const cleanedPath = parsedUrl.pathname.replace(/\/(?:swagger|openapi|api-docs)(?:\/.*)?$/i, "");
-              for (const seg of cleanedPath.split("/").filter(Boolean).slice(0, 2)) {
-                urlPathSegs.push(seg);
-              }
-            } catch {
-              // ignore malformed URL
-            }
-          }
-          const hintTokens = [
-            typeof d.target_service === "string" ? d.target_service : "",
-            typeof d.host === "string" ? (d.host.split(".")[0] ?? "") : "",
-            typeof d.section === "string" ? d.section : "",
-            typeof d.subgraph === "string" ? d.subgraph : "",
-            typeof d.client_class === "string" ? d.client_class : "",
-            rawPath.replace(/^\/+|\/+$/g, "").split("/")[0] ?? "",
-            ...urlPathSegs,
-          ]
-            .map((t) => t.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""))
-            .filter((t) => t.length >= 3);
-
-          const matchesSlug = (slug: string, tok: string) =>
-            slug === tok || (tok.length >= 5 && (slug.startsWith(`${tok}-`) || tok.startsWith(`${slug}-`)));
-          const matchedServices: string[] = [];
-          const matchedApps: string[] = [];
-          for (const targetSys of model.systems) {
-            for (const targetComp of targetSys.components) {
-              if (targetComp.id === comp.id || targetComp.component.kind === "module") continue;
-              const slug = targetComp.slug.toLowerCase();
-              if (hintTokens.some((tok) => matchesSlug(slug, tok))) {
-                if (targetComp.component.kind === "service") {
-                  matchedServices.push(targetComp.id);
-                } else {
-                  matchedApps.push(targetComp.id);
-                }
-              }
-            }
-          }
-          const matchedExternals: string[] = [];
-          for (const ext of model.externals) {
-            const slug = ext.id.replace(/^external:/, "").toLowerCase();
-            if (hintTokens.some((tok) => matchesSlug(slug, tok))) {
-              matchedExternals.push(ext.id);
-            }
-          }
-          const matchedTargets = matchedServices.length > 0
-            ? [...matchedServices, ...matchedExternals]
-            : [...matchedExternals, ...matchedApps];
-
-          if (matchedTargets.length > 0) {
-            if (matchedTargets.some((tid) => modeledCallTargets.has(`${comp.id}|${tid}`))) continue;
-            const targetId = matchedTargets[0]!;
-            const obsKey = `${comp.id}|${targetId}|config-client`;
-            if (seenObserved.has(obsKey)) continue;
-            seenObserved.add(obsKey);
-            if (isOutboundTriaged([s.surface_id, `outbound:HTTP:${targetId}`])) continue;
-            // Surface the scanned relationship in the architecture graph immediately
-            edges.push({
-              from: comp.id,
-              from_system: sys.id,
-              to: targetId,
-              to_system: systemOfComponent.get(targetId),
-              kind: "call",
-              via: s.surface_id,
-              label: `${s.extractor} (scanned)`,
-            });
-            modeledCallTargets.add(`${comp.id}|${targetId}`);
-            gaps.push({
-              kind: "unmodeled_connection",
-              entity_id: comp.id,
-              detail: `Unmodeled configured client ${comp.id} -> ${targetId} (${s.extractor}, file ${s.file})`,
-            });
-            problems.push({
-              severity: "error",
-              code: "unmodeled_connection",
-              entity_id: comp.id,
-              file: s.file,
-              message: `Unmodeled configured client from ${comp.id} to ${targetId} (surface ${s.surface_id}, file ${s.file}). Model as a call step in handlers/, or get explicit user approval to add a triage exemption in component.yaml.`,
-            });
-          }
-          continue;
-        }
+        // A configured destination is discoverable in the ledger. Runtime edges need call evidence.
+        if (isConfiguredApiClient(s)) continue;
 
         const normPath = normalizePathForMatch(rawPath);
         // Never match pure-wildcard paths with zero literal segments (e.g. `/{}` or `/`) across unrelated services
@@ -1122,9 +1028,28 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
           hasLiteralSegment && !routeIndex.has(normKey) && !(strippedKey && routeIndex.has(strippedKey)) && !uniqueGwCandidates
             ? matchTemplateRoute(method, normPath)
             : undefined;
-        const candidates = hasLiteralSegment
+        const rawCandidates = hasLiteralSegment
           ? (routeIndex.get(normKey) ?? (strippedKey ? routeIndex.get(strippedKey) : undefined) ?? uniqueGwCandidates ?? templateMatch?.entries)
           : undefined;
+        // Prevent bare `/graphql` outbound calls (without `#operation`) from false-matching operation-specific
+        // `/graphql#<op>` endpoints on unrelated services, or arbitrarily picking one of many `/graphql` hosts.
+        const rawHashIdx = rawPath.indexOf("#");
+        const outboundOp = rawHashIdx >= 0 ? rawPath.slice(rawHashIdx + 1).toLowerCase() : undefined;
+        const isGraphqlRoute = normPath === "/graphql" || strippedPath === "/graphql";
+        const candidates = rawCandidates?.filter((c) => {
+          if (!isGraphqlRoute) return true;
+          const cHashIdx = c.path.indexOf("#");
+          const cOp = cHashIdx >= 0 ? c.path.slice(cHashIdx + 1).toLowerCase() : undefined;
+          if (outboundOp) return cOp === outboundOp;
+          // Bare `/graphql` call must not match an operation-specific `/graphql#<op>` endpoint
+          return !cOp;
+        });
+        // If bare `/graphql` matches multiple distinct services with no operation or host disambiguation, skip ambiguous pick
+        const uniqueGraphqlTargets =
+          isGraphqlRoute && !outboundOp && candidates
+            ? new Set(candidates.map((c) => c.componentId))
+            : undefined;
+        if (uniqueGraphqlTargets && uniqueGraphqlTargets.size > 1) continue;
         // If this component itself serves the route (e.g. Next.js app calling its own /api/config),
         // treat it as a self-call rather than misattributing to another component with the same path.
         if (candidates?.some((c) => c.componentId === comp.id)) continue;
@@ -1153,6 +1078,20 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
           const canonicalOutbound = `outbound:${target.method}:${target.path}`;
           if (isOutboundTriaged([s.surface_id, canonicalOutbound])) continue;
 
+          // At module-boundary / stub depth, surface unambiguous scanned internal HTTP calls as graph edges
+          // (depth: full and contract-only enforce explicit handler call steps and emit no observed edges).
+          if (compDepth !== "full" && compDepth !== "contract-only") {
+            edges.push({
+              from: comp.id,
+              from_system: sys.id,
+              to: target.componentId,
+              to_system: systemOfComponent.get(target.componentId),
+              kind: "call",
+              via: target.surfaceId,
+              label: `${target.method} ${target.path} (scanned)`,
+            });
+          }
+
           const usageCount = typeof d.usage_count === "number" ? d.usage_count : undefined;
           const usageSuffix = usageCount && usageCount > 0 ? ` (called in ${usageCount} ${usageCount === 1 ? "file" : "files"})` : "";
           gaps.push({
@@ -1161,7 +1100,7 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
             detail: `Unmodeled outbound call ${comp.id} -> ${target.componentId}: ${target.method} ${target.path}${usageSuffix} (target ${target.surfaceId}, file ${s.file})`,
           });
           problems.push({
-            severity: "error",
+            severity: compDepth === "full" || compDepth === "contract-only" ? "error" : "warning",
             code: "unmodeled_connection",
             entity_id: comp.id,
             file: s.file,
@@ -1208,9 +1147,15 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       // Pass 4: Structural Reachability Verification against call-graph.json (LLM wiring verifier)
       const callGraph = resolved.evidence?.call_graph;
       if (callGraph && callGraph.symbols.length > 0 && comp.handlers.handlers.length > 0) {
+        let lookup = callGraphLookups.get(callGraph);
+        if (!lookup) {
+          lookup = buildCallGraphLookup(callGraph);
+          callGraphLookups.set(callGraph, lookup);
+        }
         const surfaceById = new Map<string, SurfaceRecord>();
         const surfaceByRouteKey = new Map<string, SurfaceRecord>();
-        for (const s of resolved.surfaces) {
+        for (const entry of bindings.byComponent.get(comp.id)?.entries ?? []) {
+          const s = entry.primary_occurrence;
           if (!surfaceById.has(s.surface_id)) surfaceById.set(s.surface_id, s);
           if (s.kind === "route" && typeof s.details?.path === "string") {
             const rk = `${String(s.details.method ?? "ANY").toUpperCase()} ${normalizeRoutePath(s.details.path)}`;
@@ -1249,10 +1194,10 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
         for (const h of comp.handlers.handlers) {
           const trigSurface = triggerSurfaceById.get(h.on);
           if (!trigSurface) continue;
-          const trigSym = findTriggerSymbol(callGraph, trigSurface.file, trigSurface.lines, trigSurface.symbol);
+          const trigSym = findTriggerSymbol(callGraph, trigSurface.file, trigSurface.lines, trigSurface.symbol, lookup);
           if (!trigSym) continue;
 
-          const reach = computeTriggerReachability(callGraph, trigSym.id);
+          const reach = computeTriggerReachability(callGraph, trigSym.id, 8, lookup);
           const visitedOwners = new Set<string>();
           const checkOwnerSteps = (ownerId: string) => {
             if (visitedOwners.has(ownerId)) return;

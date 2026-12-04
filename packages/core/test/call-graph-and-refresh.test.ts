@@ -4,9 +4,13 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { scanRepository } from "@groundwork/scanner";
+import type { CallGraphEvidence } from "@groundwork/schema";
 import {
+  buildCallGraphLookup,
   buildIndex,
   checkWorkspaceRepos,
+  computeTriggerReachability,
+  findTriggerSymbol,
   loadSpace,
   refreshWorkspaceRepos,
   syncSpaceFromEvidence,
@@ -30,6 +34,47 @@ afterEach(() => {
 });
 
 describe("call-graph handler synthesis, reachability verification, and repo refresh", () => {
+  it("reuses a call graph lookup without changing trigger matching or reachability", () => {
+    const graph: CallGraphEvidence = {
+      schema_version: 1,
+      repo_name: "test",
+      commit: "abc",
+      scanned_at: "2026-01-01",
+      symbols: [
+        { id: "outer", name: "outer", kind: "function", file: "a.ts", package_root: ".", lines: [1, 30] },
+        { id: "inner", name: "inner", kind: "function", file: "a.ts", package_root: ".", lines: [5, 10] },
+        { id: "wrapper", name: "fetch", kind: "function", file: "b.ts", package_root: ".", lines: [1, 5] },
+        { id: "worker", name: "execute", kind: "method", parent_class: "Job", file: "job.ts", package_root: ".", lines: [1, 5] },
+      ],
+      edges: [
+        { from_symbol: "inner", to_name: "fetch", to_symbol: "wrapper", file: "a.ts", line: 6, arg_literals: ["/orders"] },
+        { from_symbol: "inner", to_name: "execute", to_symbol: "worker", file: "a.ts", line: 7 },
+      ],
+      wrappers: [{ symbol_id: "wrapper", name: "fetch", file: "b.ts", url_param_index: 0 }],
+      logic_by_symbol: {
+        inner: [{ kind: "http_call", line: 6, target: "GET /v1/orders" }],
+        wrapper: [{ kind: "http_call", line: 2 }],
+        worker: [{ kind: "publish", line: 3, target: "topic:orders" }],
+      },
+    };
+    const lookup = buildCallGraphLookup(graph);
+    for (const [file, lines, name] of [
+      ["a.ts", [6, 6], undefined],
+      ["job.ts", undefined, "Job"],
+      ["missing.ts", [1, 1], undefined],
+    ] as const) {
+      expect(findTriggerSymbol(graph, file, lines, name, lookup)).toEqual(findTriggerSymbol(graph, file, lines, name));
+    }
+    expect(findTriggerSymbol(graph, "a.ts", [6, 6], undefined, lookup)?.id).toBe("inner");
+    expect(findTriggerSymbol(graph, "a.ts", [6, 6], "missing", lookup)).toBeUndefined();
+    const reach = computeTriggerReachability(graph, "inner", 8, lookup);
+    expect(reach).toEqual(computeTriggerReachability(graph, "inner"));
+    expect([...reach.reachableSymbols]).toEqual(["inner", "worker"]);
+    expect(reach.hasDynamicHttpCall).toBe(false);
+    expect(reach.reachablePublishChannels.has("orders")).toBe(true);
+    expect(computeTriggerReachability(graph, "inner", 0, lookup).reachableSymbols).toEqual(new Set(["inner"]));
+  });
+
   it("synthesizes cross-file handler logic + shared procedures and verifies step reachability", async () => {
     const root = makeTmpDir();
     const repoDir = path.join(root, "orders-repo");
@@ -121,6 +166,9 @@ export async function GET() {
     expect(procYaml).toContain("endpoint:pricing-api/get-price");
 
     const spaceAfter = loadSpace(wsDir);
+    const repeat = syncSpaceFromEvidence(spaceAfter, { write: true });
+    expect(repeat.every(r => !r.promoted_contracts && !r.promoted_screens && !r.handlers_created)).toBe(true);
+    expect(fs.readFileSync(procPath, "utf8")).toBe(procYaml);
     const idxClean = buildIndex(spaceAfter);
     // Zero unmodeled_connection errors AND zero unreachable_step_effect warnings!
     expect(idxClean.problems.filter((p) => p.code === "unmodeled_connection")).toHaveLength(0);
@@ -139,6 +187,64 @@ export async function GET() {
     const spaceTampered = loadSpace(wsDir);
     const idxTampered = buildIndex(spaceTampered);
     expect(idxTampered.problems.some((p) => p.code === "unreachable_step_effect")).toBe(true);
+  });
+
+  it("syncs only implemented routes from mixed sources and preserves reviewed steps on repeat write", async () => {
+    const root = makeTmpDir();
+    const repo = path.join(root, "shop");
+    const workspace = path.join(root, "workspace");
+    const component = path.join(workspace, "systems/shop/components/api");
+    const write = (file: string, value: string) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, value);
+    };
+    write(path.join(repo, "package.json"), JSON.stringify({ name: "shop", dependencies: { express: "4" } }));
+    write(path.join(repo, "server.ts"), [
+      'import express from "express";',
+      'const app = express();',
+      'const router = express.Router();',
+      'router.get("/orders", (req, res) => res.json([]));',
+      'const v1 = express.Router();',
+      'v1.use("/v1", router);',
+      'app.use("/api", v1);',
+    ].join("\n"));
+    write(path.join(repo, "openapi.json"), JSON.stringify({
+      openapi: "3.0.3", paths: { "/api/v1/orders": { get: { summary: "List orders" } }, "/retired": { get: {} } },
+    }));
+    write(path.join(repo, "unmounted.ts"), 'const router = express.Router();\nrouter.get("/orders", listOrders);');
+    const proto = "service Orders { rpc List (Request) returns (Response); }";
+    write(path.join(repo, "client/orders.proto"), proto);
+    write(path.join(repo, "fixtures/orders.proto"), proto);
+    write(path.join(repo, "schema.graphql"), "type Subscription { changed: Order }");
+    write(path.join(workspace, "workspace.yaml"), "schema_version: 1\nid: workspace:shop\nname: Shop\nrepos:\n  shop: { path: ../shop }\n");
+    write(path.join(workspace, "systems/shop/system.yaml"), "id: shop\nname: Shop\nhomes:\n  shop: { repo: shop }\n");
+    write(path.join(component, "component.yaml"), "id: api\nname: API\nkind: service\nhome: shop\ndepth: full\n");
+
+    const scan = await scanRepository(repo, { outDir: path.join(workspace, "evidence/shop") });
+    expect(scan.inventory.surfaces).toEqual(expect.arrayContaining([
+      expect.objectContaining({ file: "unmounted.ts", details: expect.objectContaining({ api_role: "router_fragment" }) }),
+      expect.objectContaining({ file: "server.ts", details: expect.objectContaining({ mount_lines: [7, 6] }) }),
+      expect.objectContaining({ file: "client/orders.proto", kind: "outbound_call", details: expect.objectContaining({ api_role: "client_contract" }) }),
+      expect.objectContaining({ file: "fixtures/orders.proto", details: expect.objectContaining({ api_role: "fixture" }) }),
+      expect.objectContaining({ surface_id: "route:GET:/retired", details: expect.objectContaining({ api_role: "spec_only" }) }),
+    ]));
+    const before = loadSpace(workspace);
+    const [preview] = syncSpaceFromEvidence(before);
+    expect(preview?.trigger_additions).toMatchObject([{
+      surface_key: "route:GET:/api/v1/orders", file: "server.ts", lines: [4, 4], extractor: "ts-router", summary: "List orders",
+    }]);
+    expect(buildIndex(before).problems.filter(p => p.code === "unmodeled_trigger")).toHaveLength(1);
+    const [first] = syncSpaceFromEvidence(before, { write: true });
+    expect(first).toMatchObject({ promoted_contracts: 1, handlers_created: 1, promoted_screens: 0 });
+    const handler = path.join(component, first!.handler_files[0]!.file);
+    write(handler, "handlers:\n  - id: list-orders\n    on: endpoint:api/get-api-v1-orders\n    summary: Reviewed order listing\n    steps:\n      - { id: respond, say: Return orders, return: 200 }\n");
+    const snapshot = () => fs.readdirSync(component, { recursive: true, encoding: "utf8" })
+      .filter(f => fs.statSync(path.join(component, f)).isFile())
+      .sort().map(f => [f, fs.readFileSync(path.join(component, f), "utf8")]);
+    const reviewed = snapshot();
+    const [second] = syncSpaceFromEvidence(loadSpace(workspace), { write: true });
+    expect(second).toMatchObject({ promoted_contracts: 0, handlers_created: 0, promoted_screens: 0, trigger_additions: [] });
+    expect(snapshot()).toEqual(reviewed);
   });
 
   it("checks imported repo HEAD on default branch and selectively refreshes stale repos", async () => {

@@ -1,3 +1,4 @@
+import { apiObservationRole } from "@groundwork/schema/api-observation";
 import { ArrowUpRight, Check, Copy, ExternalLink, Eye, EyeOff, Lock, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { HandlerDef, InterfaceDef, ScannedSurface, SchemaDef } from "../../types";
@@ -263,13 +264,18 @@ export function buildRichEndpoints(
 
   // Prefer declarative_spec (e.g. OpenAPI) before source_heuristic when deduplicating or enriching authored stubs
   const orderedScanned = [...scannedRoutes]
-    .filter((s) => s.kind === "route" || s.kind === "ws_channel")
+    .filter((s) => {
+      if (s.kind !== "route" && s.kind !== "ws_channel") return false;
+      const role = apiObservationRole(s);
+      return role !== "client_contract" && role !== "fixture" && role !== "router_fragment" && role !== "conditional";
+    })
     .sort((a, b) => {
       const aSpec = a.denominator === "declarative_spec" ? 0 : 1;
       const bSpec = b.denominator === "declarative_spec" ? 0 : 1;
       return aSpec - bSpec;
     });
 
+  const implementedKeys = new Set<string>();
   const scannedByMethodPath = new Map<string, ScannedSurface>();
   for (const s of orderedScanned) {
     const method = s.kind === "ws_channel" ? "WS" : String(s.details?.method ?? "ANY").toUpperCase();
@@ -282,6 +288,7 @@ export function buildRichEndpoints(
       continue;
     }
     const key = `${method} ${normalizeRoutePath(rawPath)}`;
+    if (apiObservationRole(s) === "implementation") implementedKeys.add(key);
     if (!scannedByMethodPath.has(key)) scannedByMethodPath.set(key, s);
   }
 
@@ -426,6 +433,7 @@ export function buildRichEndpoints(
     } else {
       dedupeKey = `${parsed.method} ${normalizeRoutePath(parsed.routePath)}`;
     }
+    if (apiObservationRole(s) === "spec_only" && !implementedKeys.has(dedupeKey)) continue;
     if (seenMethodPath.has(dedupeKey)) continue;
     seenMethodPath.add(dedupeKey);
 

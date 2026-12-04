@@ -747,6 +747,10 @@ export interface SpacePayload {
   readonly unassigned_topics: readonly TopicFile[];
   readonly flows: readonly FlowFile[];
   readonly edges: readonly DerivedEdge[];
+  readonly quality?: {
+    readonly counts: import("@groundwork/schema").QualityCounts;
+    readonly findings?: readonly { id: string; layer: import("@groundwork/schema").QualityLayer; blocking: boolean; message: string; action: string }[];
+  };
   readonly gaps: readonly ModelGap[];
   readonly roles: Readonly<Record<string, readonly string[]>>;
   readonly evidence?: Readonly<Record<string, RepoEvidencePayload>>;

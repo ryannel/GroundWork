@@ -20,7 +20,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import type { EntityNavOptions } from "../router";
 import type { LoadedPlanPayload, SpacePayload } from "../types";
-import { getAllScannedSurfaces, getComponentRichEndpoints, getComponentScannedSurfaces, getStoreTables, isServedApiSurface } from "../utils/spaceLookup";
+import { getAllScannedSurfaces, getComponentRichEndpoints, getComponentScannedSurfaces, getStoreTables } from "../utils/spaceLookup";
 import { CallGraphView } from "./shared/CallGraphView";
 import { buildGitHubUrl, CodebaseGuideView, roleStyle } from "./shared/CodebaseGuideView";
 import { DatabaseSchemaView } from "./shared/DatabaseSchemaView";
@@ -226,7 +226,6 @@ export function EntityDetailPage({
     const compComplete = space.completeness.components.find((c) => c.component_id === comp.id);
     const codeInfo = space.component_code_info?.[comp.id];
     const compScannedSurfaces = getComponentScannedSurfaces(space, sys, comp);
-    const scannedRoutes = compScannedSurfaces.filter(isServedApiSurface);
     const scannedTopics = [...new Map(
       compScannedSurfaces
         .filter((s) => s.kind === "topic" || s.kind === "subscription")

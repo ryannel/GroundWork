@@ -363,7 +363,7 @@ SYNOPSIS
     groundwork map impact <id> [--workspace <ws>] [--direction upstream|downstream|both] [--depth <n>] [--json]
     groundwork map trace <from-id> [--to <to-id>] [--depth <n>] [--workspace <ws>] [--json]
     groundwork map context <id> [--focus all|behavior|contracts|data|gaps|ui] [--budget <tokens>] [--workspace <ws>] [--json]
-    groundwork map gaps [--workspace <ws>] [--axis <axis>] [--severity <sev>] [--blocking] [--component <id>] [--system <id>] [--limit <n>] [--json]
+    groundwork map gaps [--workspace <ws>] [--layer scanner_error|warning|semantic|maintenance] [--axis <axis>] [--severity <sev>] [--blocking] [--component <id>] [--system <id>] [--limit <n>] [--json]
     groundwork map completeness [--workspace <ws>] [--json]
     groundwork map sql [<query>] [--schema] [--limit <n>] [--workspace <ws>] [--json]
 

@@ -62,7 +62,16 @@ export interface WorkspaceMemberRef {
   readonly source: string;
 }
 
+export interface ScanIssue {
+  readonly code: "no_observed_inbound_api" | "no_observed_outbound_api" | "only_dynamic_api_calls" | "unresolved_router_mount" | "invalid_api_spec" | "empty_api_spec" | "unresolved_message_channel" | "incomplete_file_walk" | "partial_ast_coverage";
+  readonly package_root: string;
+  readonly file: string;
+  readonly line?: number;
+  readonly message: string;
+}
+
 export interface ScanDiagnostics {
+  readonly issues?: readonly ScanIssue[];
   readonly warnings?: readonly string[];
   readonly tree_sitter_errors?: readonly string[];
   readonly skipped_large_files?: readonly string[];

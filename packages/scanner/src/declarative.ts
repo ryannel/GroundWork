@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import yaml from "js-yaml";
+import { isApiFixtureFile } from "@groundwork/schema";
 import type { PackageRoot, SurfaceRecord } from "@groundwork/schema";
 import { extractApiSpecSurfaces, isApiSpecExtension } from "./declarative-api-specs.js";
 import {
@@ -616,7 +617,7 @@ function extractDotNetAppSettingsSurfaces(
 
   const emitTopic = (rawChannel: string, extractor: string) => {
     const channel = normalizeBrokerChannel(rawChannel);
-    if (!channel || channel.includes("${") || channel.includes(" ") || channel.length < 2) return;
+    if (channel.length < 2 || /[#$]\{|\s|^(?:1pwd|changeme|placeholder)$/i.test(channel)) return;
     const key = `topic:${channel}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -634,7 +635,7 @@ function extractDotNetAppSettingsSurfaces(
 
   const emitSub = (rawChannel: string, extractor: string, consumerName?: string) => {
     const channel = normalizeBrokerChannel(rawChannel);
-    if (!channel || channel.includes("${") || channel.includes(" ") || channel.length < 2) return;
+    if (channel.length < 2 || /[#$]\{|\s|^(?:1pwd|changeme|placeholder)$/i.test(channel)) return;
     const key = `subscription:${channel}`;
     if (seen.has(key)) return;
     seen.add(key);
@@ -1171,6 +1172,7 @@ export function extractDeclarativeSurfaces(
   repoDir: string,
   allFiles: readonly string[],
   packageRoots: readonly PackageRoot[],
+  onInvalidSpec?: (file: string, pkg: string, empty: boolean) => void,
 ): SurfaceRecord[] {
   const surfaces: SurfaceRecord[] = [];
   const seenSpecHashes = new Set<string>();
@@ -1312,7 +1314,7 @@ export function extractDeclarativeSurfaces(
       continue;
     }
 
-    if (isApiSpecExtension(ext) && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+    if (isApiSpecExtension(ext)) {
       surfaces.push(...extractApiSpecSurfaces(absFile, relFile, pkgRoot));
       continue;
     }
@@ -1324,6 +1326,57 @@ export function extractDeclarativeSurfaces(
 
     if (ext === ".avsc" && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
       surfaces.push(...extractAvroSchemaSurfaces(absFile, relFile, pkgRoot));
+      continue;
+    }
+
+    if ((base === "catalog-info.yaml" || base === "catalog-info.yml") && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+      try {
+        const raw = fs.readFileSync(absFile, "utf8");
+        const docs = yaml.loadAll(raw);
+        for (const d of docs) {
+          if (!d || typeof d !== "object" || Array.isArray(d)) continue;
+          const doc = d as Record<string, unknown>;
+          const meta = (doc.metadata && typeof doc.metadata === "object" ? doc.metadata : {}) as Record<string, unknown>;
+          const spec = (doc.spec && typeof doc.spec === "object" ? doc.spec : {}) as Record<string, unknown>;
+          const fromName = typeof meta.name === "string" && meta.name.trim() ? meta.name.trim() : pkgRoot;
+          const rawRefs: string[] = [];
+          if (Array.isArray(spec.dependsOn)) {
+            for (const item of spec.dependsOn) {
+              if (typeof item === "string") rawRefs.push(item);
+            }
+          }
+          if (Array.isArray(spec.consumesApis)) {
+            for (const item of spec.consumesApis) {
+              if (typeof item === "string") rawRefs.push(item);
+            }
+          }
+          for (const ref of rawRefs) {
+            // Strip Backstage entity ref prefix: "component:default/foo" -> "foo", "api:bar" -> "bar"
+            const stripped = ref.replace(/^[a-z]+:/i, "").split("/").pop()?.trim();
+            if (!stripped || stripped.toLowerCase() === fromName.toLowerCase()) continue;
+            const depKey = `${pkgRoot}|${fromName}->${stripped}`;
+            if (seenModDep.has(depKey)) continue;
+            seenModDep.add(depKey);
+            surfaces.push({
+              surface_id: `module_dep:${fromName}->${stripped}`,
+              kind: "module_dep",
+              facet: "outbound_calls",
+              package_root: pkgRoot,
+              denominator: "declarative_spec",
+              extractor: "backstage-catalog",
+              file: relFile,
+              details: {
+                from: fromName,
+                to: stripped,
+                ...(typeof spec.system === "string" ? { backstage_system: spec.system } : {}),
+                ...(typeof spec.owner === "string" ? { backstage_owner: spec.owner } : {}),
+              },
+            });
+          }
+        }
+      } catch {
+        // ignore invalid catalog-info.yaml
+      }
       continue;
     }
 
@@ -1494,13 +1547,16 @@ export function extractDeclarativeSurfaces(
         (isClientOpenApiSpecPath(relFile, absFile) && looksLikeOpenApiOrAsyncApiFile(absFile)))
     ) {
       const rawBytes = fs.readFileSync(absFile);
-      const role = isClientOpenApiSpecPath(relFile, absFile) ? "client" : "server";
+      const role = isApiFixtureFile(relFile) ? "fixture" : isClientOpenApiSpecPath(relFile, absFile) ? "client" : "spec";
       const hashKey = `${pkgRoot}|${role}|${crypto.createHash("sha256").update(rawBytes).digest("hex")}`;
       if (seenSpecHashes.has(hashKey)) continue; // Deduplicate identical copies within the same package & role
       seenSpecHashes.add(hashKey);
 
       const doc = parseStructuredDoc(absFile);
-      if (!doc) continue;
+      if (!doc) {
+        onInvalidSpec?.(relFile, pkgRoot, rawBytes.toString("utf8").split(/\r?\n/).every(line => /^\s*(?:#.*)?$/.test(line)));
+        continue;
+      }
       surfaces.push(...extractOpenApiSurfaces(doc, relFile, pkgRoot, absFile));
       surfaces.push(...extractAsyncApiSurfaces(doc, relFile, pkgRoot));
       continue;

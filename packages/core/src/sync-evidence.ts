@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
 import yaml from "js-yaml";
+import { apiObservationRole } from "@groundwork/schema";
 import type { ContractsFile, StoreFile, TopicFile } from "@groundwork/schema";
 import { matchesTriagePattern } from "./completeness.js";
-import { scaffoldComponentHandlers } from "./handlers-brief.js";
+import { scaffoldComponentHandlers, type UnmodeledScannedTrigger } from "./handlers-brief.js";
 import { loadSpace } from "./loader.js";
 import type { LoadedComponent, LoadedSystem, SpaceModel } from "./model.js";
 import { resolveComponentEvidence } from "./orientation.js";
@@ -16,6 +17,7 @@ export interface ComponentSyncResult {
   readonly topic_messages_added: readonly string[];
   readonly topic_file?: string;
   readonly subscriptions_linked: number;
+  readonly trigger_additions: readonly UnmodeledScannedTrigger[];
   readonly promoted_contracts: number;
   readonly promoted_screens: number;
   readonly handlers_created: number;
@@ -39,31 +41,24 @@ function buildCite(
   resolved: ReturnType<typeof resolveComponentEvidence>,
   compSlug: string,
 ): string {
-  const repoPrefix = resolved.home_repo ?? compSlug;
-  let relInRepo = file;
-  const stripPrefix =
-    resolved.package_root?.path && resolved.package_root.path !== "."
-      ? resolved.package_root.path
-      : resolved.repo_subpath;
-  if (stripPrefix && relInRepo.startsWith(`${stripPrefix}/`)) {
-    relInRepo = relInRepo.slice(stripPrefix.length + 1);
-  }
-  return lines ? `${repoPrefix}:${relInRepo}#L${lines[0]}` : `${repoPrefix}:${relInRepo}`;
+  return `${resolved.home_repo ?? compSlug}:${file}${lines ? `#L${lines[0]}` : ""}`;
 }
 
 function findMessageIdByChannel(model: SpaceModel, channel: string): string | undefined {
   const targetSurface = `topic:${channel}`;
   const targetSlug = slugify(channel);
+  const exact = new Set<string>();
+  const bySlug = new Set<string>();
   for (const sys of model.systems) {
     for (const top of sys.topics) {
-      for (const m of top.messages ?? []) {
-        if (m.surface === targetSurface) return m.id;
-        const mSlug = m.id.split("/").pop()?.toLowerCase();
-        if (mSlug && (mSlug === channel.toLowerCase() || mSlug === targetSlug)) return m.id;
+      for (const message of top.messages ?? []) {
+        if (message.surface === targetSurface || message.name === channel) exact.add(message.id);
+        else if (!message.surface && message.id.split("/").pop()?.toLowerCase() === targetSlug) bySlug.add(message.id);
       }
     }
   }
-  return undefined;
+  const matches = exact.size ? exact : bySlug;
+  return matches.size === 1 ? [...matches][0] : undefined;
 }
 
 function syncComponentStoresAndTopics(
@@ -102,18 +97,21 @@ function syncComponentStoresAndTopics(
     if (s.kind !== "table") continue;
     const tbl = (typeof s.details?.table === "string" ? s.details.table : s.surface_id.replace(/^table:/, "")).trim();
     const key = tbl.toLowerCase();
-    if (!key || ownedTables.has(key) || missingTableSurfaces.has(key)) continue;
+    if (!key || ownedTables.has(key)) continue;
     if (isTriaged([s.surface_id, `table:${tbl}`])) continue;
+    const columns = s.details?.column_defs;
+    if (!Array.isArray(columns) || !columns.length) continue;
+    const previous = missingTableSurfaces.get(key)?.details?.column_defs;
+    if (Array.isArray(previous) && previous.length >= columns.length) continue;
     missingTableSurfaces.set(key, s);
   }
 
   const tables_added: string[] = [];
   let store_file: string | undefined;
 
-  if (missingTableSurfaces.size > 0) {
-    const ownedDb =
-      sys.stores.find((st) => st.owner === comp.id && st.form === "database") ??
-      sys.stores.find((st) => st.owner === comp.id);
+  const ownedDatabases = sys.stores.filter(st => st.owner === comp.id && st.form === "database");
+  if (missingTableSurfaces.size > 0 && ownedDatabases.length <= 1) {
+    const ownedDb = ownedDatabases[0];
     const storeSlug = ownedDb ? ownedDb.id.replace(/^store:/, "") : `${comp.slug}-db`;
     const targetPath = path.join(sys.dir, "stores", `${storeSlug}.yaml`);
     store_file = `stores/${storeSlug}.yaml`;
@@ -134,7 +132,7 @@ function syncComponentStoresAndTopics(
               ...(c.references ? { references: c.references } : {}),
               ...(c.notes ? { note: c.notes } : {}),
             }))
-          : [{ id: "id", name: "id", type: "text", required: true }];
+          : [];
       newRecords.push({
         id: tbl,
         kind: "record",
@@ -221,6 +219,7 @@ function syncComponentStoresAndTopics(
   const missingTopicSurfaces = new Map<string, (typeof resolved.surfaces)[number]>();
   for (const s of resolved.surfaces) {
     if (s.kind !== "topic" && s.facet !== "messages_published") continue;
+    if (apiObservationRole(s) === "spec_only" || apiObservationRole(s) === "fixture") continue;
     const channel = (typeof s.details?.channel === "string" ? s.details.channel : s.surface_id.replace(/^topic:/, "")).trim();
     const slug = slugify(channel);
     if (!channel || ownedTopicSurfaces.has(s.surface_id) || ownedTopicSlugs.has(slug) || missingTopicSurfaces.has(slug)) {
@@ -331,7 +330,7 @@ function linkSubscriptionsToTopicMessages(
         id: fallbackTopicSlug,
         name: `${comp.component.name} Inbound Events`,
         form: "stream",
-        owner: comp.id,
+        owner: "unknown",
         messages: [],
       };
     }
@@ -397,17 +396,9 @@ export function syncComponentFromEvidence(
 
   const scaffoldRes = scaffoldComponentHandlers(activeModel, componentId, { write });
 
-  // After scaffolding (which may have promoted new subscriptions), link any non-canonical subscription.message IDs
-  const postModel = write ? loadSpace(model.root_dir) : activeModel;
-  let postComp = targetComp;
-  for (const sys of postModel.systems) {
-    const found = sys.components.find((x) => x.id === componentId);
-    if (found) {
-      postComp = found;
-      break;
-    }
-  }
-  const subscriptions_linked = linkSubscriptionsToTopicMessages(postModel, targetSys, postComp, write);
+  // The linker reads newly written subscriptions directly from contracts.yaml.
+  // Its topic lookup already includes this component's refreshed messages.
+  const subscriptions_linked = linkSubscriptionsToTopicMessages(activeModel, targetSys, targetComp, write);
 
   return {
     component_id: componentId,
@@ -417,6 +408,7 @@ export function syncComponentFromEvidence(
     topic_messages_added: stRes.topic_messages_added,
     ...(stRes.topic_file ? { topic_file: stRes.topic_file } : {}),
     subscriptions_linked,
+    trigger_additions: scaffoldRes?.trigger_additions ?? [],
     promoted_contracts: scaffoldRes?.promoted_contracts ?? 0,
     promoted_screens: scaffoldRes?.promoted_screens ?? 0,
     handlers_created: scaffoldRes?.created_count ?? 0,
@@ -438,7 +430,8 @@ export function syncSpaceFromEvidence(
     const res = syncComponentFromEvidence(currentModel, compId, opts);
     if (res) {
       results.push(res);
-      if (opts.write) {
+      if (opts.write && (res.tables_added.length || res.topic_messages_added.length || res.subscriptions_linked ||
+          res.promoted_contracts || res.promoted_screens || res.handlers_created)) {
         currentModel = loadSpace(model.root_dir);
       }
     }

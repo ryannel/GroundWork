@@ -7,6 +7,8 @@ import type {
   TriageRule,
 } from "@groundwork/schema";
 import {
+  apiObservationRole,
+  isDeclarationOnlyOutbound,
   computeSurfaceKey,
   deriveSurfaceKeyFromRecord,
   matchSurfaceKey,
@@ -54,24 +56,10 @@ export interface SpaceBindingIndex {
   readonly outboundKeyByEndpointId: ReadonlyMap<string, readonly SurfaceKey[]>;
 }
 
-/**
- * True when a scanned route / ws_channel represents an API served by this component
- * (excludes outbound client codegen OpenAPI specs under provider/providers/clients/sdk
- * and static site build outputs under out/dist/build).
- */
+/** Whether this observation can independently establish an inbound trigger. */
 export function isServedSurface(s: SurfaceRecord): boolean {
-  if (s.kind !== "route" && s.kind !== "ws_channel") return true;
-  if (s.denominator === "declarative_spec") {
-    const f = s.file.toLowerCase();
-    if (/(^|\/)(provider|providers|clients?|sdk|out|dist|build)\//.test(f)) return false;
-  }
-  return true;
-}
-
-function isUnusedCodegenOutbound(s: SurfaceRecord): boolean {
-  if (s.facet !== "outbound_calls") return false;
-  const d = (s.details ?? {}) as Record<string, unknown>;
-  return d.client_kind === "openapi-codegen" && typeof d.usage_count === "number" && d.usage_count === 0;
+  const role = apiObservationRole(s);
+  return role === undefined || role === "implementation";
 }
 
 function pickPrimaryOccurrence(occurrences: readonly SurfaceRecord[]): SurfaceRecord {
@@ -292,8 +280,9 @@ export function buildComponentBindings(
     }
   >();
   for (const s of evidence.surfaces) {
-    if (!isServedSurface(s)) continue;
-    if (isUnusedCodegenOutbound(s)) continue;
+    const role = apiObservationRole(s);
+    if (role === "fixture" || role === "conditional" || role === "router_fragment" || (role === "client_contract" && s.kind !== "outbound_call")) continue;
+    if (isDeclarationOnlyOutbound(s)) continue;
     const precomputedKey = (s as SurfaceRecord & { readonly surface_key?: SurfaceKey }).surface_key;
     const precomputedMatchKeys = (s as SurfaceRecord & { readonly match_keys?: readonly SurfaceKey[] }).match_keys;
     const computed = precomputedKey
@@ -346,6 +335,10 @@ export function buildComponentBindings(
         }
       }
     }
+
+    // Retain spec metadata for implemented or reviewed surfaces, but a declaration
+    // alone does not establish a new trigger.
+    if (!boundIds.length && records.every((record) => apiObservationRole(record) === "spec_only")) continue;
 
     if (boundIds.length === 0 && primary.facet === "outbound_calls") {
       const m =

@@ -1,3 +1,5 @@
+import { parseWithTreeSitter } from "./tree-sitter.js";
+import { extractExpressMounts } from "./express-mounts.js";
 import fs from "node:fs";
 import path from "node:path";
 import type { PackageRoot, SurfaceRecord } from "@groundwork/schema";
@@ -298,6 +300,7 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
     }
   }
 
+  const injectedChiRouters = new Set([...content.matchAll(/\b(\w+)\s+chi\.Router\b/g)].map(m => m[1]));
   const go122Mux = /\.(?:HandleFunc|Handle)\(\s*"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+([^"]+)"/i;
   const classicMux = /\b([a-zA-Z_][a-zA-Z0-9_]*)\.(?:HandleFunc|Handle)\(\s*"(\/[^"]*)"/;
   const routerMethod = /\b([a-zA-Z_][a-zA-Z0-9_]*)\.(Get|Post|Put|Patch|Delete|GET|POST|PUT|PATCH|DELETE)\(\s*"(\/[^"]*)"/;
@@ -409,7 +412,7 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
         file: relFile,
         lines: [i + 1, i + 1],
         ...(sym ? { symbol: sym } : {}),
-        details: { method, path: routePath },
+        details: { method, path: routePath, ...(injectedChiRouters.has(receiver) ? { unresolved_mount: true } : {}) },
       });
       continue;
     }
@@ -1078,6 +1081,7 @@ function extractTsJsSurfaces(
   absFile: string,
   relFile: string,
   pkgRoot: string,
+  nextPackage: boolean,
   generatedFiles: ReadonlySet<string>,
   readFile?: (p: string) => string | undefined,
 ): SurfaceRecord[] {
@@ -1113,23 +1117,24 @@ function extractTsJsSurfaces(
   const nextRouteMatch = relToPkg.match(/^(?:src\/)?app(\/.*)?\/route\.(?:ts|tsx|js|jsx|mjs|cjs)$/);
   if (nextRouteMatch) {
     const apiPath = formatNextSegments(nextRouteMatch[1] ?? "");
-    const verbs = new Set<string>();
+    const verbs = new Map<string, { line: number; symbol: string }>();
+    const lineAt = (offset: number) => content.slice(0, offset).split("\n").length;
     for (const ev of content.matchAll(/export\s+(?:async\s+)?function\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/g)) {
-      verbs.add(ev[1]!);
+      verbs.set(ev[1]!, { line: lineAt(ev.index!), symbol: ev[1]! });
     }
     for (const ev of content.matchAll(/export\s+(?:const|let|var)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/g)) {
-      verbs.add(ev[1]!);
+      verbs.set(ev[1]!, { line: lineAt(ev.index!), symbol: ev[1]! });
     }
     for (const ev of content.matchAll(/export\s*\{([^}]+)\}/g)) {
       for (const part of ev[1]!.split(",")) {
         const alias = part.trim().split(/\s+as\s+/);
         const exported = (alias[1] ?? alias[0] ?? "").trim();
         if (/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(exported)) {
-          verbs.add(exported);
+          verbs.set(exported, { line: lineAt(ev.index!), symbol: alias[0]!.trim() });
         }
       }
     }
-    for (const method of verbs) {
+    for (const [method, source] of verbs) {
       surfaces.push({
         surface_id: `route:${method}:${apiPath}`,
         kind: "route",
@@ -1138,7 +1143,8 @@ function extractTsJsSurfaces(
         denominator: "source_heuristic",
         extractor: "nextjs-app-router",
         file: relFile,
-        lines: [1, 1],
+        lines: [source.line, source.line],
+        symbol: source.symbol,
         details: { method, path: apiPath },
       });
     }
@@ -1163,7 +1169,8 @@ function extractTsJsSurfaces(
 
   // Next.js Pages Router API routes: pages/api/**/*.{ts,tsx,js,jsx}
   const pagesApiMatch = relToPkg.match(/^(?:src\/)?pages\/api\/(.+)\.(?:ts|tsx|js|jsx)$/);
-  if (pagesApiMatch) {
+  const exportsDefault = /\bexport\s+(?:default\b|\{[^}]*\bas\s+default\b)/.test(content);
+  if (nextPackage && exportsDefault && pagesApiMatch) {
     const rawApi = pagesApiMatch[1]!.replace(/\/index$|^index$/, "");
     const apiPath = rawApi ? formatNextSegments(`/api/${rawApi}`) : "/api";
     surfaces.push({
@@ -1178,13 +1185,39 @@ function extractTsJsSurfaces(
       details: { method: "ANY", path: apiPath },
     });
   } else {
-    // Next.js Pages Router screens: pages/**/*.{tsx,jsx,ts,js} (excluding _app, _document, _error, _* internals)
-    const pagesScreenMatch = relToPkg.match(/^(?:src\/)?pages\/(.+)\.(?:tsx|jsx|ts|js)$/);
-    if (pagesScreenMatch) {
-      const segs = pagesScreenMatch[1]!.split("/");
+    // Next.js Pages Router screens: pages/**/*.{tsx,jsx,ts,js} (excluding _app, _document, _error, _* internals
+    // and non-screen subcomponent/helper/hook/test directories commonly colocated under src/pages/ in React apps)
+    const pagesScreenMatch = relToPkg.match(/^(?:src\/)?pages\/(.+)\.(tsx|jsx|ts|js)$/);
+    if (nextPackage && exportsDefault && pagesScreenMatch) {
+      const relPagePath = pagesScreenMatch[1]!;
+      const ext = pagesScreenMatch[2]!;
+      const segs = relPagePath.split("/");
+      const baseName = segs[segs.length - 1] ?? "";
+      const NON_SCREEN_DIRS = new Set([
+        "components", "subcomponents", "hooks", "utils", "helpers", "cells", "dialogs", "modals",
+        "forms", "types", "styles", "constants", "api", "services", "store", "state", "context",
+        "contexts", "assets", "icons", "lib", "shared", "common", "partials", "fragments",
+        "sections", "widgets", "tabs", "tests", "__tests__", "__mocks__", "fixtures", "stories",
+        "queries", "mutations", "models", "schemas", "locales", "i18n",
+      ]);
       const isInternal = segs.some((s) => s.startsWith("_"));
-      if (!isInternal) {
-        const rawPage = pagesScreenMatch[1]!.replace(/\/index$|^index$/, "");
+      const inNonScreenDir = segs.slice(0, -1).some((s) => NON_SCREEN_DIRS.has(s.toLowerCase()));
+      const isNonScreenFile =
+        /\.(?:test|spec|stories|story|styles|styled|css|scss|less|types|type|d|constants|const|utils|util|helpers|helper|hooks|hook|api|client|service|schema|mock|mocks|context|slice|reducer|selector|config|query|mutation|queries|mutations|model|models)$/i.test(baseName) ||
+        /^use[A-Z]/.test(baseName);
+      // Nested helper components inside pages/<PageName>/FooDialog.tsx are child blocks, not standalone routes
+      const isNestedHelperComponent =
+        segs.length >= 2 &&
+        baseName.toLowerCase() !== "index" &&
+        !baseName.startsWith("[") &&
+        /(?:Dialog|Modal|Drawer|Cell|Button|Filter|Form|Menu|Tooltip|Icon|Badge|Card|Item|Row|Column|Header|Footer|Sidebar|Tab|Tabs|Accordion|Utils|Helper|Provider|Context|List|Table|Editor|Body|Panel|Banner|Section|Skeleton|Loader|Spinner|Popover|Flyout|Dropdown|Select|Input|Field|Toolbar|Navbar|Breadcrumb|Chip|Tag|Alert|Toast|EmptyState)$/i.test(baseName);
+      // Plain .ts/.js files under pages/ without JSX or Next.js page exports are utility modules, not screens
+      const isPlainUtilityModule =
+        (ext === "ts" || ext === "js") &&
+        !/\b(?:getServerSideProps|getStaticProps|getStaticPaths|createElement)\b|<[A-Z][A-Za-z0-9]*[\s/>]/.test(content);
+
+      if (!isInternal && !inNonScreenDir && !isNonScreenFile && !isNestedHelperComponent && !isPlainUtilityModule) {
+        const rawPage = relPagePath.replace(/\/index$|^index$/, "");
         const route = rawPage ? formatNextSegments(`/${rawPage}`) : "/";
         surfaces.push({
           surface_id: `screen:${route}`,
@@ -1210,10 +1243,39 @@ function extractTsJsSurfaces(
     }
   }
 
-  // Express/Fastify router prefix map: app.use("/v1", ordersRouter)
-  const mountedRouterPrefixes = new Map<string, string>();
-  for (const mm of content.matchAll(/\b(?:app|router|fastify|server)\.use\(\s*["'](\/[^"']+)["']\s*,\s*([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\)/g)) {
-    mountedRouterPrefixes.set(mm[2]!, mm[1]!.replace(/\/$/, ""));
+  // Resolve literal, same-file mounts from the application down to each router.
+  // Keep each registration: one router can serve more than one URL prefix.
+  const localRouters = new Set(Array.from(
+    content.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:express\.)?Router\s*\(/g),
+    match => match[1]!,
+  ));
+  const appRoots = new Set(Array.from(
+    content.matchAll(/\b(?:const|let|var)\s+([\w$]+)\s*=\s*express\s*\(/g),
+    match => match[1]!,
+  ));
+  const mounts = new Map<string, { parent: string; prefix: string; line: number }[]>();
+  const mountPattern = /\b([\w$]+)\.use\(\s*["'](\/[^"']*)["']\s*,\s*([\w$]+)\s*\)/g;
+  for (const [index, source] of lines.entries()) {
+    if (/^\s*(?:\/\/|\*)/.test(source)) continue;
+    for (const match of source.matchAll(mountPattern)) {
+      const child = match[3]!;
+      const entries = mounts.get(child) ?? [];
+      entries.push({ parent: match[1]!, prefix: match[2]!, line: index + 1 });
+      mounts.set(child, entries);
+    }
+  }
+  function routerMounts(receiver: string, ancestors = new Set<string>()): { path: string; lines: number[] }[] {
+    if (ancestors.has(receiver)) return [];
+    const registrations = mounts.get(receiver);
+    if (!registrations) {
+      const isRoot = appRoots.has(receiver) || (!localRouters.has(receiver) && /^(?:app|server|fastify)$/i.test(receiver));
+      return isRoot ? [{ path: "", lines: [] }] : [];
+    }
+    const visited = new Set(ancestors).add(receiver);
+    return registrations.flatMap(mount => routerMounts(mount.parent, visited).map(parent => ({
+      path: joinPaths(parent.path, mount.prefix),
+      lines: [...parent.lines, mount.line],
+    })));
   }
 
   // NestJS @Controller("prefix") + @Get/@Post...
@@ -1257,23 +1319,32 @@ function extractTsJsSurfaces(
     }
 
     const mExpr = line.match(expressRoute);
-    if (mExpr && /^(?:app|router|fastify|server)$/i.test(mExpr[1]!) || (mExpr && mountedRouterPrefixes.has(mExpr[1]!))) {
+    if (mExpr && (/^(?:app|router|fastify|server)$/i.test(mExpr[1]!) || mounts.has(mExpr[1]!) || localRouters.has(mExpr[1]!) || appRoots.has(mExpr[1]!))) {
       const receiver = mExpr[1]!;
       const rawVerb = mExpr[2]!.toUpperCase();
+      // A middleware mount supplies a prefix, not a second terminal endpoint.
+      // The tRPC adapter explicitly serves the mounted RPC wildcard.
+      if (rawVerb === "USE" && !/,[\s]*trpcServer\s*\(/.test(line.slice(mExpr.index))) continue;
       const method = rawVerb === "USE" || rawVerb === "ALL" ? "ANY" : rawVerb;
-      const prefix = mountedRouterPrefixes.get(receiver) ?? "";
-      const routePath = prefix ? joinPaths(prefix, mExpr[3]!) : mExpr[3]!;
-      surfaces.push({
-        surface_id: `route:${method}:${routePath}`,
-        kind: "route",
-        facet: "interfaces",
-        package_root: pkgRoot,
-        denominator: "source_heuristic",
-        extractor: "ts-router",
-        file: relFile,
-        lines: [i + 1, i + 1],
-        details: { method, path: routePath },
-      });
+      const paths = routerMounts(receiver);
+      for (const mount of paths.length ? paths : [{ path: "", lines: [] }]) {
+        const routePath = mount.path ? joinPaths(mount.path, mExpr[3]!) : mExpr[3]!;
+        surfaces.push({
+          surface_id: `route:${method}:${routePath}`,
+          kind: "route",
+          facet: "interfaces",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "ts-router",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: {
+            method, path: routePath,
+            ...(mount.lines.length ? { mount_lines: mount.lines } : {}),
+            ...(!paths.length ? { unresolved_mount: true } : {}),
+          },
+        });
+      }
       continue;
     }
 
@@ -1702,7 +1773,7 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
   const springReqMappingMethod = /@RequestMapping\(/;
   const springHttpExchange = /@(Get|Post|Put|Patch|Delete)Exchange(?:\(\s*(?:(?:value|url)\s*=\s*)?(?:["']([^"']*)["'])?)?/;
   const springGraphQl = /@(QueryMapping|MutationMapping|SchemaMapping|DgsQuery|DgsMutation|DgsData|DgsSubscription)\b/;
-  const springKafkaSub = /@(?:KafkaListener|RabbitListener|JmsListener|SqsListener)\([^)]*(?:topics|queues|destination|value)\s*=\s*\{?\s*([^})]+)/;
+  const springKafkaSub = /\b(?:topics|queues|destination|value)\s*=\s*(\{(?:\s*"(?:[^"\\]|\\.)*"\s*,?)+\s*\}|"(?:[^"\\]|\\.)*"|[\w.]+)/;
   const springKafkaPub = /\b(?:kafkaTemplate\.send|rabbitTemplate\.convertAndSend|jmsTemplate\.convertAndSend)\(\s*([^,)]+)/i;
   const springScheduled = /@Scheduled\(/;
   const jpaTable = /@(?:Table|Document|Container)\(\s*(?:[^)"']*(?:name|value|collection|containerName)\s*=\s*)?["']([^"']+)["']/;
@@ -1803,7 +1874,14 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
     }
     if (mSpring) {
       const method = mSpring[1]!.toUpperCase();
-      const routePath = joinPaths(classPrefix, mSpring[2] ?? "");
+      const annotation = collectMultiLineExpr(lines, i, 6, false).match(/@(?:Get|Post|Put|Patch|Delete)Mapping\s*(?:\(([^)]*)\))?/);
+      const args = annotation?.[1]?.trim() ?? "";
+      const localConstant = args.match(/^(?:(?:value|path)\s*=\s*)?([A-Z_][A-Z_0-9]*)\b/)?.[1];
+      const suffix = mSpring[2] ?? (localConstant ? stringConsts.get(localConstant) : undefined);
+      const unknownPath = suffix === undefined && args !== "" && !/^(?:produces|consumes|params|headers)\s*=/.test(args);
+      const unknownPrefix = /@RequestMapping\(\s*(?:[\w.]+\s*=\s*)?[A-Z_][\w.]*/.test(content) && !classPrefixMatch;
+      const interfaceOnly = /\binterface\s+\w+/.test(content) && !/\bclass\s+\w+/.test(content);
+      const routePath = joinPaths(classPrefix, suffix ?? "");
       if (isFeignClient) {
         emitJavaOutbound(method, routePath, i + 1, "java-feign", { client_kind: "feign" });
       } else {
@@ -1816,7 +1894,7 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
           extractor: "spring-web",
           file: relFile,
           lines: [i + 1, i + 1],
-          details: { method, path: routePath },
+          details: { method, path: routePath, ...((unknownPath || unknownPrefix || interfaceOnly) ? { unresolved_mount: true } : {}) },
         });
       }
       continue;
@@ -1921,7 +1999,7 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
       const mKafkaSub = joined.match(springKafkaSub);
       if (mKafkaSub?.[1]) {
         const rawList = mKafkaSub[1];
-        const literals = [...rawList.matchAll(/["']([^"']+)["']/g)].map((m) => m[1]!);
+        const literals = [...rawList.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(m => m[1]!);
         if (literals.length > 0) {
           for (const ch of literals) {
             surfaces.push({
@@ -2250,6 +2328,7 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
       }
     }
 
+    const snapshotContext = content.match(/\[DbContext\(typeof\(([\w.]+)\)\)\]/)?.[1]?.split(".").pop();
     for (const ent of entitiesByType.values()) {
       const serializedCols = ent.columns.map(({ propName: _p, ...rest }) => rest);
       surfaces.push({
@@ -2263,6 +2342,8 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
         lines: [ent.lineNum, ent.lineNum],
         details: {
           table: ent.table,
+          entity: ent.entityType,
+          ...(snapshotContext ? { context: snapshotContext } : {}),
           ...(ent.schema ? { schema: ent.schema } : {}),
           columns: serializedCols.map((c) => c.name),
           column_defs: serializedCols,
@@ -2337,6 +2418,19 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
   const toTableCall = /\.ToTable\(\s*"([a-zA-Z0-9_.-]+)"/;
   const tableAttr = /\[Table\(\s*"([a-zA-Z0-9_.-]+)"/;
   const isDbContext = /:\s*(?:[A-Za-z0-9_.]+\.)?DbContext\b/.test(content);
+  const contextBySetLine = new Map<number, string>();
+  if (isDbContext && content.includes("DbSet<")) {
+    const tree = parseWithTreeSitter(".cs", content);
+    try {
+      for (const cls of tree?.rootNode.descendantsOfType("class_declaration") ?? []) {
+        const name = cls.childForFieldName("name")?.text;
+        if (!name || !cls.namedChildren.some(n => n.type === "base_list" && /\bDbContext\b/.test(n.text))) continue;
+        for (const member of cls.childForFieldName("body")?.namedChildren ?? []) {
+          if (member.type === "property_declaration") contextBySetLine.set(member.startPosition.row, name);
+        }
+      }
+    } finally { tree?.delete(); }
+  }
   const dbSetProp = /\bDbSet<([A-Za-z0-9_]+)>\s+([A-Za-z0-9_]+)\b/;
 
   // Non-EF document stores: MongoDB & Azure Cosmos DB
@@ -2617,7 +2711,7 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
           extractor: "efcore-dbset",
           file: relFile,
           lines: [i + 1, i + 1],
-          details: { table: tbl, entity: mDbSet[1]! },
+          details: { table: tbl, entity: mDbSet[1]!, context: contextBySetLine.get(i) },
         });
       }
     }
@@ -3463,6 +3557,14 @@ export function extractHeuristicSurfaces(
     }
   }
 
+  const expressRegistrations = new Set<string>();
+  for (const [pkg, files] of tsFilesByPkg) {
+    const result = extractExpressMounts(files.filter(f => !generatedFileSet.has(f.rel)), pkg,
+      readFile ?? (file => fs.readFileSync(file, "utf8")));
+    surfaces.push(...result.surfaces);
+    for (const key of result.covered) expressRegistrations.add(key);
+  }
+
   for (const absFile of allFiles) {
     const relFile = path.relative(repoDir, absFile);
     if (isTestFile(relFile)) continue;
@@ -3477,7 +3579,8 @@ export function extractHeuristicSurfaces(
     } else if (ext === ".py") {
       surfaces.push(...extractPythonSurfaces(absFile, relFile, pkgRoot));
     } else if (ext === ".ts" || ext === ".tsx" || ext === ".js" || ext === ".jsx" || ext === ".mjs" || ext === ".cjs") {
-      surfaces.push(...extractTsJsSurfaces(absFile, relFile, pkgRoot, generatedFileSet, readFile));
+      const found = extractTsJsSurfaces(absFile, relFile, pkgRoot, pkgByPath.get(pkgRoot)?.frameworks.some(f => f.name === "next") ?? false, generatedFileSet, readFile);
+      surfaces.push(...found.filter(s => s.extractor !== "ts-router" || !expressRegistrations.has(`${s.file}:${s.lines?.[0]}`)));
     } else if (ext === ".rs") {
       const crateName = pkgByPath.get(pkgRoot)?.name ?? path.basename(pkgRoot);
       surfaces.push(...extractRustSurfaces(absFile, relFile, pkgRoot, crateName));
@@ -3570,6 +3673,24 @@ export function extractHeuristicSurfaces(
   // property-name tables in that package root. Also suppress column-less efcore-entity / efcore-dbset
   // stubs whenever a richer table surface with column_defs exists for the same normalized (or singular/plural)
   // table name in the repo.
+  // Preserve the concrete DbSet-to-snapshot mapping before discarding convention-only tables.
+  const snapshotSets = new Map<string, SurfaceRecord[]>();
+  for (const record of surfaces) {
+    if (record.extractor !== "efcore-dbset" || !record.details?.context) continue;
+    const key = JSON.stringify([record.package_root, record.details.context, record.details.entity]);
+    const sets = snapshotSets.get(key) ?? [];
+    sets.push(record);
+    snapshotSets.set(key, sets);
+  }
+  for (const [i, record] of surfaces.entries()) {
+    if (record.extractor !== "efcore-snapshot" || !record.details?.context) continue;
+    const entity = String(record.details.entity).split(".").pop();
+    const sets = snapshotSets.get(JSON.stringify([record.package_root, record.details.context, entity]));
+    if (sets?.length !== 1) continue;
+    const set = sets[0]!;
+    surfaces[i] = { ...record, details: { ...record.details, dbset: set.details?.table,
+      dbset_file: set.file, dbset_line: set.lines?.[0] } };
+  }
   const pkgsWithEfSnapshot = new Set(
     surfaces
       .filter((s) => s.kind === "table" && s.extractor === "efcore-snapshot")

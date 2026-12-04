@@ -37,6 +37,7 @@ export * from "./types.js";
 export * from "./model-types.js";
 export * from "./plan-types.js";
 export * from "./surface-key.js";
+export * from "./api-observation.js";
 export * from "./gap-ledger.js";
 export * from "./schemas.js";
 export * from "./model-schemas.js";

@@ -241,13 +241,10 @@ export function resolveComponentEvidence(
   // Resolve local checkout path on disk if available
   let localPackageDir: string | undefined;
   if (repoConfig?.path) {
-    const candidate = homePath ? path.join(repoConfig.path, homePath) : repoConfig.path;
+    const candidate = path.resolve(model.root_dir, repoConfig.path, homePath ?? ".");
     if (fs.existsSync(candidate)) localPackageDir = candidate;
   } else if (evidenceKey && model.config.repos?.[evidenceKey]?.path && pkgPathNorm) {
-    const candidate =
-      pkgPathNorm === "."
-        ? model.config.repos[evidenceKey]!.path!
-        : path.join(model.config.repos[evidenceKey]!.path!, pkgPathNorm);
+    const candidate = path.resolve(model.root_dir, model.config.repos[evidenceKey]!.path!, pkgPathNorm);
     if (fs.existsSync(candidate)) localPackageDir = candidate;
   }
 

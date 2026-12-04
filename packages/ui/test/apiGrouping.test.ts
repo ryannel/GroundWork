@@ -1,11 +1,26 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildRichEndpoints,
   cleanPathParamConstraints,
   extractRouteGroup,
   stripGroupPrefix,
 } from "../src/components/shared/ApiReferenceView";
 
 describe("API route resource grouping & path display helpers", () => {
+  it("uses a spec to enrich a registered route and omits unconfirmed operations", () => {
+    const route = {
+      kind: "route", facet: "interfaces", package_root: ".", denominator: "declarative_spec",
+      file: "openapi.json", extractor: "openapi", surface_id: "route:GET:/orders",
+      details: { method: "GET", path: "/orders", summary: "List orders" },
+    };
+    const endpoints = buildRichEndpoints([], [], [
+      route,
+      { ...route, surface_id: "route:GET:/retired", details: { ...route.details, path: "/retired" } },
+      { ...route, file: "server.ts", denominator: "source_heuristic", extractor: "ts-router" },
+    ]);
+    expect(endpoints).toMatchObject([{ title: "List orders", knownFrom: "openapi", id: "route:GET:/orders" }]);
+  });
+
   it("strips /api and version prefixes instead of collapsing all routes into /api", () => {
     expect(extractRouteGroup("/api/bcm/{id:guid}")).toBe("/bcm");
     expect(extractRouteGroup("/api/pricedraft/123")).toBe("/pricedraft");

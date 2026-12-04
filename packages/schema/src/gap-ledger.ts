@@ -71,6 +71,15 @@ export type GapAxis =
   | "orientation"
   | "scanner";
 
+export const QUALITY_LAYERS = {
+  scanner_error: "Scan errors",
+  warning: "Red flags and warnings",
+  semantic: "Missing semantic data",
+  maintenance: "Other model and workspace tasks",
+} as const;
+export type QualityLayer = keyof typeof QUALITY_LAYERS;
+export type QualityCounts = Record<QualityLayer, { total: number; blocking: number }>;
+
 export type GapResolutionTier =
   | "scanner_error"
   | "agent_populate"
@@ -78,6 +87,7 @@ export type GapResolutionTier =
   | "advisory";
 
 export type AttestableRedFlagCode =
+  | "no_observed_callers"
   | "isolated_component"
   | "disconnected_erd"
   | "orphan_table"
@@ -89,6 +99,7 @@ export type AttestableRedFlagCode =
   | "screen_without_api_or_nav";
 
 export const ATTESTABLE_RED_FLAG_CODES: ReadonlySet<AttestableRedFlagCode> = new Set<AttestableRedFlagCode>([
+  "no_observed_callers",
   "isolated_component",
   "disconnected_erd",
   "orphan_table",
@@ -101,6 +112,17 @@ export const ATTESTABLE_RED_FLAG_CODES: ReadonlySet<AttestableRedFlagCode> = new
 ]);
 
 export type GapCode =
+  | import("./types.js").ScanIssue["code"]
+  | "unknown_table_fields"
+  | "configured_api_client"
+  | "unmodeled_module_dependency"
+  | "no_observed_callers"
+  | "unassessed_invariants"
+  | "missing_component_purpose"
+  | "no_observed_api_connections"
+  | "missing_scan_inventory"
+  | "missing_scan_artifact"
+  | "endpoint_cites_router_mount"
   // integrity (impossible / broken)
   | "missing_required_file"
   | "unrecognized_model_file"
@@ -231,10 +253,11 @@ export interface GapBucketSummary {
 
 export interface GapLedger {
   readonly space_id: string;
-  readonly entries: readonly GapEntry[];
+  readonly entries: readonly (GapEntry & { readonly layer: QualityLayer })[];
   readonly summary: GapBucketSummary & {
     readonly autofixable: number;
     readonly by_code: Readonly<Record<string, number>>;
+    readonly by_layer: QualityCounts;
     readonly by_tier?: Readonly<Record<GapResolutionTier, number>>;
   };
   readonly by_system: Readonly<Record<string, GapBucketSummary>>;

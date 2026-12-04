@@ -41,15 +41,19 @@ const SKIP_DIRS = new Set([
   "obj",
 ]);
 
-export function walkFiles(rootDir: string, maxDepth = 20): string[] {
+export function walkFiles(rootDir: string, maxDepth = 20, onSkip?: (dir: string, reason: string) => void): string[] {
   const results: string[] = [];
 
   function walk(currentDir: string, depth: number): void {
-    if (depth > maxDepth) return;
+    if (depth > maxDepth) {
+      onSkip?.(currentDir, `Directory exceeds scan depth ${maxDepth}`);
+      return;
+    }
     let entries: fs.Dirent[];
     try {
       entries = fs.readdirSync(currentDir, { withFileTypes: true });
     } catch {
+      onSkip?.(currentDir, "Directory could not be read");
       return;
     }
     entries.sort((a, b) => a.name.localeCompare(b.name));
@@ -59,6 +63,8 @@ export function walkFiles(rootDir: string, maxDepth = 20): string[] {
       if (entry.isDirectory()) {
         walk(fullPath, depth + 1);
       } else if (entry.isFile()) {
+        // Yarn Plug'n'Play generates these dependency loaders from its lockfile.
+        if (entry.name === ".pnp.cjs" || entry.name === ".pnp.loader.mjs") continue;
         results.push(fullPath);
       }
     }

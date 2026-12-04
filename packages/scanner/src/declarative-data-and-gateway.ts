@@ -141,10 +141,10 @@ function parseSqlTableBody(body: string): SqlColumnDef[] {
     }
 
     // Column definition: <ident> <type...> [NOT NULL] [PRIMARY KEY] [REFERENCES target(col)]
-    const colStart = clause.match(/^([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)\s+(.+)$/);
+    const colStart = clause.match(/^("(?:[^"]|"")*"|`[^`]+`|\[[^\]]+\]|[\p{L}_][\p{L}\p{N}_$]*)\s+(.+)$/u);
     if (!colStart?.[1] || !colStart[2]) continue;
 
-    const colName = unquoteSqlIdent(colStart[1]);
+    const colName = unquoteSqlIdent(colStart[1]).replace(/""/g, '"');
     const rest = colStart[2];
 
     // Extract SQL data type up to first column constraint keyword
@@ -309,6 +309,10 @@ export function extractSqlDdlSurfaces(
         table: tableName,
         ...(rawSchema ? { schema: rawSchema } : {}),
         store_kind: "sql",
+        ...(block && !block.body.trim() ? { explicitly_empty: true } : {}),
+        ...(block && splitTopLevelSqlClauses(block.body).some(clause =>
+          /^(?:"[^"]+"|`[^`]+`|\[[^\]]+\]|[\p{L}_][\p{L}\p{N}_$]*)\s+(?:smallint|int(?:eger)?|bigint|varchar|text|uuid|numeric|boolean|date|timestamp)\b/iu.test(clause)
+        ) ? { source_declares_columns: true } : {}),
         ...(columnDefs.length > 0
           ? {
               columns: columnDefs.map((c) => c.name),

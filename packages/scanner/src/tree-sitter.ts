@@ -107,7 +107,10 @@ export async function ensureTreeSitterLanguages(extensions: Iterable<string>): P
     }),
   );
 
-  return [...loadWarnings];
+  return [...loadWarnings].filter(w => {
+    const grammar = w.match(/grammar '([^']+)'/);
+    return !grammar || needed.has(grammar[1] as TreeSitterLangId);
+  });
 }
 
 /**

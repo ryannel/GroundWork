@@ -9,15 +9,15 @@
     },
     {
       "name": "groundwork-refresh-sync",
-      "description": "Refresh scanned repository evidence after code changes, detect stale citations or drifted surfaces, reanchor moved citations, and sync the SQLite index.",
+      "description": "Refreshes GroundWork evidence and synchronises reviewed model data. Use when source or scanner changes require a rescan, citations have moved, or a repeated sync produces unexpected additions.",
       "path": "skills/groundwork-refresh-sync/SKILL.md",
-      "version": "1.0.0"
+      "version": "1.1.0"
     },
     {
       "name": "groundwork-map-close-gaps",
-      "description": "Systematically inspect and close blocking and warning gaps in the unified GapLedger (coverage, handlers, integrity, freshness, orientation, and UI screens).",
+      "description": "Investigates and closes GroundWork model gaps using cited source evidence. Use when a workspace fails completeness checks, a service shows no API connections, or scanner warnings suggest missing or misleading data.",
       "path": "skills/groundwork-map-close-gaps/SKILL.md",
-      "version": "1.0.0"
+      "version": "1.2.0"
     },
     {
       "name": "groundwork-orient-component",

@@ -1,3 +1,4 @@
+import { QUALITY_LAYERS, type QualityLayer } from "@groundwork/schema";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -9,6 +10,7 @@ import {
   buildOrientBrief,
   buildSpaceGapLedger,
   buildStepGraph,
+  buildSpaceBindings,
   checkPlanDrift,
   checkWorkspaceRepos,
   computeBaseLock,
@@ -237,7 +239,7 @@ function formatContextPacket(packet: ContextPacket): string {
   if (packet.gaps && packet.gaps.length > 0) {
     lines.push(`  Gaps (${packet.gaps.length}):`);
     for (const g of packet.gaps) {
-      lines.push(`    - [${g.blocking ? "BLOCK" : g.severity.toUpperCase()}][${g.axis}/${g.code}] ${g.message}`);
+      lines.push(`    - [${g.blocking ? "BLOCK" : g.severity.toUpperCase()}][${g.layer}/${g.code}] ${g.message}`);
     }
   }
 
@@ -457,9 +459,10 @@ async function main(): Promise<void> {
         const wsArg = pos[2];
         const { space } = resolveSpaceFromArgs(args, wsArg);
         const stepGraph = buildStepGraph(space);
-        const index = buildIndex(space, { stepGraph });
-        const completeness = computeCompleteness(space, { stepGraph });
-        const ledger = buildSpaceGapLedger({ model: space, index, completeness, stepGraph });
+        const bindings = buildSpaceBindings(space, stepGraph);
+        const index = buildIndex(space, { stepGraph, bindings });
+        const completeness = computeCompleteness(space, { stepGraph, bindings });
+        const ledger = buildSpaceGapLedger({ model: space, index, completeness, stepGraph, bindings });
         const orientationProblems = completeness.components.flatMap((c) => c.orientation?.problems ?? []);
         const allProblems = [...space.problems, ...index.problems, ...orientationProblems];
         const planReports = space.plans.map((p) => evaluatePlanGates(space, p, p.manifest.status));
@@ -469,11 +472,16 @@ async function main(): Promise<void> {
         const agentPopulate = blockingGaps.filter((g) => g.tier === "agent_populate");
         const redFlagClearance = blockingGaps.filter((g) => g.tier === "red_flag_clearance");
 
+        const scannerFindings: Record<string, number> = {};
+        for (const gap of ledger.entries) {
+          if (gap.axis === "scanner") scannerFindings[gap.code] = (scannerFindings[gap.code] ?? 0) + 1;
+        }
         const output = {
           space_id: space.config.id,
           complete: allProblems.every((p) => p.severity !== "error") && blockingGaps.length === 0 && planReports.every((r) => r.passed),
           problems: allProblems,
           gaps_count: ledger.summary.total,
+          scanner_findings_by_code: scannerFindings,
           blocking_gaps: {
             total: blockingGaps.length,
             scanner_error: scannerErrors.length,
@@ -481,6 +489,7 @@ async function main(): Promise<void> {
             red_flag_clearance: redFlagClearance.length,
           },
           by_tier: ledger.summary.by_tier,
+          by_layer: ledger.summary.by_layer,
           completeness: completeness.summary,
           plans: planReports.map((r) => ({ plan_id: r.plan_id, gate: r.target_gate, passed: r.passed, violations: r.violations.length })),
         };
@@ -507,13 +516,15 @@ async function main(): Promise<void> {
               `    … and ${rest.length} more (${restErrors} errors, ${restWarnings} warnings). Pass --all or --limit <n> to see more, or --json for full output.`,
             );
           }
-          console.log(`  Blocking Gates (${blockingGaps.length} total):`);
-          console.log(`    1. Scanner Errors (fix scanner):                  ${scannerErrors.length}`);
-          console.log(`    2. Agent Population Required (scan incomplete):   ${agentPopulate.length}`);
-          console.log(`    3. Red Flags Awaiting Clearance (fix or attest):  ${redFlagClearance.length}`);
+          for (const layer of Object.keys(QUALITY_LAYERS) as QualityLayer[]) {
+            const count = ledger.summary.by_layer[layer];
+            console.log(`  ${QUALITY_LAYERS[layer]}: ${count.total} (${count.blocking} blocking)`);
+          }
+          for (const [code, count] of Object.entries(scannerFindings).sort()) console.log(`    [scanner] ${code}: ${count}`);
+          console.log(`  Blocking findings (${blockingGaps.length} total):`);
           const shownGaps = blockingGaps.slice(0, limit);
           for (const g of shownGaps) {
-            console.log(`       [${g.tier}/${g.code}] ${g.message}`);
+            console.log(`       [${g.layer}/${g.code}] ${g.message}`);
           }
           if (blockingGaps.length > shownGaps.length) {
             console.log(`       … and ${blockingGaps.length - shownGaps.length} more (pass --all or run 'groundwork map gaps --blocking' to list all)`);
@@ -703,6 +714,12 @@ async function main(): Promise<void> {
         if (r.subscriptions_linked > 0) parts.push(`${r.subscriptions_linked} subs linked`);
         if (r.handlers_created > 0) parts.push(`+${r.handlers_created} handlers`);
         console.log(`  - ${r.component_id}: ${parts.length > 0 ? parts.join(" · ") : "up to date"}`);
+        if (!write) {
+          for (const trigger of r.trigger_additions) {
+            const location = trigger.lines ? `${trigger.file}#L${trigger.lines[0]}` : trigger.file;
+            console.log(`    ${trigger.surface_key} detected by ${trigger.extractor} at ${location}`);
+          }
+        }
       }
       if (!write && results.some((r) => r.tables_added.length + r.topic_messages_added.length + r.promoted_contracts + r.promoted_screens + r.handlers_created + r.subscriptions_linked > 0)) {
         console.log(`Re-run with --write to apply these deterministic updates (merge-only; existing entries are never overwritten).`);
@@ -907,6 +924,8 @@ async function main(): Promise<void> {
       }
 
       if (sub === "gaps") {
+        const layer = getFlag(args, "--layer");
+        if (layer && !Object.hasOwn(QUALITY_LAYERS, layer)) throw new Error(`Unknown quality layer: ${layer}. Choose ${Object.keys(QUALITY_LAYERS).join(", ")}.`);
         const axis = getFlag(args, "--axis");
         const severity = getFlag(args, "--severity");
         const blocking = hasFlag(args, "--blocking") ? true : undefined;
@@ -914,7 +933,7 @@ async function main(): Promise<void> {
         const system_id = getFlag(args, "--system");
         const limit = parsePositiveInt(getFlag(args, "--limit"), "--limit");
         const rows = withSpaceStore(spaceDir, (store) =>
-          store.queryGaps({ axis, severity, blocking, component_id, system_id, limit }),
+          store.queryGaps({ layer, axis, severity, blocking, component_id, system_id, limit }),
         );
         if (asJson) {
           console.log(JSON.stringify(rows, null, 2));
@@ -925,7 +944,8 @@ async function main(): Promise<void> {
           return;
         }
         for (const g of rows) {
-          console.log(`[${g.blocking ? "BLOCK" : g.severity.toUpperCase()}][${g.axis}/${g.code}] ${g.subject_id}: ${g.message}`);
+          console.log(`[${g.blocking ? "BLOCK" : g.severity.toUpperCase()}][${g.layer}/${g.code}] ${g.subject_id}: ${g.message}`);
+          if (g.remediation_json) console.log(`  ${JSON.parse(g.remediation_json).summary}`);
         }
         return;
       }

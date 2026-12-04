@@ -168,7 +168,7 @@ steps: []
             denominator: "declarative_spec",
             extractor: "sql-ddl",
             file: "migrations/001.sql",
-            details: { table: "broken_tbl" },
+            details: { table: "broken_tbl", source_declares_columns: true },
           },
           {
             surface_id: "route:GET:/items/{id}",
@@ -287,7 +287,7 @@ home: web-app
         repo_name: "web-app",
         commit: "ccc3333",
         scanned_at: "2026-12-03T00:00:00.000Z",
-        screens: [{ screen_id: "screen:/legal", route: "/legal", file: "app/legal/page.tsx", framework: "next-app", rendering: "ssr", blocks: [], nav_links: [], api_calls: [], child_components: [] }],
+        screens: [{ surface_id: "screen:/legal", title: "Legal", package_root: ".", route: "/legal", file: "app/legal/page.tsx", framework: "nextjs-app", rendering: "server", blocks: [], nav_links: [], api_calls: [], child_components: [] }],
       }),
       // Disconnected ERD + unused store
       "systems/core/stores/audit-db.yaml": `id: audit-db
@@ -477,7 +477,7 @@ messages:
     expect(remainingTier3.map((e) => e.id)).toEqual([]);
   });
 
-  it("derives call edges from NSwag URLs pointing at workspace services and clears isolated_component", () => {
+  it("keeps NSwag configuration available for review without inventing calls or clearing isolation", () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-nswag-edge-"));
     tmpDirs.push(ws);
 
@@ -534,12 +534,62 @@ messages:
           e.to === "service:product-configuration-facade" &&
           e.kind === "call",
       ),
-    ).toBe(true);
+    ).toBe(false);
 
+    expect(ledger.entries).toContainEqual(expect.objectContaining({ code: "configured_api_client", blocking: false }));
     const isolatedIds = ledger.entries
       .filter((e) => e.code === "isolated_component")
       .map((e) => e.subject.component_id);
-    expect(isolatedIds).not.toContain("service:price-data-management");
-    expect(isolatedIds).not.toContain("service:product-configuration-facade");
+    expect(isolatedIds).toContain("service:price-data-management");
+    expect(isolatedIds).toContain("service:product-configuration-facade");
   });
+});
+
+it("distinguishes a disconnected service, a scheduled worker and an unreadable or mixed scan", async () => {
+  const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-coverage-"));
+  tmpDirs.push(ws);
+  writeFiles(ws, {
+    "workspace.yaml": "schema_version: 1\nid: coverage\nname: Coverage\nrepos:\n  api:\n    path: ./repo\n",
+    "repo/package.json": '{"name":"api","scripts":{"start":"node index.js"},"dependencies":{"express":"4"}}',
+    "repo/index.js": 'export const start = () => true;',
+    "systems/test/system.yaml": "id: test\nname: Test\nmapped: true\nhomes:\n  api:\n    repo: api\n",
+    "systems/test/components/svc/component.yaml": "id: svc\nname: Service\nkind: service\ncomplexity: standard\nhome: api\ndepth: full\n",
+  });
+  const dir = path.join(ws, "evidence/api");
+  const { scanRepository } = await import("@groundwork/scanner");
+  await scanRepository(path.join(ws, "repo"), { outDir: dir });
+  expect(evaluateWorkspace(ws).ledger.entries).toEqual(expect.arrayContaining([
+    expect.objectContaining({ code: "no_observed_api_connections", blocking: false }),
+    expect.objectContaining({ code: "no_observed_inbound_api", layer: "warning", blocking: false }),
+  ]));
+  writeFiles(ws, { "systems/test/components/svc/contracts.yaml":
+    "jobs:\n  - id: cleanup\n    schedule: daily\n" });
+  expect(evaluateWorkspace(ws).ledger.entries.some(e => e.code === "no_observed_api_connections")).toBe(false);
+  fs.writeFileSync(path.join(ws, "repo/index.js"), 'import express from "express"; const app = express(); app.get("/orders", list);');
+  await scanRepository(path.join(ws, "repo"), { outDir: dir });
+  const serving = evaluateWorkspace(ws).ledger;
+  expect(serving.entries).toEqual(expect.arrayContaining([
+    expect.objectContaining({ code: "no_observed_callers", layer: "warning" }),
+    expect.objectContaining({ code: "missing_component_purpose", layer: "semantic" }),
+    expect.objectContaining({ code: "unassessed_invariants", layer: "semantic", blocking: false }),
+  ]));
+  expect(serving.entries.some(e => e.code === "no_observed_api_connections")).toBe(false);
+  expect(Object.values(serving.summary.by_layer).reduce((n, bucket) => n + bucket.total, 0)).toBe(serving.entries.length);
+  writeFiles(ws, {
+    "systems/test/components/svc/contracts.yaml":
+      "interfaces:\n  - id: api\n    kind: rest\n    entries:\n      - id: list\n        method: GET\n        path: /orders\n",
+    "systems/test/components/caller/component.yaml": "id: caller\nname: Client\nkind: app\n",
+    "systems/test/components/caller/handlers.yaml":
+      "handlers:\n  - id: fetch-orders\n    trigger: screen:caller/orders\n    steps:\n      - id: fetch\n        call: endpoint:svc/list\n",
+  });
+  expect(evaluateWorkspace(ws).ledger.entries.some(e => e.code === "no_observed_callers" && e.subject.component_id === "service:svc")).toBe(false);
+  const structureFile = path.join(dir, "structure.json");
+  const structure = JSON.parse(fs.readFileSync(structureFile, "utf8"));
+  fs.writeFileSync(structureFile, JSON.stringify({ ...structure, commit: "mismatched" }));
+  fs.writeFileSync(path.join(dir, "inventory.json"), "42");
+  const { model, ledger } = evaluateWorkspace(ws);
+  expect(model.evidence.api?.structure).toBeUndefined();
+  expect(model.problems.map(p => p.code)).toEqual(expect.arrayContaining(["invalid_evidence_json", "mixed_scan_generation"]));
+  expect(ledger.entries.filter(e => e.blocking).map(e => e.code)).toEqual(expect.arrayContaining(["missing_scan_inventory", "missing_scan_artifact"]));
+  expect(ledger.entries.some(e => e.code === "no_observed_api_connections")).toBe(false);
 });

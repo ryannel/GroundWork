@@ -103,14 +103,19 @@ export function resolveRelativeTsImport(fromFile: string, specifier: string, fil
 }
 
 export function buildSurfaceIndex(surfaces: readonly SurfaceRecord[]): FileSurfaceIndex {
+  const efSets = new Map<string, SurfaceRecord | null>();
   const byFileLine = new Map<string, SurfaceRecord[]>();
   for (const s of surfaces) {
+    if (s.extractor === "efcore-snapshot" && s.details?.dbset && s.details.context) {
+      const key = JSON.stringify([s.package_root, s.details.context, s.details.dbset]);
+      efSets.set(key, efSets.has(key) ? null : s);
+    }
     if (!s.lines) continue;
     const arr = byFileLine.get(s.file) ?? [];
     arr.push(s);
     byFileLine.set(s.file, arr);
   }
-  return { byFileLine };
+  return { byFileLine, efSets };
 }
 
 export function findSurfaceOnLine(

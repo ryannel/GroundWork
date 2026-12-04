@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { apiObservationRole } from "@groundwork/schema";
 import type { SurfaceRecord } from "@groundwork/schema";
 
 function stripComments(text: string): string {
@@ -85,7 +86,13 @@ export function extractProtoSurfaces(
     }
   }
 
-  return surfaces;
+  return surfaces.map((s) => apiObservationRole(s) === "client_contract" ? {
+    ...s,
+    kind: "outbound_call",
+    facet: "outbound_calls",
+    surface_id: `outbound:gRPC:${s.details?.path}@${relFile}`,
+    details: { ...s.details, client_kind: "protobuf-client-spec" },
+  } : s);
 }
 
 /**

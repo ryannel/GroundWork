@@ -531,6 +531,7 @@ function extractCSharpFromTree(
   const diRegistrations = new Map<string, string[]>();
 
   collectCSharpDiRegistrations(tree.rootNode, diRegistrations);
+  let receiverTypes: Record<string, string> = {};
 
   function walkCsMethodNodes(
     node: Parser.SyntaxNode,
@@ -688,6 +689,12 @@ function extractCSharpFromTree(
           const scannedOutbound = findSurfaceOnLine(surfaceIdx, relFile, lineNum, ["outbound_call"]);
           const scannedTopic = findSurfaceOnLine(surfaceIdx, relFile, lineNum, ["topic"]);
 
+          const efCall = /^(\w+)\.(\w+)\.(Find|Any|All|Count|LongCount|First|FirstOrDefault|Single|SingleOrDefault|ToList|ToArray|ExecuteDelete|ExecuteUpdate)(?:Async)?$/.exec(callee);
+          const efSet = efCall && surfaceIdx.efSets?.get(JSON.stringify([pkgRoot, receiverTypes[efCall[1]!], efCall[2]]));
+          if (efCall && efSet) {
+            out.push({ kind: efCall[3]!.startsWith("Execute") ? "db_write" : "db_read", line: lineNum,
+              target: callee, surface_id: efSet.surface_id });
+          }
           // Static SQL literal extraction (Dapper / ADO.NET / EF FromSqlRaw)
           let emittedSql = false;
           for (const lit of argLiterals) {
@@ -725,11 +732,11 @@ function extractCSharpFromTree(
               target: chan,
               ...(scannedTopic ? { surface_id: scannedTopic.surface_id } : {}),
             });
-          } else if (!emittedSql && isCsDbWriteCall(callee)) {
+          } else if (!efSet && !emittedSql && isCsDbWriteCall(callee)) {
             out.push({ kind: "db_write", line: lineNum, target: callee });
-          } else if (!emittedSql && isCsDbReadCall(callee)) {
+          } else if (!efSet && !emittedSql && isCsDbReadCall(callee)) {
             out.push({ kind: "db_read", line: lineNum, target: callee });
-          } else if (!emittedSql) {
+          } else if (!efSet && !emittedSql) {
             out.push({ kind: "call", line: lineNum, target: callee });
           }
         }
@@ -852,6 +859,15 @@ function extractCSharpFromTree(
               });
 
               const wrapperState: { detected?: { index: number; methodHint?: string } } = {};
+              receiverTypes = { ...diFields };
+              for (const param of paramsNode?.namedChildren ?? []) {
+                const name = param.childForFieldName("name")?.text;
+                if (name) receiverTypes[name] = param.childForFieldName("type")?.text ?? "";
+              }
+              for (const local of body.descendantsOfType(["variable_declarator", "parameter"])) {
+                const name = local.childForFieldName("name")?.text ?? local.namedChildren[0]?.text;
+                if (name) delete receiverTypes[name];
+              }
               const bodyNodes = walkCsMethodNodes(body, symId, methodName, paramNames, wrapperState, 0);
               if (bodyNodes.length > 0) logic[symId] = bodyNodes;
               if (wrapperState.detected) {

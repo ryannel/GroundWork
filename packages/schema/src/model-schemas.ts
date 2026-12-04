@@ -238,6 +238,7 @@ const redFlagAttestationsSchema: AnySchema = {
     properties: {
       code: {
         enum: [
+          "no_observed_callers",
           "isolated_component",
           "disconnected_erd",
           "orphan_table",

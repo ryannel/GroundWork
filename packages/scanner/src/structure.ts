@@ -421,6 +421,9 @@ function detectEntrypoints(pkgDir: string, pkg: PackageRoot, pkgFiles: readonly 
         // ignore invalid package.json
       }
     }
+  } else if (pkg.language === "csharp") {
+    const program = pkgFiles.find(file => /(?:^|\/)Program\.cs$/.test(file));
+    if (program) add({ path: program, name: pkg.name, kind: "binary", command: "dotnet run" });
   } else if (pkg.language === "python") {
     for (const candidate of ["main.py", "app/main.py", "src/main.py"]) {
       if (pkgFiles.includes(candidate)) {

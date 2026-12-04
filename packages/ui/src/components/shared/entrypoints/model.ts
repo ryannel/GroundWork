@@ -7,7 +7,6 @@ import type {
   SchemaDef,
   SpacePayload,
 } from "../../../types";
-import { isServedApiSurface } from "../../../utils/spaceLookup";
 import { buildRichEndpoints, type RichEndpointSpec } from "../ApiReferenceView";
 
 export type EntrypointKind = "http" | "websocket" | "subscription" | "job" | "screen" | "interaction" | "procedure";
@@ -305,11 +304,10 @@ export function buildUnifiedEntrypoints(
   const matchedHandlerIds = new Set<string>();
 
   const matchedSurfaces: readonly ScannedSurface[] = space?.component_code_info?.[comp.id]?.matched_surfaces ?? [];
-  const scannedRoutes = matchedSurfaces.filter(isServedApiSurface);
   const richEndpoints = buildRichEndpoints(
     comp.contracts.interfaces ?? [],
     comp.contracts.schemas ?? [],
-    scannedRoutes,
+    matchedSurfaces,
     comp.component.triage ?? [],
     diffByEntity,
   );

@@ -1,6 +1,8 @@
+import { apiObservationRole } from "@groundwork/schema";
 import type { CrossCheckDiscrepancy, DenominatorCrossCheck, SurfaceRecord } from "@groundwork/schema";
 
 export function normalizeRouteKey(method: string, routePath: string): string {
+  if (routePath.includes("#") && /^(?:GQL|GRAPHQL)/i.test(method)) return `${method.toUpperCase()} ${routePath}`;
   const normalizedPath = routePath
     .trim()
     .split(/[?#]/)[0]!
@@ -14,11 +16,24 @@ export function normalizeRouteKey(method: string, routePath: string): string {
 }
 
 export function crossCheckRoutes(surfaces: readonly SurfaceRecord[]): DenominatorCrossCheck[] {
-  const routes = surfaces.filter((s) => s.kind === "route");
+  const routes = surfaces.filter((s) => {
+    const role = apiObservationRole(s);
+    return s.kind === "route" && role !== "client_contract" && role !== "fixture" && role !== "router_fragment";
+  });
+  const groups = new Map<string, SurfaceRecord[]>();
+  for (const route of routes) {
+    const group = groups.get(route.package_root) ?? [];
+    group.push(route);
+    groups.set(route.package_root, group);
+  }
+  return [...groups].flatMap(([pkg, group]) => crossCheckPackage(pkg, group));
+}
+
+function crossCheckPackage(pkg: string, routes: SurfaceRecord[]): DenominatorCrossCheck[] {
   const specRoutes = routes.filter((s) => s.denominator === "declarative_spec");
   const codeRoutes = routes.filter((s) => s.denominator === "source_heuristic");
 
-  if (specRoutes.length === 0 || codeRoutes.length === 0) {
+  if (specRoutes.length === 0) {
     return [];
   }
 
@@ -86,7 +101,7 @@ export function crossCheckRoutes(surfaces: readonly SurfaceRecord[]): Denominato
   return [
     {
       facet: "interfaces",
-      scope: "repo",
+      scope: `package:${pkg}`,
       spec_count: specByKey.size,
       code_count: codeByKey.size,
       matched,

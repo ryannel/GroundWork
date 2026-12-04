@@ -128,6 +128,10 @@ export const repositoryPinSchema: AnySchema = {
       additionalProperties: false,
       properties: {
         warnings: { type: "array", items: { type: "string" } },
+        issues: { type: "array", items: { type: "object", additionalProperties: false,
+          required: ["code", "package_root", "file", "message"],
+          properties: { line: { type: "integer", minimum: 1 }, code: { type: "string" }, package_root: { type: "string" }, file: { type: "string" }, message: { type: "string" } },
+        } },
         tree_sitter_errors: { type: "array", items: { type: "string" } },
         skipped_large_files: { type: "array", items: { type: "string" } },
         parse_errors: { type: "array", items: { type: "string" } },
