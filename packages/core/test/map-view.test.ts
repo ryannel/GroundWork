@@ -160,4 +160,70 @@ describe("workspace map read model", () => {
       { id: "domain:price", name: "Price", parent: "domain:backbone", purpose: "Pricing and tax" },
     ]);
   });
+
+  it("returns rich indexed entity details for components, stores, and systems", () => {
+    const root = newWorkspace();
+    seedTopology(root, 2, 2);
+    const db = new DatabaseSync(path.join(root, ".groundwork", "index.db"));
+    try {
+      db.prepare(`INSERT INTO entities
+        (id,kind,name,system_id,component_id,summary,file_path,payload_json)
+        VALUES (?,?,?,?,?,?,?,?)`).run(
+        "endpoint:component-0-0/get-prices",
+        "endpoint",
+        "GET /api/v1/prices/{id}",
+        "system:system-0",
+        "service:component-0-0",
+        "Fetch price by ID",
+        "contracts.yaml",
+        JSON.stringify({ method: "GET", path: "/prices/{id}", base_path: "/api/v1", interface_kind: "http" }),
+      );
+      db.prepare(`INSERT INTO gaps
+        (layer,id,axis,code,severity,blocking,subject_kind,subject_id,system_id,component_id,message)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`).run(
+        "model_quality",
+        "gap:1",
+        "coverage",
+        "unmodeled_connection",
+        "warning",
+        0,
+        "component",
+        "service:component-0-0",
+        "system:system-0",
+        "service:component-0-0",
+        "Unmodeled HTTP call to Tax Calculator",
+      );
+    } finally {
+      db.close();
+    }
+
+    const store = openSpaceStore(root);
+    try {
+      const compDetail = store.getMapEntityDetail("service:component-0-0");
+      expect(compDetail).toMatchObject({
+        id: "service:component-0-0",
+        kind: "component",
+        component_kind: "service",
+        gaps: 1,
+        endpoints: [
+          expect.objectContaining({ method: "GET", path: "/api/v1/prices/{id}", summary: "Fetch price by ID" }),
+        ],
+        findings: [
+          expect.objectContaining({ code: "unmodeled_connection", severity: "warning", blocking: false }),
+        ],
+      });
+
+      const storeDetail = store.getMapEntityDetail("store:unowned");
+      expect(storeDetail).toMatchObject({
+        id: "store:unowned",
+        kind: "store",
+        records: [expect.objectContaining({ id: "schema:unowned/example", table: "example" })],
+      });
+
+      const sysDetail = store.getMapEntityDetail("system:system-0");
+      expect(sysDetail?.children).toHaveLength(2);
+    } finally {
+      store.close();
+    }
+  });
 });

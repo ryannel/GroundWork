@@ -26,6 +26,111 @@ export interface IndexedQualityOverview {
   readonly quality: { readonly counts: GapLedger["summary"]["by_layer"] };
 }
 
+export interface MapEntityEndpointSummary {
+  readonly id: string;
+  readonly method: string;
+  readonly path: string;
+  readonly name: string;
+  readonly summary: string | null;
+  readonly interface_kind?: string;
+  readonly auth?: string;
+}
+
+export interface MapEntityJobSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly schedule: string | null;
+  readonly summary: string | null;
+}
+
+export interface MapEntitySubscriptionSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly surface: string | null;
+  readonly message: string | null;
+  readonly summary: string | null;
+}
+
+export interface MapEntityScreenSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly route: string | null;
+  readonly kind: string | null;
+}
+
+export interface MapEntityRecordSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly table: string;
+  readonly field_count: number;
+  readonly summary: string | null;
+}
+
+export interface MapEntityMessageSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly surface: string | null;
+  readonly field_count: number;
+  readonly summary: string | null;
+}
+
+export interface MapEntityChildSummary {
+  readonly id: string;
+  readonly kind: "component" | "store" | "topic";
+  readonly component_kind?: string;
+  readonly name: string;
+  readonly summary: string | null;
+  readonly tech?: string;
+}
+
+export interface MapEntityFinding {
+  readonly id: string;
+  readonly severity: string;
+  readonly blocking: boolean;
+  readonly code: string;
+  readonly axis: string;
+  readonly message: string;
+}
+
+export interface MapEntityDetail {
+  readonly id: string;
+  readonly kind: string;
+  readonly component_kind?: string;
+  readonly name: string;
+  readonly summary: string | null;
+  readonly system_id: string | null;
+  readonly domain_id: string | null;
+  readonly tech?: string;
+  readonly team?: string;
+  readonly depth?: string;
+  readonly mapped?: boolean;
+  readonly owner?: string;
+  readonly form?: string;
+  readonly doc_root?: string;
+  readonly organisation?: string;
+  readonly data_classes?: readonly string[];
+  readonly retention?: string;
+  readonly invariants?: readonly string[];
+  readonly zones?: readonly { readonly id: string; readonly name: string; readonly summary: string }[];
+  readonly metrics?: {
+    readonly accounted_pct: number;
+    readonly total_surfaces: number;
+    readonly bound_surfaces: number;
+    readonly handler_count: number;
+    readonly blocking_gaps: number;
+    readonly warning_gaps: number;
+  };
+  readonly endpoints?: readonly MapEntityEndpointSummary[];
+  readonly jobs?: readonly MapEntityJobSummary[];
+  readonly subscriptions?: readonly MapEntitySubscriptionSummary[];
+  readonly screens?: readonly MapEntityScreenSummary[];
+  readonly records?: readonly MapEntityRecordSummary[];
+  readonly messages?: readonly MapEntityMessageSummary[];
+  readonly children?: readonly MapEntityChildSummary[];
+  readonly gaps: number;
+  readonly findings: readonly MapEntityFinding[];
+}
+
 export type SliceName =
   | "graph"
   | "gaps"
@@ -1628,6 +1733,290 @@ export class SpaceStore {
       ) AS gaps
         FROM entities e WHERE e.id = ?
     `).get(id) as { name: string; summary: string | null; gaps: number } | undefined;
+  }
+
+  getMapEntityDetail(id: string): MapEntityDetail | undefined {
+    const row = this.getEntity(id);
+    if (!row) return undefined;
+
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = JSON.parse(row.payload_json) as Record<string, unknown>;
+    } catch {
+      payload = {};
+    }
+
+    const gapRows = this.db.prepare(`
+      SELECT id, severity, blocking, code, axis, message
+        FROM gaps
+       WHERE subject_id = ?
+          OR (? = 'system' AND system_id = ?)
+          OR (? = 'component' AND component_id = ?)
+       ORDER BY blocking DESC,
+                CASE severity WHEN 'error' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END,
+                id
+       LIMIT 50
+    `).all(id, row.kind, id, row.kind, id) as unknown as Array<{
+      id: string;
+      severity: string;
+      blocking: number;
+      code: string;
+      axis: string;
+      message: string;
+    }>;
+
+    const totalGaps = (this.db.prepare(`
+      SELECT COUNT(*) AS c FROM gaps
+       WHERE subject_id = ?
+          OR (? = 'system' AND system_id = ?)
+          OR (? = 'component' AND component_id = ?)
+    `).get(id, row.kind, id, row.kind, id) as { c: number } | undefined)?.c ?? gapRows.length;
+
+    const findings: MapEntityFinding[] = gapRows.map((g) => ({
+      id: g.id,
+      severity: g.severity,
+      blocking: Boolean(g.blocking),
+      code: g.code,
+      axis: g.axis,
+      message: g.message,
+    }));
+
+    let dataClasses: string[] | undefined;
+    if (row.data_classes_json) {
+      try {
+        const parsed = JSON.parse(row.data_classes_json) as unknown;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          dataClasses = parsed.filter((v): v is string => typeof v === "string");
+        }
+      } catch {
+        // ignore malformed JSON
+      }
+    }
+
+    let retention: string | undefined;
+    if (row.retention_json) {
+      try {
+        const parsed = JSON.parse(row.retention_json) as Record<string, unknown>;
+        const parts = [parsed.period, parsed.basis, parsed.mechanism, parsed.summary]
+          .filter((v): v is string => typeof v === "string" && v.length > 0);
+        if (parts.length > 0) retention = parts.join(" · ");
+      } catch {
+        // ignore malformed JSON
+      }
+    }
+
+    const str = (val: unknown): string | undefined => (typeof val === "string" && val.trim().length > 0 ? val.trim() : undefined);
+
+    let metrics: MapEntityDetail["metrics"];
+    let endpoints: MapEntityEndpointSummary[] | undefined;
+    let jobs: MapEntityJobSummary[] | undefined;
+    let subscriptions: MapEntitySubscriptionSummary[] | undefined;
+    let screens: MapEntityScreenSummary[] | undefined;
+    let records: MapEntityRecordSummary[] | undefined;
+    let messages: MapEntityMessageSummary[] | undefined;
+    let children: MapEntityChildSummary[] | undefined;
+    let invariants: string[] | undefined;
+    let zones: { id: string; name: string; summary: string }[] | undefined;
+
+    if (row.kind === "component" || row.kind === "external") {
+      if (row.kind === "component") {
+        const mRow = this.db.prepare(`
+          SELECT total_surfaces, bound_surfaces, triaged_surfaces, deferred_surfaces, handler_count, blocking_gap_count, warning_gap_count
+            FROM component_metrics WHERE component_id = ?
+        `).get(id) as
+          | {
+              total_surfaces: number;
+              bound_surfaces: number;
+              triaged_surfaces: number;
+              deferred_surfaces: number;
+              handler_count: number;
+              blocking_gap_count: number;
+              warning_gap_count: number;
+            }
+          | undefined;
+        if (mRow) {
+          const accounted = mRow.bound_surfaces + mRow.triaged_surfaces + mRow.deferred_surfaces;
+          const pct = mRow.total_surfaces > 0 ? Math.round((accounted / mRow.total_surfaces) * 100) : 100;
+          metrics = {
+            accounted_pct: pct,
+            total_surfaces: mRow.total_surfaces,
+            bound_surfaces: mRow.bound_surfaces,
+            handler_count: mRow.handler_count,
+            blocking_gaps: mRow.blocking_gap_count,
+            warning_gaps: mRow.warning_gap_count,
+          };
+        }
+
+        if (Array.isArray(payload.invariants)) {
+          const list = payload.invariants.filter((v): v is string => typeof v === "string" && v.trim().length > 0);
+          if (list.length > 0) invariants = list;
+        }
+        const orientation = payload.orientation as { zones?: Array<{ id?: string; name?: string; summary?: string }> } | undefined;
+        if (Array.isArray(orientation?.zones) && orientation.zones.length > 0) {
+          zones = orientation.zones
+            .filter((z) => typeof z?.name === "string")
+            .map((z, idx) => ({
+              id: typeof z.id === "string" ? z.id : `zone-${idx}`,
+              name: String(z.name),
+              summary: typeof z.summary === "string" ? z.summary : "",
+            }));
+        }
+      }
+
+      const childEntities = this.db.prepare(`
+        SELECT id, kind, name, summary, payload_json
+          FROM entities
+         WHERE component_id = ? AND kind IN ('endpoint', 'job', 'subscription', 'screen')
+         ORDER BY kind, name
+      `).all(id) as unknown as Array<{ id: string; kind: string; name: string; summary: string | null; payload_json: string }>;
+
+      const epList: MapEntityEndpointSummary[] = [];
+      const jobList: MapEntityJobSummary[] = [];
+      const subList: MapEntitySubscriptionSummary[] = [];
+      const scrList: MapEntityScreenSummary[] = [];
+
+      for (const ce of childEntities) {
+        let p: Record<string, unknown> = {};
+        try {
+          p = JSON.parse(ce.payload_json) as Record<string, unknown>;
+        } catch {
+          p = {};
+        }
+        if (ce.kind === "endpoint") {
+          const basePath = str(p.base_path) ?? "";
+          const rawPath = str(p.path);
+          const fullPath = rawPath ? `${basePath}${rawPath}` : str(p.field) ?? str(p.rpc) ?? ce.name;
+          const ifaceKind = str(p.interface_kind);
+          const method = (
+            str(p.method) ??
+            (str(p.field) ? "GQL" : str(p.rpc) ? "RPC" : ifaceKind === "ws" ? "WS" : "API")
+          ).toUpperCase();
+          epList.push({
+            id: ce.id,
+            method,
+            path: fullPath,
+            name: str(p.name) ?? ce.name,
+            summary: ce.summary,
+            ...(ifaceKind ? { interface_kind: ifaceKind } : {}),
+            ...(str(p.auth) ? { auth: str(p.auth) } : {}),
+          });
+        } else if (ce.kind === "job") {
+          jobList.push({
+            id: ce.id,
+            name: ce.name,
+            schedule: str(p.cron) ?? str(p.every) ?? str(p.trigger) ?? null,
+            summary: ce.summary,
+          });
+        } else if (ce.kind === "subscription") {
+          subList.push({
+            id: ce.id,
+            name: ce.name,
+            surface: str(p.surface) ?? null,
+            message: str(p.message) ?? null,
+            summary: ce.summary,
+          });
+        } else if (ce.kind === "screen") {
+          scrList.push({
+            id: ce.id,
+            name: ce.name,
+            route: str(p.route) ?? null,
+            kind: str(p.kind) ?? null,
+          });
+        }
+      }
+      if (epList.length > 0) endpoints = epList;
+      if (jobList.length > 0) jobs = jobList;
+      if (subList.length > 0) subscriptions = subList;
+      if (scrList.length > 0) screens = scrList;
+    } else if (row.kind === "store") {
+      const rawRecords = Array.isArray(payload.records) ? (payload.records as Array<Record<string, unknown>>) : [];
+      if (rawRecords.length > 0) {
+        records = rawRecords.map((rec) => {
+          const recId = str(rec.id) ?? "";
+          const table = str(rec.table) ?? recId.split("/").pop() ?? recId;
+          const fields = Array.isArray(rec.fields) ? rec.fields.length : 0;
+          return {
+            id: recId,
+            name: str(rec.name) ?? table,
+            table,
+            field_count: fields,
+            summary: str(rec.summary) ?? null,
+          };
+        });
+      }
+    } else if (row.kind === "topic") {
+      const rawMessages = Array.isArray(payload.messages) ? (payload.messages as Array<Record<string, unknown>>) : [];
+      if (rawMessages.length > 0) {
+        messages = rawMessages.map((msg) => {
+          const msgId = str(msg.id) ?? "";
+          const slug = msgId.split("/").pop() ?? msgId;
+          const schema = msg.schema as { fields?: unknown[] } | undefined;
+          return {
+            id: msgId,
+            name: str(msg.name) ?? slug,
+            surface: str(msg.surface) ?? null,
+            field_count: Array.isArray(schema?.fields) ? schema.fields.length : 0,
+            summary: str(msg.summary) ?? null,
+          };
+        });
+      }
+    } else if (row.kind === "system") {
+      const sysChildren = this.db.prepare(`
+        SELECT id, kind, component_kind, name, summary, payload_json ->> '$.tech' AS tech
+          FROM entities
+         WHERE system_id = ? AND kind IN ('component', 'store', 'topic')
+         ORDER BY CASE kind WHEN 'component' THEN 0 WHEN 'store' THEN 1 ELSE 2 END, name
+      `).all(id) as unknown as Array<{
+        id: string;
+        kind: "component" | "store" | "topic";
+        component_kind: string | null;
+        name: string;
+        summary: string | null;
+        tech: string | null;
+      }>;
+      if (sysChildren.length > 0) {
+        children = sysChildren.map((c) => ({
+          id: c.id,
+          kind: c.kind,
+          ...(c.component_kind ? { component_kind: c.component_kind } : {}),
+          name: c.name,
+          summary: c.summary,
+          ...(c.tech ? { tech: c.tech } : {}),
+        }));
+      }
+    }
+
+    return {
+      id: row.id,
+      kind: row.kind,
+      ...(row.component_kind ? { component_kind: row.component_kind } : {}),
+      name: row.name,
+      summary: row.summary,
+      system_id: row.system_id,
+      domain_id: row.domain_id,
+      ...(str(payload.tech) ? { tech: str(payload.tech) } : {}),
+      ...(row.team_id ? { team: row.team_id } : {}),
+      ...(row.depth ? { depth: row.depth } : {}),
+      ...(typeof payload.mapped === "boolean" ? { mapped: payload.mapped } : {}),
+      ...(row.kind === "store" || row.kind === "topic" ? { owner: str(payload.owner) ?? row.component_id ?? undefined } : {}),
+      ...(str(payload.form) ? { form: str(payload.form) } : {}),
+      ...(str(payload.doc_root) ? { doc_root: str(payload.doc_root) } : {}),
+      ...(str(payload.organisation) ? { organisation: str(payload.organisation) } : {}),
+      ...(dataClasses ? { data_classes: dataClasses } : {}),
+      ...(retention ? { retention } : {}),
+      ...(invariants ? { invariants } : {}),
+      ...(zones ? { zones } : {}),
+      ...(metrics ? { metrics } : {}),
+      ...(endpoints ? { endpoints } : {}),
+      ...(jobs ? { jobs } : {}),
+      ...(subscriptions ? { subscriptions } : {}),
+      ...(screens ? { screens } : {}),
+      ...(records ? { records } : {}),
+      ...(messages ? { messages } : {}),
+      ...(children ? { children } : {}),
+      gaps: totalGaps,
+      findings,
+    };
   }
 
   listEntities(filter?: {

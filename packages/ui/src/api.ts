@@ -64,10 +64,115 @@ export function fetchMap(
   return requestJson<import("@groundwork/schema").MapView>(`/api/map?${params}`, signal);
 }
 
+export interface MapEntityEndpointSummary {
+  readonly id: string;
+  readonly method: string;
+  readonly path: string;
+  readonly name: string;
+  readonly summary: string | null;
+  readonly interface_kind?: string;
+  readonly auth?: string;
+}
+
+export interface MapEntityJobSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly schedule: string | null;
+  readonly summary: string | null;
+}
+
+export interface MapEntitySubscriptionSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly surface: string | null;
+  readonly message: string | null;
+  readonly summary: string | null;
+}
+
+export interface MapEntityScreenSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly route: string | null;
+  readonly kind: string | null;
+}
+
+export interface MapEntityRecordSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly table: string;
+  readonly field_count: number;
+  readonly summary: string | null;
+}
+
+export interface MapEntityMessageSummary {
+  readonly id: string;
+  readonly name: string;
+  readonly surface: string | null;
+  readonly field_count: number;
+  readonly summary: string | null;
+}
+
+export interface MapEntityChildSummary {
+  readonly id: string;
+  readonly kind: "component" | "store" | "topic";
+  readonly component_kind?: string;
+  readonly name: string;
+  readonly summary: string | null;
+  readonly tech?: string;
+}
+
+export interface MapEntityFinding {
+  readonly id: string;
+  readonly severity: string;
+  readonly blocking: boolean;
+  readonly code: string;
+  readonly axis: string;
+  readonly message: string;
+}
+
+export interface MapEntityDetail {
+  readonly id: string;
+  readonly kind: string;
+  readonly component_kind?: string;
+  readonly name: string;
+  readonly summary: string | null;
+  readonly system_id: string | null;
+  readonly domain_id: string | null;
+  readonly tech?: string;
+  readonly team?: string;
+  readonly depth?: string;
+  readonly mapped?: boolean;
+  readonly owner?: string;
+  readonly form?: string;
+  readonly doc_root?: string;
+  readonly organisation?: string;
+  readonly data_classes?: readonly string[];
+  readonly retention?: string;
+  readonly invariants?: readonly string[];
+  readonly zones?: readonly { readonly id: string; readonly name: string; readonly summary: string }[];
+  readonly metrics?: {
+    readonly accounted_pct: number;
+    readonly total_surfaces: number;
+    readonly bound_surfaces: number;
+    readonly handler_count: number;
+    readonly blocking_gaps: number;
+    readonly warning_gaps: number;
+  };
+  readonly endpoints?: readonly MapEntityEndpointSummary[];
+  readonly jobs?: readonly MapEntityJobSummary[];
+  readonly subscriptions?: readonly MapEntitySubscriptionSummary[];
+  readonly screens?: readonly MapEntityScreenSummary[];
+  readonly records?: readonly MapEntityRecordSummary[];
+  readonly messages?: readonly MapEntityMessageSummary[];
+  readonly children?: readonly MapEntityChildSummary[];
+  readonly gaps: number;
+  readonly findings: readonly MapEntityFinding[];
+}
+
 export function fetchMapEntity(ws: string, project: string | undefined, id: string, signal: AbortSignal) {
   const params = spaceQuery(ws, project);
   params.set("id", id);
-  return requestJson<{ name: string; summary: string | null; gaps: number }>(`/api/map/entity?${params}`, signal);
+  return requestJson<MapEntityDetail>(`/api/map/entity?${params}`, signal);
 }
 
 export interface IndexedSearchHit {

@@ -830,8 +830,8 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 400, { error: "Missing workspace or entity ID" });
           return;
         }
-        const summary = getStoreForSpaceDir(space).getEntitySummary(id);
-        sendJson(res, summary ? 200 : 404, summary ?? { error: "Entity not found" });
+        const detail = getStoreForSpaceDir(space).getMapEntityDetail(id);
+        sendJson(res, detail ? 200 : 404, detail ?? { error: "Entity not found" });
         return;
       }
 

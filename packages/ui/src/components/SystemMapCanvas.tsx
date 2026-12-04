@@ -32,6 +32,7 @@ import {
   type CanvasComponent, type CanvasStore, type CanvasSystem, type CanvasTopic, type DockedInfraItem,
 } from "../utils/mapGrouping";
 import { computeMapSpotlight, edgeSelectionId } from "../utils/mapSpotlight";
+import { placeEdgeLabel, roundedCornerRadius, type LabelObstacle } from "../utils/mapEdgeLabels";
 import { getStoreTables } from "../utils/spaceLookup";
 import { buildRichEndpoints } from "./shared/ApiReferenceView";
 import { InteractiveViewport, type ContentBounds, type MinimapItem, type ViewportFocusTarget } from "./shared/InteractiveViewport";
@@ -39,7 +40,7 @@ import { InteractiveViewport, type ContentBounds, type MinimapItem, type Viewpor
 const elk = new ELK({ workerFactory: () => new ElkWorker() });
 
 /** Convert an orthogonal ELK polyline into a smooth rounded-corner SVG path. */
-function roundedPolylinePath(points: readonly { x: number; y: number }[], radius = 12): string {
+function roundedPolylinePath(points: readonly { x: number; y: number }[]): string {
   if (points.length === 0) return "";
   if (points.length === 1) return `M ${points[0]!.x} ${points[0]!.y}`;
   if (points.length === 2) return `M ${points[0]!.x} ${points[0]!.y} L ${points[1]!.x} ${points[1]!.y}`;
@@ -55,11 +56,11 @@ function roundedPolylinePath(points: readonly { x: number; y: number }[], radius
     const v2y = next.y - curr.y;
     const len1 = Math.hypot(v1x, v1y);
     const len2 = Math.hypot(v2x, v2y);
-    if (len1 < 0.5 || len2 < 0.5) {
+    const r = roundedCornerRadius(len1, len2);
+    if (r === 0) {
       parts.push(`L ${curr.x} ${curr.y}`);
       continue;
     }
-    const r = Math.min(radius, len1 / 2, len2 / 2);
     const startX = curr.x - (v1x / len1) * r;
     const startY = curr.y - (v1y / len1) * r;
     const endX = curr.x + (v2x / len2) * r;
@@ -104,6 +105,34 @@ interface PositionedNode {
   readonly height: number;
   readonly meta: GraphNodeMeta;
   readonly isContainer?: boolean;
+}
+
+function containerHeaderHeight(n: PositionedNode): number {
+  if (n.meta.isDomain) return (n.meta.domainDepth ?? 0) > 0 ? 36 : 40;
+  return n.meta.isUnit && n.meta.docked?.length ? 64 : 46;
+}
+
+interface PositionedLabel extends LabelObstacle {
+  readonly text: string;
+}
+
+function EdgePill({ label, fill, stroke, strokeWidth, textColor }: {
+  label: PositionedLabel;
+  fill: string;
+  stroke: string;
+  strokeWidth: number;
+  textColor: string;
+}) {
+  const { x, y, width, height, text } = label;
+  return (
+    <g transform={`translate(${x}, ${y})`}>
+      <rect x={-width / 2} y={-height / 2} width={width} height={height} rx={height / 2}
+        fill={fill} stroke={stroke} strokeWidth={strokeWidth} />
+      <text textAnchor="middle" dominantBaseline="central" fontSize={10} fontWeight={700} fill={textColor}>
+        {text}
+      </text>
+    </g>
+  );
 }
 
 interface PositionedEdge {
@@ -1483,71 +1512,6 @@ export function SystemMapCanvas({
     };
   }, [visibleModel]);
 
-  const edgeBadgePositions = useMemo(() => {
-    const placed: Array<{ x: number; y: number; w: number }> = [];
-    const posById = new Map<string, { x: number; y: number }>();
-
-    for (const edge of routedEdges) {
-      if ((edge.count ?? 1) <= 1 || edge.points.length < 2) continue;
-      // Pick the longest segment of the polyline so the pill sits on a clean straight run
-      let bestA = edge.points[0]!;
-      let bestB = edge.points[1]!;
-      let bestLen = -1;
-      for (let i = 0; i < edge.points.length - 1; i++) {
-        const a = edge.points[i]!;
-        const b = edge.points[i + 1]!;
-        const len = Math.hypot(b.x - a.x, b.y - a.y);
-        if (len > bestLen) {
-          bestLen = len;
-          bestA = a;
-          bestB = b;
-        }
-      }
-      const dx = bestB.x - bestA.x;
-      const dy = bestB.y - bestA.y;
-      const segLen = Math.max(1, Math.hypot(dx, dy));
-      const ux = dx / segLen;
-      const uy = dy / segLen;
-      const px = -uy;
-      const py = ux;
-
-      const baseX = (bestA.x + bestB.x) / 2;
-      const baseY = (bestA.y + bestB.y) / 2;
-      const w = Math.max(28, String(edge.count).length * 7 + 12);
-
-      const collides = (cx: number, cy: number) =>
-        placed.some((p) => Math.abs(cx - p.x) < (w + p.w) / 2 + 4 && Math.abs(cy - p.y) < 22);
-
-      let x = baseX;
-      let y = baseY;
-      if (collides(x, y)) {
-        const offsets = [
-          [26, 0],
-          [-26, 0],
-          [52, 0],
-          [-52, 0],
-          [0, 22],
-          [0, -22],
-          [26, 22],
-          [-26, -22],
-        ];
-        for (const [along, perp] of offsets) {
-          const cx = baseX + ux * along! + px * perp!;
-          const cy = baseY + uy * along! + py * perp!;
-          if (!collides(cx, cy)) {
-            x = cx;
-            y = cy;
-            break;
-          }
-        }
-      }
-
-      placed.push({ x, y, w });
-      posById.set(edge.id, { x, y });
-    }
-    return posById;
-  }, [routedEdges]);
-
   // Resolve docked stores/topics/libraries to their owning visible node so 1-Hop and Spotlight work on docked chips
   const effectiveSelectedId = useMemo(() => {
     if (!selectedId) return null;
@@ -1675,24 +1639,40 @@ export function SystemMapCanvas({
   );
   const hoverSpotlightSet = spotlight.nodeSpotlightSet;
 
-  // Precompute geometry & styling per edge once per layout (never during pan/zoom/hover)
-  const preparedEdges = useMemo(
-    () =>
-      routedEdges.map((edge) => {
-        const edgeSelId = edgeSelectionId(edge);
-        const style = edgeColor(edge.kind);
-        const d = roundedPolylinePath(edge.points, 12);
-        const badgePos = edgeBadgePositions.get(edge.id);
-        const midIdx = Math.floor(edge.points.length / 2);
-        const pA = edge.points[midIdx - 1] ?? edge.points[0]!;
-        const pB = edge.points[midIdx] ?? edge.points[edge.points.length - 1]!;
-        const midX = badgePos?.x ?? (pA.x + pB.x) / 2;
-        const midY = badgePos?.y ?? (pA.y + pB.y) / 2;
-        return { edge, edgeSelId, style, d, midX, midY };
-      }),
-    [routedEdges, edgeBadgePositions],
-  );
+  // Compute labels against the settled layout, not on every animation, pan or hover frame.
+  const preparedEdges = useMemo(() => {
+    const nodeObstacles = nodes.map((node) => ({
+      x: node.x,
+      y: node.y,
+      width: node.width,
+      height: node.isContainer ? containerHeaderHeight(node) : node.height,
+    }));
+    const countObstacles = [...nodeObstacles];
+    return routedEdges.map((edge) => {
+      const count = edge.count ?? 1;
+      const countText = String(count);
+      const countSize = { width: Math.max(28, countText.length * 7 + 12), height: 18 };
+      const countPoint = count > 1 ? placeEdgeLabel(edge.points, countSize, countObstacles) : undefined;
+      const countLabel = countPoint && { ...countPoint, ...countSize, text: countText };
+      if (countLabel) {
+        countObstacles.push({
+          x: countLabel.x - countLabel.width / 2,
+          y: countLabel.y - countLabel.height / 2,
+          width: countLabel.width,
+          height: countLabel.height,
+        });
+      }
 
+      // Hover spotlights a single edge, so its wider label only needs to avoid the nodes.
+      const inspectText = count > 1 ? `${count} · Inspect` : "Inspect";
+      const inspectSize = { width: Math.max(58, inspectText.length * 6.5 + 16), height: 20 };
+      const inspectPoint = placeEdgeLabel(edge.points, inspectSize, nodeObstacles);
+      const inspectLabel = inspectPoint && { ...inspectPoint, ...inspectSize, text: inspectText };
+      return { edge, edgeSelId: edgeSelectionId(edge), style: edgeColor(edge.kind), d: roundedPolylinePath(edge.points), countLabel, inspectLabel };
+    });
+  }, [nodes, routedEdges]);
+
+  const labelsReady = displayNodes === nodes;
   const containerNodes = useMemo(() => displayNodes.filter((n) => n.isContainer), [displayNodes]);
   const leafNodes = useMemo(() => displayNodes.filter((n) => !n.isContainer), [displayNodes]);
 
@@ -2275,7 +2255,7 @@ export function SystemMapCanvas({
                 const isUnit = Boolean(n.meta.isUnit);
                 const isRecentToggle = recentToggledId === n.id;
                 const isEntering = enteringNodeIds.has(n.id);
-                const headerH = isSubDomain ? 36 : isDomain ? 40 : isUnit && n.meta.docked?.length ? 64 : 46;
+                const headerH = containerHeaderHeight(n);
                 return (
                   <g key={n.id} opacity={isEntering ? enteringNodeOpacity : 1}>
                     <rect
@@ -2446,18 +2426,15 @@ export function SystemMapCanvas({
             {(() => {
               const overlayEdges: Array<{
                 edge: PositionedEdge;
-                edgeSelId: string;
                 isEdgeSelected: boolean;
                 isEdgeHovered: boolean;
                 style: ReturnType<typeof edgeColor>;
                 d: string;
-                midX: number;
-                midY: number;
-                showCountBadge: boolean;
-                showInspectPill: boolean;
+                countLabel?: PositionedLabel;
+                inspectLabel?: PositionedLabel;
               }> = [];
 
-              const baseLayer = preparedEdges.map(({ edge, edgeSelId, style, d, midX, midY }) => {
+              const baseLayer = preparedEdges.map(({ edge, edgeSelId, style, d, countLabel, inspectLabel }) => {
                 const isEdgeSelected = selectedId === edgeSelId;
                 const isEdgeHovered = hoveredEdgeId === edgeSelId;
                 const isSpotlightEdge = spotlight.focusEdgeId === edgeSelId;
@@ -2469,21 +2446,17 @@ export function SystemMapCanvas({
                 const searchDimmed = searchMatchIds !== null && !(searchMatchIds.has(edge.from) || searchMatchIds.has(edge.to));
                 const dimmed = egoDimmed || passiveDimmed || searchDimmed;
                 const isActiveEdge = isSpotlightEdge && !dimmed;
-                const showCountBadge = (edge.count ?? 1) > 1 && edge.points.length >= 2 && (!isCompactLod || isIncident);
-                const showInspectPill = isEdgeHovered && isSpotlightEdge && edge.points.length >= 2 && !dimmed;
+                const visibleCountLabel = labelsReady && (!isCompactLod || isIncident) ? countLabel : undefined;
 
                 if (isActiveEdge) {
                   overlayEdges.push({
                     edge,
-                    edgeSelId,
                     isEdgeSelected,
                     isEdgeHovered,
                     style,
                     d,
-                    midX,
-                    midY,
-                    showCountBadge,
-                    showInspectPill,
+                    countLabel: visibleCountLabel,
+                    inspectLabel: labelsReady && isEdgeHovered ? inspectLabel : undefined,
                   });
                 }
 
@@ -2511,33 +2484,10 @@ export function SystemMapCanvas({
                       opacity={isActiveEdge ? 0 : dimmed ? 0.09 : isIncident ? 1 : 0.42}
                       markerEnd={style.marker}
                     />
-                    {showCountBadge && !dimmed && !isActiveEdge && (() => {
-                      const countStr = String(edge.count);
-                      const badgeW = Math.max(28, countStr.length * 7 + 12);
-                      return (
-                        <g transform={`translate(${midX}, ${midY})`}>
-                          <rect
-                            x={-badgeW / 2}
-                            y={-9}
-                            width={badgeW}
-                            height={18}
-                            rx={9}
-                            fill="var(--surface)"
-                            stroke={style.stroke}
-                            strokeWidth={1.25}
-                          />
-                          <text
-                            textAnchor="middle"
-                            dominantBaseline="central"
-                            fontSize={10}
-                            fontWeight={700}
-                            fill={style.stroke}
-                          >
-                            {edge.count}
-                          </text>
-                        </g>
-                      );
-                    })()}
+                    {visibleCountLabel && !dimmed && !isActiveEdge && (
+                      <EdgePill label={visibleCountLabel} fill="var(--surface)" stroke={style.stroke}
+                        strokeWidth={1.25} textColor={style.stroke} />
+                    )}
                   </g>
                 );
               });
@@ -2547,7 +2497,7 @@ export function SystemMapCanvas({
                   {baseLayer}
                   {overlayEdges.length > 0 && (
                     <g style={{ pointerEvents: "none" }}>
-                      {overlayEdges.map(({ edge, isEdgeSelected, isEdgeHovered, style, d, midX, midY, showCountBadge, showInspectPill }) => (
+                      {overlayEdges.map(({ edge, isEdgeSelected, isEdgeHovered, style, d, countLabel, inspectLabel }) => (
                         <g key={`overlay-${edge.id}`}>
                           <path
                             d={d}
@@ -2569,59 +2519,14 @@ export function SystemMapCanvas({
                             opacity={1}
                             markerEnd={style.hoverMarker}
                           />
-                          {showInspectPill ? (() => {
-                            const label = (edge.count ?? 1) > 1 ? `${edge.count} · Inspect` : "Inspect";
-                            const pillW = Math.max(58, label.length * 6.5 + 16);
-                            return (
-                              <g transform={`translate(${midX}, ${midY})`}>
-                                <rect
-                                  x={-pillW / 2}
-                                  y={-10}
-                                  width={pillW}
-                                  height={20}
-                                  rx={10}
-                                  fill={style.hoverStroke}
-                                  stroke="var(--surface)"
-                                  strokeWidth={1.5}
-                                />
-                                <text
-                                  textAnchor="middle"
-                                  dominantBaseline="central"
-                                  fontSize={10}
-                                  fontWeight={700}
-                                  fill="#ffffff"
-                                >
-                                  {label}
-                                </text>
-                              </g>
-                            );
-                          })() : showCountBadge && (() => {
-                            const countStr = String(edge.count);
-                            const badgeW = Math.max(28, countStr.length * 7 + 12);
-                            return (
-                              <g transform={`translate(${midX}, ${midY})`}>
-                                <rect
-                                  x={-badgeW / 2}
-                                  y={-9}
-                                  width={badgeW}
-                                  height={18}
-                                  rx={9}
-                                  fill={isEdgeSelected ? style.hoverStroke : "var(--surface)"}
-                                  stroke={style.hoverStroke}
-                                  strokeWidth={isEdgeSelected ? 2 : 1.25}
-                                />
-                                <text
-                                  textAnchor="middle"
-                                  dominantBaseline="central"
-                                  fontSize={10}
-                                  fontWeight={700}
-                                  fill={isEdgeSelected ? "#ffffff" : style.hoverStroke}
-                                >
-                                  {edge.count}
-                                </text>
-                              </g>
-                            );
-                          })()}
+                          {inspectLabel ? (
+                            <EdgePill label={inspectLabel} fill={style.hoverStroke} stroke="var(--surface)"
+                              strokeWidth={1.5} textColor="#ffffff" />
+                          ) : countLabel && (
+                            <EdgePill label={countLabel} fill={isEdgeSelected ? style.hoverStroke : "var(--surface)"}
+                              stroke={style.hoverStroke} strokeWidth={isEdgeSelected ? 2 : 1.25}
+                              textColor={isEdgeSelected ? "#ffffff" : style.hoverStroke} />
+                          )}
                         </g>
                       ))}
                     </g>
