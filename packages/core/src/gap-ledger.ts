@@ -54,6 +54,7 @@ export function classifyGapTier(code: GapCode, axis: GapAxis): GapResolutionTier
     case "skipped_large_source_file":
     case "incomplete_file_walk":
     case "invalid_api_spec":
+    case "unparsed_config_urls":
     case "missing_scan_artifact":
     case "missing_scan_inventory":
     case "spec_parse_error":
@@ -95,6 +96,7 @@ export function classifyGapTier(code: GapCode, axis: GapAxis): GapResolutionTier
       return "agent_populate";
 
     // Tier 3: Possible-but-rare red flags (agent must fix OR clear with verified_exception attestation)
+    case "no_observed_callers":
     case "isolated_component":
     case "disconnected_erd":
     case "orphan_table":
@@ -146,6 +148,7 @@ export function classifyGapBlocking(
     case "skipped_large_source_file":
     case "incomplete_file_walk":
     case "invalid_api_spec":
+    case "unparsed_config_urls":
     case "missing_scan_artifact":
     case "missing_scan_inventory":
     case "spec_parse_error":
@@ -165,6 +168,7 @@ export function classifyGapBlocking(
         : { severity: "warning", blocking: false };
 
     // Tier 3: Possible-but-rare red flags — blocking until fixed or cleared via verified_exception attestation
+    case "no_observed_callers":
     case "isolated_component":
     case "disconnected_erd":
     case "orphan_table":
@@ -193,7 +197,6 @@ export function classifyGapBlocking(
     case "only_dynamic_api_calls":
     case "unassessed_invariants":
     case "missing_component_purpose":
-    case "no_observed_callers":
     case "endpoint_cites_router_mount":
     case "unknown_table_fields":
     case "empty_api_spec":
@@ -263,10 +266,13 @@ function addToBucket(
 /** The work needed to resolve a finding is independent of whether it blocks a check. */
 export function qualityLayer(entry: GapEntry): QualityLayer {
   switch (entry.code) {
-    case "spec_parse_error": case "invalid_api_spec": case "missing_scan_artifact":
+    case "spec_parse_error": case "invalid_api_spec": case "unparsed_config_urls":
+    case "missing_scan_artifact":
     case "missing_scan_inventory": case "incomplete_file_walk": case "tree_sitter_load_failed":
     case "skipped_large_source_file": case "sparse_checkout_suspected":
       return "scanner_error";
+    case "only_dynamic_api_calls":
+      return entry.blocking ? "scanner_error" : "warning";
     case "empty_table_schema":
       return entry.axis === "scanner" ? "scanner_error" : "maintenance";
     case "unassessed_invariants": case "missing_component_purpose": case "mechanical_component_does":
@@ -916,6 +922,7 @@ export function buildSpaceGapLedger(args: {
   // Precompute graph degree & read/write/publish/consume sets
   const connectedIds = new Set<string>();
   const servicesWithCallers = new Set<string>();
+  const outboundApiCallers = new Set<string>();
   const outboundRuntimeByComp = new Set<string>();
   const storeReaders = new Set<string>();
   const storeWriters = new Set<string>();
@@ -924,10 +931,19 @@ export function buildSpaceGapLedger(args: {
   const touchedSchemas = new Set<string>();
 
   for (const edge of index.edges) {
-    if (edge.kind === "call" && edge.from !== edge.to) servicesWithCallers.add(edge.to);
+    if ((edge.kind === "call" || edge.kind === "observed") && edge.from !== edge.to) {
+      servicesWithCallers.add(edge.to);
+      outboundApiCallers.add(edge.from);
+    }
     connectedIds.add(edge.from);
     connectedIds.add(edge.to);
-    if (edge.kind === "call" || edge.kind === "read" || edge.kind === "write" || edge.kind === "publish") {
+    if (
+      edge.kind === "call" ||
+      edge.kind === "observed" ||
+      edge.kind === "read" ||
+      edge.kind === "write" ||
+      edge.kind === "publish"
+    ) {
       outboundRuntimeByComp.add(edge.from);
     }
     if (edge.kind === "read") {
@@ -1473,10 +1489,10 @@ export function buildSpaceGapLedger(args: {
         if (routes.length && !servicesWithCallers.has(comp.id) && !isRedFlagAttested(compAtts, "no_observed_callers")) {
           entries.push({
             id: `gap:no_observed_callers:${comp.id}`, code: "no_observed_callers",
-            axis: "coverage", severity: "warning", blocking: false, tier: "advisory",
+            axis: "coverage", severity: "error", blocking: true, tier: "red_flag_clearance",
             message: `Service '${comp.id}' has ${routes.length} runtime route observation(s) and no incoming API call from another component in the workspace graph. ${coverage}`,
             subject: { system_id: sys.id, component_id: comp.id, entity_id: comp.id, repo_key: compEvidence.evidence_key },
-            remediation: { kind: "manual_review", summary: "Inspect client call sites, gateway routing, external consumers and caller scan coverage. Record a source-backed caller or document a verified exception with the evidence checked.", autofixable: false },
+            remediation: { kind: "manual_review", summary: "Inspect client call sites, GitOps/config wiring, gateway routing, external consumers and caller scan coverage. Record a source-backed caller or document a verified exception with the evidence checked.", autofixable: false },
           });
         }
         if (!hasApi && !hasBackground) {
@@ -1608,6 +1624,22 @@ export function buildSpaceGapLedger(args: {
     }
   }
 
+  // Map (repoKey, pkgRoot) -> component IDs so scanner issues can check whether config/GitOps wiring resolved dynamic calls
+  const compsByRepoPkg = new Map<string, string[]>();
+  for (const sys of model.systems) {
+    for (const comp of sys.components) {
+      const ev = bindings.byComponent.get(comp.id)?.evidence;
+      const rk = ev?.evidence_key ?? comp.component.home;
+      if (!rk) continue;
+      const pkg = ev?.package_structure?.package_root ?? ev?.package_root?.path ?? ".";
+      for (const key of [`${rk}|${pkg}`, `${rk}|*`]) {
+        const list = compsByRepoPkg.get(key) ?? [];
+        if (!list.includes(comp.id)) list.push(comp.id);
+        compsByRepoPkg.set(key, list);
+      }
+    }
+  }
+
   // 8e. Evidence-level Scanner Error checks (Tier 1)
   for (const [repoKey, ev] of Object.entries(model.evidence)) {
     const surfaces = ev.inventory?.surfaces ?? [];
@@ -1615,13 +1647,30 @@ export function buildSpaceGapLedger(args: {
     const diag = ev.repository.diagnostics;
 
     for (const issue of diag?.issues ?? []) {
-      const incomplete = issue.code === "incomplete_file_walk" || issue.code === "invalid_api_spec";
+      const matchedComps =
+        compsByRepoPkg.get(`${repoKey}|${issue.package_root}`) ??
+        compsByRepoPkg.get(`${repoKey}|*`) ??
+        [];
+      const resolvedDynamicViaGraph =
+        issue.code === "only_dynamic_api_calls" &&
+        matchedComps.some((cid) => outboundApiCallers.has(cid));
+      const isScannerError =
+        issue.code === "incomplete_file_walk" ||
+        issue.code === "invalid_api_spec" ||
+        issue.code === "unparsed_config_urls" ||
+        (issue.code === "only_dynamic_api_calls" && !resolvedDynamicViaGraph);
       entries.push({
         id: `gap:${issue.code}:${repoKey}:${issue.package_root}:${issue.file}${issue.line ? "#L" + issue.line : ""}`,
-        code: issue.code, axis: "scanner", severity: incomplete ? "error" : "warning",
-        blocking: incomplete, tier: incomplete ? "scanner_error" : "advisory",
-        message: `${issue.message} (${repoKey}:${issue.file})`,
-        subject: { repo_key: repoKey, entity_id: `repo:${repoKey}:${issue.package_root}` },
+        code: issue.code, axis: "scanner", severity: isScannerError ? "error" : "warning",
+        blocking: isScannerError, tier: isScannerError ? "scanner_error" : "advisory",
+        message: resolvedDynamicViaGraph
+          ? `${issue.message} (${repoKey}:${issue.file}) — partially or fully resolved via config/GitOps wiring.`
+          : `${issue.message} (${repoKey}:${issue.file})`,
+        subject: {
+          repo_key: repoKey,
+          ...(matchedComps.length === 1 ? { component_id: matchedComps[0] } : {}),
+          entity_id: `repo:${repoKey}:${issue.package_root}`,
+        },
         remediation: { kind: "rescan", summary: `Inspect ${issue.file} and rerun the scanner after correcting the source or extractor.`, autofixable: false },
       });
     }

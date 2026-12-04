@@ -12,8 +12,8 @@ const IGNORED_URL_HOST_RX =
 const SERVICE_CONFIG_KEY_RX =
   /(?:service|client|api|endpoint|baseurl|base_url|baseaddress|host|url|uri|downstream|upstream|gateway|facade|backend|proxy|target|subgraph|router)/i;
 
-const NON_SERVICE_CONFIG_KEY_RX =
-  /(?:schema|swagger|openapi|cors|origin|allowedorigin|redirect|callback|logout|authority|issuer|jwks|metadata|telemetry|otlp|sentry|datadog|appinsights|instrumentation|logging|serilog|license|homepage|repository|docs|documentation|health|liveness|readiness)/i;
+export const NON_SERVICE_CONFIG_KEY_RX =
+  /(?:schema|swagger|openapi|cors|origin|allowedorigin|redirect|callback|logout|authority|issuer|jwks|metadata|telemetry|otlp|otel|sentry|datadog|appinsights|instrumentation|logging|serilog|license|homepage|repository|docs|documentation|health|liveness|readiness|elastic_apm|apm_api)/i;
 
 function flattenObject(
   node: unknown,
@@ -299,30 +299,43 @@ export function enrichSurfacesWithConfig(
   });
 }
 
-function inferTargetServiceFromUrlAndKey(url: URL, configKey: string): string | undefined {
-  // 1. Check first meaningful path segment (e.g. https://gpe.volvocars.biz/product-configuration-facade/v1)
+const GENERIC_HOST_FIRST_LABEL_RX =
+  /^(?:www|api|gateway|gw|gpe|dev|staging|stage|qa|test|prod|internal|external|federated-graph|cce|apim|ingress|proxy|edge|portal|app|web|cdn|static|auth|login|id|sso)$/i;
+
+export function inferTargetServiceFromUrlAndKey(url: URL, configKey: string): string | undefined {
+  const host = url.hostname.toLowerCase();
+  const hostLabels = host.split(".");
+  const firstLabel = hostLabels[0];
+
+  // 1. Direct Kubernetes / internal service hostname (bare name like `cpam-facade` or `*.svc.cluster.local` / `*.svc`)
+  const isBareK8sHost = hostLabels.length === 1;
+  const isClusterSvcHost = host.endsWith(".svc.cluster.local") || host.endsWith(".svc");
+  if ((isBareK8sHost || isClusterSvcHost) && firstLabel && /^[a-z0-9][a-z0-9-]{2,}$/i.test(firstLabel)) {
+    return firstLabel;
+  }
+
+  // 2. Shared gateway / ingress domain: first meaningful path segment often names the target service
+  //    (e.g. https://federated-graph.weu-prod.ecpaz.volvocars.biz/cpam-facade/cpam -> cpam-facade)
   const pathSegs = url.pathname
     .replace(/\/(?:swagger|openapi|api-docs)(?:\/.*)?$/i, "")
     .split("/")
     .filter(Boolean);
   for (const seg of pathSegs) {
-    if (/^(?:api|v\d+|graphql|rest|public|private|internal|health|metrics)$/i.test(seg)) continue;
+    if (/^(?:api|v\d+|graphql|rest|public|private|internal|health|metrics|service|services)$/i.test(seg)) continue;
     if (/^[a-z0-9][a-z0-9-]{2,}$/i.test(seg)) return seg.toLowerCase();
     break;
   }
 
-  // 2. Check Kubernetes-style or internal service subdomain (e.g. http://price-core.price.svc.cluster.local)
-  const hostLabels = url.hostname.split(".");
-  const firstLabel = hostLabels[0];
+  // 3. Dedicated service subdomain (e.g. https://price-core.weu-prod.ecpaz.volvocars.biz)
   if (
     firstLabel &&
     /^[a-z0-9][a-z0-9-]{2,}$/i.test(firstLabel) &&
-    !/^(?:www|api|gateway|gw|gpe|dev|staging|stage|qa|test|prod|internal|external)$/i.test(firstLabel)
+    !GENERIC_HOST_FIRST_LABEL_RX.test(firstLabel)
   ) {
-    return firstLabel.toLowerCase();
+    return firstLabel;
   }
 
-  // 3. Fallback: extract meaningful service name from config key (e.g. services.product-configuration-facade.baseUrl)
+  // 4. Fallback: extract meaningful service name from config key (e.g. services.product-configuration-facade.baseUrl)
   const keyParts = configKey.split(".").filter(Boolean);
   for (let i = keyParts.length - 1; i >= 0; i--) {
     const part = keyParts[i]!;

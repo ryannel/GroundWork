@@ -289,3 +289,84 @@ it("distinguishes an explicitly empty table, a reference, and a declared field",
   expect(tables.find(s => s.details?.table === "quoted")?.details).toMatchObject({ source_declares_columns: true, columns: ["invoice-id"] });
   expect(result.inventory.surfaces.some(s => s.file === ".pnp.cjs")).toBe(false);
 });
+
+it("extracts Helm release and K8s ConfigMap URLs with source/target services, filters telemetry noise, and flags unparsed YAML URLs", async () => {
+  const root = makeTempRepo({
+    "helm-releases/environmental-dgs/weu-production.yaml": `
+image:
+  repository: ghcr.io/volvo-cars/graphql-federation/environmental-dgs
+config:
+  CPAM_API: https://federated-graph.weu-prod.ecpaz.volvocars.biz/cpam-facade/cpam
+  OTEL_EXPORTER_OTLP_ENDPOINT: https://otel.internal.volvocars.biz
+  SENTRY_DSN: https://sentry.io/12345
+`,
+    "azure/car-spec-adapter/base/config.yaml": `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: car-spec-adapter-config
+data:
+  CPAM_API: http://cpam-facade/cpam
+  ELASTIC_APM_SERVER_URL: https://apm.internal.volvocars.biz
+`,
+    "deploy/overlay/dev/env.yaml": `
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: ORDER_STATUS_TRACKING_API_BASE_PATH
+    value: https://cds-om-ost-service-api.weu-dev.ecpaz.volvocars.biz
+- op: add
+  path: /spec/template/spec/containers/0/env/-
+  value:
+    name: OTEL_EXPORTER_OTLP_ENDPOINT
+    value: http://observability-receiver.observability.svc.cluster.local:4318
+`,
+    "deployments/broken-service/config.yaml": `
+config:
+  BROKEN_API_URL: https://target-svc.weu-prod.volvocars.biz/api
+  bad_indent: [unclosed
+`,
+  });
+
+  const result = await scanRepository(root);
+  const outbounds = result.inventory.surfaces.filter((s) => s.kind === "outbound_call");
+
+  // Helm release URL extracted with source_service and gateway-path target_service
+  const helmHit = outbounds.find((s) => s.file === "helm-releases/environmental-dgs/weu-production.yaml");
+  expect(helmHit).toBeDefined();
+  expect(helmHit?.extractor).toBe("helm-release-url");
+  expect(helmHit?.details).toMatchObject({
+    source_service: "environmental-dgs",
+    target_service: "cpam-facade",
+    config_key: "CPAM_API",
+  });
+
+  // K8s ConfigMap bare hostname (`http://cpam-facade/cpam`) resolves target_service to `cpam-facade`, NOT `cpam`
+  const k8sHit = outbounds.find((s) => s.file === "azure/car-spec-adapter/base/config.yaml");
+  expect(k8sHit).toBeDefined();
+  expect(k8sHit?.details).toMatchObject({
+    source_service: "car-spec-adapter",
+    target_service: "cpam-facade",
+    config_key: "CPAM_API",
+  });
+
+  // Kustomize JSON-6902 patch array extracts env service URLs and ignores observability-receiver
+  const patchHit = outbounds.find((s) => s.file === "deploy/overlay/dev/env.yaml");
+  expect(patchHit).toBeDefined();
+  expect(patchHit?.details).toMatchObject({
+    target_service: "cds-om-ost-service-api",
+    config_key: "ORDER_STATUS_TRACKING_API_BASE_PATH",
+  });
+
+  // Telemetry / APM noise keys are filtered out
+  expect(outbounds.some((s) => /OTEL|SENTRY|ELASTIC_APM/i.test(String(s.details?.config_key ?? "")))).toBe(false);
+
+  // Malformed YAML with service URLs triggers scanner self-check issue `unparsed_config_urls`
+  const issues = result.repository.diagnostics?.issues ?? [];
+  expect(issues).toContainEqual(
+    expect.objectContaining({
+      code: "unparsed_config_urls",
+      file: "deployments/broken-service/config.yaml",
+    }),
+  );
+});

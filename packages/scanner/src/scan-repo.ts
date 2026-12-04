@@ -26,6 +26,7 @@ import { buildCallGraphEvidence } from "./call-graph.js";
 import { buildCiteAnchors } from "./cite-anchors.js";
 import { crossCheckRoutes } from "./cross-check.js";
 import { extractDeclarativeSurfaces } from "./declarative.js";
+import { detectUnparsedConfigUrlFiles } from "./declarative-k8s.js";
 import {
   buildRepoConfigIndex,
   resolveSpringChannels,
@@ -39,7 +40,7 @@ import { buildScreenBlueprints } from "./screens.js";
 import { buildStructureEvidence } from "./structure.js";
 import { ensureTreeSitterLanguages } from "./tree-sitter.js";
 
-export const SCANNER_VERSION = "0.6.0-quality-layers";
+export const SCANNER_VERSION = "0.6.1-gitops-wiring";
 
 export interface ScanResult {
   readonly repository: RepositoryPin;
@@ -256,7 +257,15 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
   const declarative = extractDeclarativeSurfaces(absRepo, allFiles, package_roots, (file, pkg, empty) => {
     issues.push({ code: empty ? "empty_api_spec" : "invalid_api_spec", package_root: pkg, file, message: empty ? "API specification contains no operations or document content." : "API specification could not be parsed as a JSON or YAML object. Check its syntax and rescan." });
   });
-  const configUrls = extractConfigServiceUrlSurfaces(absRepo, allFiles, package_roots);
+  const declarativeOutboundKeys = new Set(
+    declarative
+      .filter((s) => s.kind === "outbound_call")
+      .map((s) => `${s.file}|${String(s.details?.host ?? "")}|${String(s.details?.path ?? "")}`),
+  );
+  const configUrls = extractConfigServiceUrlSurfaces(absRepo, allFiles, package_roots).filter(
+    (s) => !declarativeOutboundKeys.has(`${s.file}|${String(s.details?.host ?? "")}|${String(s.details?.path ?? "")}`),
+  );
+  issues.push(...detectUnparsedConfigUrlFiles(absRepo, allFiles, package_roots, [...declarative, ...configUrls]));
   const heuristics = extractHeuristicSurfaces(absRepo, allFiles, package_roots, readFileCached);
   const configIndex = buildRepoConfigIndex(absRepo, allFiles);
   const enriched = enrichSurfacesWithConfig([...declarative, ...configUrls, ...heuristics], configIndex);

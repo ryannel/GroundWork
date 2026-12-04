@@ -63,7 +63,7 @@ export interface WorkspaceMemberRef {
 }
 
 export interface ScanIssue {
-  readonly code: "no_observed_inbound_api" | "no_observed_outbound_api" | "only_dynamic_api_calls" | "unresolved_router_mount" | "invalid_api_spec" | "empty_api_spec" | "unresolved_message_channel" | "incomplete_file_walk" | "partial_ast_coverage";
+  readonly code: "no_observed_inbound_api" | "no_observed_outbound_api" | "only_dynamic_api_calls" | "unresolved_router_mount" | "invalid_api_spec" | "empty_api_spec" | "unresolved_message_channel" | "incomplete_file_walk" | "partial_ast_coverage" | "unparsed_config_urls";
   readonly package_root: string;
   readonly file: string;
   readonly line?: number;

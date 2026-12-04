@@ -1250,6 +1250,199 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
     }
   }
 
+  // Pass 3b: Corroborated Runtime-Configured & GitOps Cross-Service Edge Resolution
+  // Resolves service-level `observed` edges when a component has runtime outbound HTTP call
+  // evidence AND a same-repo or GitOps config URL unambiguously targets another workspace service.
+  {
+    const CONFIG_EDGE_EXTRACTORS = new Set([
+      "k8s-config-url",
+      "k8s-env-url",
+      "helm-release-url",
+      "config-service-url",
+      "appsettings-http-client",
+      "spring-config-http-client",
+    ]);
+    const GENERIC_PATH_DIRS = new Set([
+      "azure", "aws", "gcp", "k8s", "kubernetes", "helm", "helm-releases", "helm-envs", "helm-base",
+      "releases", "overlays", "base", "environments", "envs", "charts", "templates", "config", "configs",
+      "deployments", "services", "apps", "manifests", "clusters", "namespaces", "shared", "common",
+      "weu-prod", "weu-production", "weu-dev", "weu-development", "weu-qa", "weu-staging", "weu-stage",
+      "prod", "production", "staging", "stage", "dev", "development", "qa", "test", "local", "ecp",
+    ]);
+    const GENERIC_HOST_PREFIXES = new Set([
+      "www", "api", "gateway", "gw", "gpe", "dev", "staging", "stage", "qa", "test", "prod",
+      "internal", "external", "federated-graph", "cce", "apim", "ingress", "proxy", "edge",
+      "portal", "app", "web", "cdn", "static", "auth", "login", "id", "sso",
+    ]);
+
+    type CompRef = { readonly comp: LoadedComponent; readonly sys: LoadedSystem };
+    const exactSlugMap = new Map<string, CompRef[]>();
+    const suffixSlugMap = new Map<string, CompRef[]>();
+    const addKey = (map: Map<string, CompRef[]>, key: string, ref: CompRef): void => {
+      const norm = key.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+      if (norm.length < 3 || GENERIC_PATH_DIRS.has(norm) || GENERIC_HOST_PREFIXES.has(norm)) return;
+      const list = map.get(norm) ?? [];
+      if (!list.some((x) => x.comp.id === ref.comp.id)) list.push(ref);
+      map.set(norm, list);
+    };
+
+    const compsWithRuntimeOutbound = new Set<string>();
+    for (const e of edges) {
+      if (e.kind === "call") compsWithRuntimeOutbound.add(e.from);
+    }
+
+    for (const sys of model.systems) {
+      for (const comp of sys.components) {
+        if (comp.component.kind === "module") continue;
+        const ref: CompRef = { comp, sys };
+        addKey(exactSlugMap, comp.slug, ref);
+        if (comp.component.home) addKey(exactSlugMap, comp.component.home, ref);
+
+        // Suffix aliases: e.g. `cce-car-spec-adapter` -> `car-spec-adapter`
+        const dashIdx = comp.slug.indexOf("-");
+        if (dashIdx > 0 && dashIdx <= 6) {
+          const stripped = comp.slug.slice(dashIdx + 1);
+          if (stripped.length >= 4) addKey(suffixSlugMap, stripped, ref);
+        }
+
+        const resolved = bindings.byComponent.get(comp.id)?.evidence;
+        const hasRuntimeCall = (resolved?.surfaces ?? []).some(
+          (s) =>
+            s.kind === "outbound_call" &&
+            s.denominator === "source_heuristic" &&
+            !isDeclarationOnlyOutbound(s),
+        );
+        if (hasRuntimeCall) compsWithRuntimeOutbound.add(comp.id);
+
+        // Monorepo package roots (e.g. `dgs/environmental` -> `environmental-dgs` and `environmental`)
+        const pkgRoots = resolved?.evidence?.repository?.package_roots ?? [];
+        for (const pr of pkgRoots) {
+          const p = pr.path.replace(/\\/g, "/").replace(/^\.\//, "");
+          if (!p || p === ".") continue;
+          const segs = p.split("/").filter(Boolean);
+          const leaf = segs[segs.length - 1]!;
+          if (segs.length === 2 && segs[0]!.length <= 6 && leaf.length >= 3) {
+            addKey(suffixSlugMap, `${leaf}-${segs[0]!}`, ref);
+            addKey(suffixSlugMap, `${segs[0]!}-${leaf}`, ref);
+          }
+          if (leaf.length >= 4) addKey(suffixSlugMap, leaf, ref);
+        }
+      }
+    }
+
+    const resolveCompRef = (rawSlug: string | undefined, preferSystemId?: string): CompRef | undefined => {
+      if (!rawSlug) return undefined;
+      const norm = rawSlug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+      if (norm.length < 3 || GENERIC_PATH_DIRS.has(norm) || GENERIC_HOST_PREFIXES.has(norm)) return undefined;
+      const pick = (list: CompRef[] | undefined): CompRef | undefined => {
+        if (!list || list.length === 0) return undefined;
+        if (list.length === 1) return list[0];
+        if (preferSystemId) {
+          const inSys = list.filter((x) => x.sys.id === preferSystemId);
+          if (inSys.length === 1) return inSys[0];
+        }
+        return undefined;
+      };
+      return pick(exactSlugMap.get(norm)) ?? pick(suffixSlugMap.get(norm));
+    };
+
+    const inferSourceFromFilePath = (relFile: string): string | undefined => {
+      const parts = relFile.replace(/\\/g, "/").split("/");
+      for (let i = parts.length - 2; i >= 0; i--) {
+        const seg = parts[i]!.toLowerCase();
+        if (GENERIC_PATH_DIRS.has(seg) || /^(?:weu|neu|eus|wus|ap|cn)-[a-z0-9-]+$/.test(seg)) continue;
+        if (seg.length >= 3) return seg;
+      }
+      return undefined;
+    };
+
+    const extractTargetCandidates = (d: Record<string, unknown>): string[] => {
+      const out: string[] = [];
+      const push = (v: unknown) => {
+        if (typeof v === "string" && v.trim().length >= 3) out.push(v.trim().toLowerCase());
+      };
+      const host = typeof d.host === "string" ? d.host.split(":")[0]!.toLowerCase() : "";
+      const hostLabels = host ? host.split(".") : [];
+      const isBareOrSvc = hostLabels.length === 1 || host.endsWith(".svc.cluster.local") || host.endsWith(".svc");
+      if (isBareOrSvc && hostLabels[0]) push(hostLabels[0]);
+      push(d.target_service);
+      if (typeof d.path === "string") {
+        const segs = d.path.split("/").filter(Boolean);
+        for (const seg of segs) {
+          if (/^(?:api|v\d+|graphql|rest|public|private|internal|health|metrics|service|services)$/i.test(seg)) continue;
+          push(seg);
+          break;
+        }
+      }
+      if (!isBareOrSvc && hostLabels[0] && !GENERIC_HOST_PREFIXES.has(hostLabels[0])) {
+        push(hostLabels[0]);
+      }
+      return out;
+    };
+
+    const seenConfigEdges = new Set<string>();
+    for (const sys of model.systems) {
+      for (const comp of sys.components) {
+        const resolved = bindings.byComponent.get(comp.id)?.evidence;
+        const configOutbounds = (resolved?.surfaces ?? []).filter(
+          (s) => s.kind === "outbound_call" && CONFIG_EDGE_EXTRACTORS.has(s.extractor),
+        );
+        if (configOutbounds.length === 0) continue;
+
+        const isModule = comp.component.kind === "module";
+        for (const s of configOutbounds) {
+          const d = (s.details ?? {}) as Record<string, unknown>;
+          let callerRef: CompRef | undefined;
+          if (!isModule) {
+            callerRef = { comp, sys };
+          } else {
+            const srcSlug =
+              (typeof d.source_service === "string" && d.source_service) ||
+              inferSourceFromFilePath(s.file);
+            callerRef = resolveCompRef(srcSlug, sys.id);
+          }
+          if (!callerRef) continue;
+          if (!compsWithRuntimeOutbound.has(callerRef.comp.id)) continue;
+
+          let targetRef: CompRef | undefined;
+          for (const cand of extractTargetCandidates(d)) {
+            const hit = resolveCompRef(cand, callerRef.sys.id);
+            if (hit && hit.comp.id !== callerRef.comp.id) {
+              targetRef = hit;
+              break;
+            }
+          }
+          if (!targetRef) continue;
+
+          const pairKey = `${callerRef.comp.id}|${targetRef.comp.id}`;
+          if (modeledCallTargets.has(pairKey) || seenConfigEdges.has(pairKey)) continue;
+
+          const callerTriage = callerRef.comp.component.triage ?? [];
+          const isTriaged = callerTriage.some(
+            (r) =>
+              r.disposition !== "deferred" &&
+              (matchesTriagePattern(s.surface_id, r.surface) ||
+                matchesTriagePattern(`observed:${targetRef!.comp.slug}`, r.surface)),
+          );
+          if (isTriaged) continue;
+
+          seenConfigEdges.add(pairKey);
+          const cfgKey = String(d.config_key ?? s.symbol ?? "config");
+          const srcRepo = comp.component.home ?? comp.slug;
+          edges.push({
+            from: callerRef.comp.id,
+            from_system: callerRef.sys.id,
+            to: targetRef.comp.id,
+            to_system: targetRef.sys.id,
+            kind: "observed",
+            via: s.surface_id,
+            label: `${cfgKey} (${srcRepo}:${s.file})`,
+          });
+        }
+      }
+    }
+  }
+
   return {
     model,
     byId,

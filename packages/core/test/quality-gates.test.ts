@@ -543,6 +543,87 @@ messages:
     expect(isolatedIds).toContain("service:price-data-management");
     expect(isolatedIds).toContain("service:product-configuration-facade");
   });
+
+  it("resolves corroborated GitOps config wiring into observed caller edges and enforces blocking gates for uncalled services and unresolved dynamic calls", async () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-gitops-wiring-"));
+    tmpDirs.push(ws);
+
+    writeFiles(ws, {
+      "workspace.yaml": `schema_version: 1
+id: gitops-demo
+name: GitOps Demo
+repos:
+  cpam-facade:
+    path: ./repos/cpam-facade
+  car-spec-adapter:
+    path: ./repos/car-spec-adapter
+  orphan-api:
+    path: ./repos/orphan-api
+  cce-gitops:
+    path: ./repos/cce-gitops
+`,
+      "domains.yaml": `domains:\n  - id: domain:commerce\n    name: Commerce\n`,
+      "systems/cce/system.yaml": `id: cce
+name: CCE
+purpose: Car Configurator
+domain: domain:commerce
+mapped: true
+homes:
+  cpam-facade:
+    repo: cpam-facade
+  car-spec-adapter:
+    repo: car-spec-adapter
+  orphan-api:
+    repo: orphan-api
+  cce-gitops:
+    repo: cce-gitops
+`,
+      "systems/cce/components/cpam-facade/component.yaml": `id: cpam-facade\nname: CPAM Facade\nkind: service\ndepth: module-boundary\ndoes: Facade over CPAM.\nhome: cpam-facade\n`,
+      "systems/cce/components/cce-car-spec-adapter/component.yaml": `id: cce-car-spec-adapter\nname: Car Spec Adapter\nkind: service\ndepth: module-boundary\ndoes: Adapts car specs.\nhome: car-spec-adapter\n`,
+      "systems/cce/components/orphan-api/component.yaml": `id: orphan-api\nname: Orphan API\nkind: service\ndepth: module-boundary\ndoes: Uncalled service with dynamic calls.\nhome: orphan-api\n`,
+      "systems/cce/components/cce-gitops/component.yaml": `id: cce-gitops\nname: CCE GitOps\nkind: module\ndepth: module-boundary\ndoes: GitOps deployment manifests.\nhome: cce-gitops\n`,
+      // Source repos
+      "repos/cpam-facade/package.json": '{"name":"cpam-facade","dependencies":{"express":"4"}}',
+      "repos/cpam-facade/index.js": 'import express from "express"; const app = express(); app.get("/cpam/v1/specs", (req, res) => res.json({}));',
+      "repos/car-spec-adapter/package.json": '{"name":"car-spec-adapter","dependencies":{"express":"4"}}',
+      "repos/car-spec-adapter/index.js": 'export async function load(baseUrl) { return fetch(baseUrl); }',
+      "repos/orphan-api/package.json": '{"name":"orphan-api","dependencies":{"express":"4"}}',
+      "repos/orphan-api/index.js": 'import express from "express";\nconst app = express();\napp.get("/orphan/health", (req, res) => res.json({}));\nexport async function call(targetUrl) {\n  return fetch(targetUrl);\n}\n',
+      "repos/cce-gitops/azure/car-spec-adapter/base/config.yaml": `apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: car-spec-adapter-config\ndata:\n  CPAM_API: http://cpam-facade/cpam\n`,
+    });
+
+    const { scanRepository } = await import("@groundwork/scanner");
+    for (const repo of ["cpam-facade", "car-spec-adapter", "orphan-api", "cce-gitops"]) {
+      await scanRepository(path.join(ws, "repos", repo), { outDir: path.join(ws, "evidence", repo) });
+    }
+
+    const { index, ledger } = evaluateWorkspace(ws);
+
+    // 1. GitOps wiring resolves service:cce-car-spec-adapter -> service:cpam-facade as an observed edge
+    const cpamCallers = index.callersOf("service:cpam-facade");
+    expect(cpamCallers).toContainEqual(
+      expect.objectContaining({
+        from: "service:cce-car-spec-adapter",
+        to: "service:cpam-facade",
+        kind: "observed",
+      }),
+    );
+
+    // 2. cpam-facade has no `no_observed_callers` gap now that its caller is observed
+    expect(ledger.entries.some((e) => e.code === "no_observed_callers" && e.subject.component_id === "service:cpam-facade")).toBe(false);
+
+    // 3. car-spec-adapter's `only_dynamic_api_calls` is downgraded to non-blocking because GitOps resolved its target
+    const adapterDyn = ledger.entries.find((e) => e.code === "only_dynamic_api_calls" && e.subject.repo_key === "car-spec-adapter");
+    expect(adapterDyn?.blocking).toBe(false);
+
+    // 4. orphan-api (runtime route, 0 callers) gets a BLOCKING Tier 3 `no_observed_callers` red flag
+    const orphanNoCallers = ledger.entries.find((e) => e.code === "no_observed_callers" && e.subject.component_id === "service:orphan-api");
+    expect(orphanNoCallers).toMatchObject({ blocking: true, severity: "error", tier: "red_flag_clearance" });
+
+    // 5. orphan-api (only dynamic calls, 0 resolved edges) gets a BLOCKING Tier 1 `only_dynamic_api_calls` scanner error
+    const orphanDyn = ledger.entries.find((e) => e.code === "only_dynamic_api_calls" && e.subject.repo_key === "orphan-api");
+    expect(orphanDyn).toMatchObject({ blocking: true, severity: "error", tier: "scanner_error" });
+  });
 });
 
 it("distinguishes a disconnected service, a scheduled worker and an unreadable or mixed scan", async () => {
