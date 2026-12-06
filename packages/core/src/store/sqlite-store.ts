@@ -483,6 +483,8 @@ const TOP_LEVEL_IGNORED_DIRS = new Set([
   ".groundwork",
   "node_modules",
   "plans",
+  "initiatives",
+  "capabilities",
 ]);
 
 interface FileStatEntry {

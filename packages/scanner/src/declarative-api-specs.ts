@@ -10,6 +10,75 @@ function stripComments(text: string): string {
 }
 
 /**
+ * Checks ancestor `.csproj` files (up to 4 levels up) for `<Protobuf Include="..." GrpcServices="..." />`
+ * referencing this `.proto` file. Returns `"client"` if all matching entries declare `GrpcServices="Client"`,
+ * `"none"` if all declare `GrpcServices="None"`, or `"server"` / `undefined` otherwise.
+ */
+function detectCsprojProtobufRole(absFile: string): "client" | "none" | "server" | undefined {
+  const fileName = path.basename(absFile).toLowerCase();
+  const normAbs = absFile.replace(/\\/g, "/").toLowerCase();
+  let dir = path.dirname(absFile);
+  let sawClient = false;
+  let sawServer = false;
+  let sawNone = false;
+
+  for (let depth = 0; depth < 5; depth++) {
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(dir);
+    } catch {
+      break;
+    }
+    for (const entry of entries) {
+      if (!entry.toLowerCase().endsWith(".csproj")) continue;
+      let text: string;
+      try {
+        text = fs.readFileSync(path.join(dir, entry), "utf8");
+      } catch {
+        continue;
+      }
+      const protoRx = /<Protobuf\b([^>]*?)(?:\/>|>([\s\S]*?)<\/Protobuf>)/gi;
+      let pm: RegExpExecArray | null;
+      while ((pm = protoRx.exec(text)) !== null) {
+        const attrs = pm[1] ?? "";
+        const body = pm[2] ?? "";
+        const inc = attrs.match(/\bInclude\s*=\s*["']([^"']+)["']/i)?.[1];
+        if (!inc) continue;
+        const normInc = inc.replace(/\\/g, "/").toLowerCase().replace(/^\.\//, "");
+        const matches =
+          normInc === fileName ||
+          normInc.endsWith(`/${fileName}`) ||
+          normAbs.endsWith(`/${normInc}`);
+        if (!matches) continue;
+
+        const grpcServices = (
+          attrs.match(/\bGrpcServices\s*=\s*["']([^"']+)["']/i)?.[1] ??
+          body.match(/<GrpcServices>\s*([^<]+?)\s*<\/GrpcServices>/i)?.[1] ??
+          ""
+        ).trim().toLowerCase();
+
+        if (grpcServices === "client") {
+          sawClient = true;
+        } else if (grpcServices === "none") {
+          sawNone = true;
+        } else if (grpcServices === "server" || grpcServices === "both" || grpcServices === "") {
+          sawServer = true;
+        }
+      }
+    }
+    if (sawServer || sawClient || sawNone) break;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+
+  if (sawServer) return "server";
+  if (sawClient) return "client";
+  if (sawNone) return "none";
+  return undefined;
+}
+
+/**
  * Extracts gRPC service RPC methods from `.proto` files as deterministic `route` surfaces.
  */
 export function extractProtoSurfaces(
@@ -17,6 +86,9 @@ export function extractProtoSurfaces(
   relFile: string,
   pkgRoot: string,
 ): SurfaceRecord[] {
+  const csprojRole = detectCsprojProtobufRole(absFile);
+  if (csprojRole === "none") return [];
+
   let raw: string;
   try {
     raw = fs.readFileSync(absFile, "utf8");
@@ -86,7 +158,7 @@ export function extractProtoSurfaces(
     }
   }
 
-  return surfaces.map((s) => apiObservationRole(s) === "client_contract" ? {
+  return surfaces.map((s) => (csprojRole === "client" || apiObservationRole(s) === "client_contract") ? {
     ...s,
     kind: "outbound_call",
     facet: "outbound_calls",

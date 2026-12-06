@@ -26,6 +26,7 @@ interface Slot {
 const WORKER_PATH = fileURLToPath(new URL("./index-workspace-worker.ts", import.meta.url));
 const EDIT_DEBOUNCE_MS = 250;
 const MAX_ATTEMPTS = 3;
+const NON_MAP_DIRS = ["plans/", "initiatives/", "capabilities/"] as const;
 
 function isInside(dir: string, file: string): boolean {
   const relative = path.relative(dir, file);
@@ -68,7 +69,7 @@ export class WorkspaceIndexer {
     for (const slot of this.slots.values()) {
       if (!workspaceIncludesFile(slot.space, file)) continue;
       const relative = path.relative(slot.space.spaceDir, file).split(path.sep).join("/");
-      if (relative.startsWith("plans/")) continue;
+      if (NON_MAP_DIRS.some((prefix) => relative.startsWith(prefix))) continue;
       slot.paths.add(relative);
       slot.pending = true;
       slot.attempts = 0;

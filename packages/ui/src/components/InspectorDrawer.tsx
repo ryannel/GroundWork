@@ -513,8 +513,7 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
     <aside className="inspector">
       <div className="inspector-header">
         <div>
-          <div className="mono" style={{ color: "var(--accent)", marginBottom: 3 }}>{selectedId}</div>
-          <div style={{ fontWeight: 700, fontSize: 16 }}>{title}</div>
+          <div style={{ fontWeight: 700, fontSize: 16 }} title={selectedId}>{title}</div>
         </div>
         <button className="icon-btn" onClick={onClose} title="Close inspector">
           <X size={16} />
@@ -572,10 +571,8 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
               </p>
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 10 }}>
                 {comp?.component.tech && <span className="badge">{comp.component.tech}</span>}
-                {compComplete && <span className="badge indigo">depth: {compComplete.depth}</span>}
-                {compComplete && <span className="badge emerald">accounted: {compComplete.accounted_pct}%</span>}
                 {sys?.system.team && <span className="badge">{sys.system.team}</span>}
-                {sys && !sys.system.mapped && <span className="badge amber">mapped: false (stub)</span>}
+                {sys && !sys.system.mapped && <span className="badge amber">External / unmapped system</span>}
                 {store && <span className="badge teal">{storeTables.length} {storeTables.length === 1 ? "table" : "tables"}</span>}
                 {store && store.owner === "unknown" && <span className="badge amber">owner: unknown</span>}
                 {store && store.owner !== "unknown" && (
@@ -599,13 +596,13 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
               <div className="section-card">
                 <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
                   <div className="section-title" style={{ margin: 0 }}>
-                    API Surfaces ({endpointSummary.displayCount})
+                    APIs ({endpointSummary.displayCount})
                   </div>
                   <button
                     type="button"
                     className="entity-link"
                     style={{ fontSize: 11, padding: "2px 7px" }}
-                    onClick={() => setTab("contracts")}
+                    onClick={() => setTab(comp ? "flows" : "contracts")}
                   >
                     Browse all →
                   </button>
@@ -619,7 +616,7 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
                       style={{ fontSize: 11.5, padding: "3px 8px" }}
                       onClick={() =>
                         onOpenFullView(selectedId, {
-                          tab: comp ? "api" : undefined,
+                          tab: comp ? "entrypoints" : undefined,
                           endpoint: g.endpoints[0]?.key,
                         })
                       }

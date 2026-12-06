@@ -12,6 +12,14 @@ import type {
 } from "@groundwork/schema";
 import type { SpaceIndex } from "./index-builder.js";
 import type { LoadedComponent, LoadedSystem, RepoEvidence, SpaceModel, SpaceProblem } from "./model.js";
+import { isLicenseBoilerplate } from "@groundwork/scanner";
+
+function sanitizeDocSummary(raw?: string): string | undefined {
+  if (!raw) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || isLicenseBoilerplate(trimmed)) return undefined;
+  return trimmed;
+}
 
 export interface ResolvedComponentEvidence {
   readonly home_repo?: string;
@@ -495,8 +503,11 @@ export function buildOrientBrief(
   const modules = (pkgStruct?.modules ?? []).slice(0, 24).map((m) => {
     const assigned = zones.find((z) => z.paths.some((zp) => pathMatchesModule(zp, m.path)));
     const sc = surfaceCounts.get(m.path);
+    const cleanModDoc = sanitizeDocSummary(m.doc_summary);
+    const { doc_summary: _rawDoc, ...restMod } = m;
     return {
-      ...m,
+      ...restMod,
+      ...(cleanModDoc ? { doc_summary: cleanModDoc } : {}),
       ...(sc ? { surfaces: sc } : {}),
       ...(assigned ? { assigned_zone: assigned.id } : {}),
     };
@@ -532,7 +543,7 @@ export function buildOrientBrief(
       total_loc: pkgStruct?.total_loc ?? 0,
     },
     ...(resolved.web_url ? { web_url: resolved.web_url } : {}),
-    ...(pkgStruct?.doc_summary ? { doc_summary: pkgStruct.doc_summary } : {}),
+    ...(sanitizeDocSummary(pkgStruct?.doc_summary) ? { doc_summary: sanitizeDocSummary(pkgStruct?.doc_summary) } : {}),
     entrypoints: pkgStruct?.entrypoints ?? [],
     workspace_harnesses: resolved.workspace_harnesses.slice(0, 12),
     flags: pkgStruct?.flags ?? [],

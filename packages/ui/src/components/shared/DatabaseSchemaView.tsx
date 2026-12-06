@@ -24,11 +24,14 @@ export interface DbTableSpec {
   readonly file?: string;
   readonly columns: readonly DbColumnSpec[];
   readonly hasPlanChange: boolean;
+  readonly diffKind?: "added" | "modified" | "removed";
 }
 
-function formatTableSource(source: DbTableSpec["source"]): string {
-  if (source === "merged") return "modeled + sql-ddl";
-  return source === "authored" ? "modeled" : "scanned sql-ddl";
+function dbDiffMeta(kind?: "added" | "modified" | "removed"): { label: string; cls: string; bg: string } | null {
+  if (kind === "added") return { label: "+ Added", cls: "emerald", bg: "var(--emerald-soft)" };
+  if (kind === "modified") return { label: "~ Updated", cls: "amber", bg: "var(--amber-soft)" };
+  if (kind === "removed") return { label: "- Removed", cls: "rose", bg: "var(--rose-soft)" };
+  return null;
 }
 
 interface PositionedTable {
@@ -54,6 +57,7 @@ interface Props {
   selectedTableName?: string;
   onSelectTable: (tableName: string) => void;
   onInspectTable?: (tableName: string) => void;
+  diffByEntity?: ReadonlyMap<string, "added" | "modified" | "removed">;
 }
 
 function normalizeTableKey(name: string): string {
@@ -89,7 +93,10 @@ export function DatabaseSchemaView({
   selectedTableName,
   onSelectTable,
   onInspectTable,
+  diffByEntity,
 }: Props) {
+  const getTableDiffKind = (t: DbTableSpec): "added" | "modified" | "removed" | undefined =>
+    t.diffKind ?? (t.schemaId ? diffByEntity?.get(t.schemaId) : undefined);
   const [query, setQuery] = useState("");
   const [erNodes, setErNodes] = useState<PositionedTable[]>([]);
   const [erEdges, setErEdges] = useState<PositionedFkEdge[]>([]);
@@ -399,6 +406,9 @@ export function DatabaseSchemaView({
               {filteredTables.map((t) => {
                 const isSel = activeTable?.name === t.name;
                 const fkCount = t.columns.filter((c) => Boolean(c.references || c.refTable)).length;
+                const tblDiff = getTableDiffKind(t);
+                const tblDiffInfo = dbDiffMeta(tblDiff);
+                const isRemovedTbl = tblDiff === "removed";
                 return (
                   <button
                     key={t.name}
@@ -408,7 +418,7 @@ export function DatabaseSchemaView({
                       padding: "7px 10px",
                       borderRadius: 7,
                       border: isSel ? "1.5px solid var(--accent)" : "1px solid transparent",
-                      background: isSel ? "var(--accent-soft)" : "transparent",
+                      background: isSel ? "var(--accent-soft)" : isRemovedTbl ? "var(--rose-soft)" : "transparent",
                       cursor: "pointer",
                       display: "flex",
                       justifyContent: "space-between",
@@ -416,11 +426,25 @@ export function DatabaseSchemaView({
                       gap: 6,
                     }}
                   >
-                    <span className="mono" style={{ fontWeight: isSel ? 700 : 500, color: isSel ? "var(--accent)" : "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                    <span
+                      className="mono"
+                      style={{
+                        fontWeight: isSel ? 700 : 500,
+                        color: isRemovedTbl ? "var(--rose-ink)" : isSel ? "var(--accent)" : "var(--text)",
+                        textDecoration: isRemovedTbl ? "line-through" : undefined,
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
                       {t.name}
                     </span>
                     <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
-                      {t.hasPlanChange && <span className="badge emerald">+ plan</span>}
+                      {tblDiffInfo ? (
+                        <span className={`badge ${tblDiffInfo.cls}`}>{tblDiffInfo.label}</span>
+                      ) : t.hasPlanChange ? (
+                        <span className="badge amber">~ Updated</span>
+                      ) : null}
                       {fkCount > 0 && (
                         <span className="badge" title={`${fkCount} foreign keys`}>
                           <Link2 size={10} /> {fkCount}
@@ -450,17 +474,33 @@ export function DatabaseSchemaView({
                   }}
                 >
                   <div>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <Table2 size={16} color="#4f46e5" />
-                      <span className="mono" style={{ fontWeight: 800, fontSize: 16 }}>{activeTable.name}</span>
-                      <span className="badge">{formatTableSource(activeTable.source)}</span>
+                    {(() => {
+                      const activeTblDiff = getTableDiffKind(activeTable);
+                      const activeTblDiffInfo = dbDiffMeta(activeTblDiff);
+                      return (
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <Table2 size={16} color={activeTblDiff === "removed" ? "var(--rose)" : "#4f46e5"} />
+                      <span
+                        className="mono"
+                        style={{
+                          fontWeight: 800,
+                          fontSize: 16,
+                          textDecoration: activeTblDiff === "removed" ? "line-through" : undefined,
+                          color: activeTblDiff === "removed" ? "var(--rose-ink)" : undefined,
+                        }}
+                      >
+                        {activeTable.name}
+                      </span>
+                      {activeTblDiffInfo && (
+                        <span className={`badge ${activeTblDiffInfo.cls}`}>{activeTblDiffInfo.label}</span>
+                      )}
                       <span className="badge">{activeTable.columns.length} {activeTable.columns.length === 1 ? "column" : "columns"}</span>
                     </div>
-                    {(activeTable.schemaId || activeTable.file) && (
+                      );
+                    })()}
+                    {activeTable.file && (
                       <div className="mono" style={{ fontSize: 11, color: "var(--text-faint)", marginTop: 4 }}>
-                        {activeTable.schemaId && activeTable.file
-                          ? `${activeTable.schemaId} · ${activeTable.file}`
-                          : activeTable.schemaId ?? `Source: ${activeTable.file}`}
+                        Source: {activeTable.file}
                       </div>
                     )}
                   </div>
@@ -483,25 +523,29 @@ export function DatabaseSchemaView({
                       <th>Data Type</th>
                       <th>Nullability</th>
                       <th>Keys &amp; Foreign Keys</th>
-                      {activeTable.hasPlanChange && <th>Plan Diff</th>}
+                      {activeTable.columns.some((c) => Boolean(c.diffKind)) && <th>Capability Change</th>}
                     </tr>
                   </thead>
                   <tbody>
                     {activeTable.columns.map((col) => {
                       const targetTable = resolveTableName(col.refTable ?? parseRefTable(col.references));
                       const canJump = Boolean(targetTable);
+                      const colDiffInfo = dbDiffMeta(col.diffKind);
+                      const isRemovedCol = col.diffKind === "removed";
+                      const showDiffCol = activeTable.columns.some((c) => Boolean(c.diffKind));
                       return (
                         <tr
                           key={col.id}
-                          style={
-                            col.diffKind === "added"
-                              ? { background: "var(--emerald-soft)" }
-                              : col.diffKind === "modified"
-                                ? { background: "var(--amber-soft)" }
-                                : undefined
-                          }
+                          style={colDiffInfo ? { background: colDiffInfo.bg } : undefined}
                         >
-                          <td className="mono" style={{ fontWeight: col.primaryKey || col.diffKind ? 700 : 500 }}>
+                          <td
+                            className="mono"
+                            style={{
+                              fontWeight: col.primaryKey || col.diffKind ? 700 : 500,
+                              textDecoration: isRemovedCol ? "line-through" : undefined,
+                              color: isRemovedCol ? "var(--rose-ink)" : undefined,
+                            }}
+                          >
                             <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                               {col.primaryKey && <KeyRound size={12} color="var(--amber)" />}
                               <span>{col.name}</span>
@@ -545,11 +589,11 @@ export function DatabaseSchemaView({
                               )}
                             </div>
                           </td>
-                          {activeTable.hasPlanChange && (
+                          {showDiffCol && (
                             <td>
-                              {col.diffKind && (
-                                <span className={`badge ${col.diffKind === "added" ? "emerald" : col.diffKind === "modified" ? "amber" : "rose"}`}>
-                                  {col.diffKind === "added" ? "+ Added" : col.diffKind}
+                              {colDiffInfo && (
+                                <span className={`badge ${colDiffInfo.cls}`}>
+                                  {colDiffInfo.label}
                                 </span>
                               )}
                             </td>
@@ -614,7 +658,6 @@ export function DatabaseSchemaView({
                   </div>
                   <div style={{ display: "flex", gap: 6, marginTop: 5, flexWrap: "wrap" }}>
                     <span className="badge">{erFocusedTable.columns.length} {erFocusedTable.columns.length === 1 ? "column" : "columns"}</span>
-                    <span className="badge">{formatTableSource(erFocusedTable.source)}</span>
                   </div>
                 </div>
                 <button className="icon-btn" onClick={() => setErSelected(null)} title="Close table details">
@@ -629,13 +672,15 @@ export function DatabaseSchemaView({
                     {erFocusedTable.columns.map((c, idx) => {
                       const targetTbl = resolveTableName(c.refTable ?? parseRefTable(c.references));
                       const canJump = Boolean(targetTbl);
+                      const colDiffInfo = dbDiffMeta(c.diffKind);
+                      const isRemovedCol = c.diffKind === "removed";
                       return (
                         <div
                           key={c.id}
                           style={{
                             padding: "6px 10px",
                             borderBottom: idx < erFocusedTable.columns.length - 1 ? "1px solid var(--border)" : "none",
-                            background: c.diffKind === "added" ? "var(--emerald-soft)" : "transparent",
+                            background: colDiffInfo ? colDiffInfo.bg : "transparent",
                             display: "flex",
                             flexDirection: "column",
                             gap: 3,
@@ -645,7 +690,18 @@ export function DatabaseSchemaView({
                             <span style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0 }}>
                               {c.primaryKey && <KeyRound size={11} color="var(--amber)" style={{ flexShrink: 0 }} />}
                               {!c.primaryKey && c.references && <Link2 size={11} color="var(--accent)" style={{ flexShrink: 0 }} />}
-                              <span className="mono" style={{ fontWeight: 600, fontSize: 12, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                              <span
+                                className="mono"
+                                style={{
+                                  fontWeight: 600,
+                                  fontSize: 12,
+                                  textDecoration: isRemovedCol ? "line-through" : undefined,
+                                  color: isRemovedCol ? "var(--rose-ink)" : undefined,
+                                  overflow: "hidden",
+                                  textOverflow: "ellipsis",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
                                 {c.name}
                               </span>
                             </span>
@@ -667,8 +723,10 @@ export function DatabaseSchemaView({
                                 <Link2 size={10} /> FK → {c.references}
                               </button>
                             )}
-                            {c.diffKind && (
-                              <span className="badge emerald" style={{ fontSize: 9.5, padding: "0 5px" }}>+ Added</span>
+                            {colDiffInfo && (
+                              <span className={`badge ${colDiffInfo.cls}`} style={{ fontSize: 9.5, padding: "0 5px" }}>
+                                {colDiffInfo.label}
+                              </span>
                             )}
                           </div>
                         </div>

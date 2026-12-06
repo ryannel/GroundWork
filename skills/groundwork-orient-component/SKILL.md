@@ -25,9 +25,10 @@ Use this skill to author or refresh `orientation.yaml` and tighten `component.ya
    - `reading_order`: ordered list of 3–6 real files with `why` explanations.
    - `gotchas`: non-obvious invariants, coupling, retry/idempotency traps, or environment assumptions.
 
-4. **Refine `component.yaml`**:
-   - Tighten `does` to a concrete 1–2 sentence description.
-   - Ensure `invariants` captures verifiable runtime/data guarantees rather than generic platitudes.
+4. **Refine `component.yaml` & owned stores/topics (Plain-English Standard)**:
+   - Write `does` as a concrete 1–2 sentence **plain-English** summary understandable by a non-author seeing this service for the first time. Never copy SPDX/Copyright license headers, mechanical crate templates (`Rust crate (...) — N engine deps`), or raw `prefix:slug` IDs into `does` or `orientation.yaml`.
+   - Ensure `invariants` captures verifiable runtime/data guarantees in plain English rather than generic platitudes or raw SQL dumps.
+   - If the component owns `stores/*.yaml` or `topics/*.yaml`, ensure `store.notes` and `topic.messages[].summary` (plus human `name`) explain what data/events flow through them in plain English.
 
 5. **Validate**:
    ```bash

@@ -70,6 +70,10 @@ GroundWork follows the `.agents/skills/` standard as the canonical location for 
 
 Running `npm run groundwork -- skills sync <dir>` (and automatically during `workspace add` and `workspace init`) syncs the skills into `.agents/skills/` and ensures all four symlinks exist without overwriting existing user-managed skill directories.
 
+## Domain language
+
+`GLOSSARY.md` holds this project's agreed terms. Use them in code, docs and conversation, never the words under `Avoid`, and fix any drift you find. An entry marked `Proposed:` isn't agreed yet. Add new terms there, marked `Proposed:`, and tell the user.
+
 ## Useful Commands
 
 - List workspaces: `npm run groundwork -- workspace list`

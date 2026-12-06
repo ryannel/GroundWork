@@ -2180,3 +2180,129 @@ table.gw-table td { padding: 9px 10px; border-bottom: 1px solid var(--border); v
 
 .badge.sky { background: var(--sky-soft); color: var(--sky); }
 
+/* ── Plan / Capability Context Bar (EntityDetailPage) ──────────────────────── */
+.plan-context-bar {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  padding: 8px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+  backdrop-filter: blur(10px);
+  transition: background var(--ease-ui), border-color var(--ease-ui);
+}
+.plan-context-bar.is-proposed {
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--accent-border);
+}
+.plan-context-bar.is-current {
+  background: var(--surface-muted);
+  border-bottom: 1px solid var(--border-strong);
+}
+.plan-context-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.plan-context-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+}
+.plan-context-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.plan-context-seg {
+  box-shadow: none;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  padding: 2px;
+}
+.plan-context-seg .icon-btn {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+}
+.plan-context-seg .icon-btn.active {
+  background: var(--accent-solid);
+  color: #ffffff;
+}
+
+/* ── Changed-in-Plan Quick Filter Chip (EntrypointsExplorer) ──────────────── */
+.ep-plan-filter-chip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background var(--ease-ui), color var(--ease-ui), border-color var(--ease-ui);
+}
+.ep-plan-filter-chip:hover {
+  border-color: var(--accent);
+}
+.ep-plan-filter-chip.active {
+  background: var(--accent-solid);
+  border-color: var(--accent-solid);
+  color: #ffffff;
+}
+.ep-plan-filter-count {
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.65);
+  color: var(--accent-ink);
+}
+[data-theme="dark"] .ep-plan-filter-count {
+  background: rgba(15, 23, 42, 0.45);
+  color: var(--accent-ink);
+}
+.ep-plan-filter-chip.active .ep-plan-filter-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+/* Inline backtick code spans & long file citation overflow protection */
+.inline-code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-muted);
+  border: 1px solid var(--border);
+  color: var(--text);
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.ep-card .mono,
+.ep-step-cite,
+.ep-step-body {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+
+

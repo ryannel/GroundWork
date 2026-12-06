@@ -1,3 +1,95 @@
+export type {
+  BusinessRuleSpec,
+  CacheAndEphemeralSpec,
+  CapabilityAmendment,
+  CapabilityApproach,
+  CapabilityAssumption,
+  CapabilityBrief,
+  CapabilityChangeKind,
+  CapabilityChangeSpec,
+  CapabilityConsumerKind,
+  CapabilityDataFile,
+  CapabilityDecision,
+  CapabilityDecisionAlternative,
+  CapabilityDeliveryFile,
+  CapabilityDesignFile,
+  CapabilityDesignMode,
+  CapabilityDesignScreenSpec,
+  CapabilityDisposition,
+  CapabilityFile,
+  CapabilityInvariant,
+  CapabilityInvariantObject,
+  CapabilityMilestone,
+  CapabilityPosture,
+  CapabilityProofFile,
+  CapabilityQuestion,
+  CapabilityRisk,
+  CapabilityRolloutPhase,
+  CapabilitySloSpec,
+  CapabilitySuccessMetric,
+  CapabilityTopologyFile,
+  ChangeMigrationKind,
+  ChangeMigrationSpec,
+  ChangeRequestFile,
+  ChangeRolloutSpec,
+  ComponentWorkSlice,
+  ConceptAttribute,
+  ConceptAudienceSplit,
+  ConceptLifecycle,
+  ConceptLifecycleTransition,
+  ConceptOwnerPrivateField,
+  ContractTestSpec,
+  DataAtRestSpec,
+  DataAtRestTable,
+  DataSchemaChange,
+  DataSchemaChangeColumn,
+  DataSchemaChangeIndex,
+  DesignInterfaceExample,
+  DesignInterfaceOperation,
+  DesignInterfaceOperationError,
+  DesignInterfaceSpec,
+  DesignScreenRegion,
+  DesignScreenState,
+  DesignScreenStateObject,
+  DeveloperExperienceSpec,
+  DomainConceptSpec,
+  EndToEndTestBudget,
+  EndToEndTestSpec,
+  FieldDiffSpec,
+  FieldSensitivity,
+  InitiativeCapabilityRef,
+  InitiativeFile,
+  InitiativeJourney,
+  InitiativeSuccessMetric,
+  InMotionField,
+  InMotionProjectionSpec,
+  ProductionRolloutStep,
+  ProjectionSourceSpec,
+  ProofTestCategory,
+  ScreenHotspot,
+  ScreenMediumKind,
+  ScreenMediumSpec,
+  ServiceTestSpec,
+  TopologyComponentSpec,
+  TopologyFileChange,
+  TopologyModifiedSurface,
+  WalkthroughActor,
+  WalkthroughApiDiff,
+  WalkthroughConsumerLens,
+  WalkthroughDataDelta,
+  WalkthroughDef,
+  WalkthroughScreenState,
+  WalkthroughsFile,
+  WalkthroughStep,
+  WalkthroughStepBranch,
+  WalkthroughStepKind,
+  WalkthroughStoreDiff,
+  WalkthroughSystemLens,
+  WorkSliceApiChange,
+  WorkSliceDataChange,
+  WorkSliceEventChange,
+} from "@groundwork/schema";
+
 export interface ProjectSummary {
   readonly id: string;
   readonly name: string;
@@ -5,6 +97,8 @@ export interface ProjectSummary {
   readonly systems_count: number;
   readonly components_count: number;
   readonly plans_count: number;
+  readonly initiatives_count?: number;
+  readonly capabilities_count?: number;
   readonly repos_count: number;
 }
 
@@ -19,6 +113,8 @@ export interface WorkspaceSummary {
   readonly systems_count?: number;
   readonly components_count?: number;
   readonly plans_count?: number;
+  readonly initiatives_count?: number;
+  readonly capabilities_count?: number;
   readonly repos_count?: number;
   readonly project_summaries?: readonly ProjectSummary[];
 }
@@ -708,6 +804,180 @@ export interface RepoEvidencePayload {
   };
 }
 
+export interface CapabilityFindingPayload {
+  readonly severity: "error" | "warning";
+  readonly code: string;
+  readonly entity_id?: string;
+  readonly message: string;
+}
+
+export interface ProjectionBoundaryIssuePayload {
+  readonly concept: string;
+  readonly field: string;
+  readonly kind: "leaked_in_picks" | "not_explicitly_omitted";
+  readonly message: string;
+}
+
+export interface ProjectionBoundaryCheckResult {
+  readonly projection_id: string;
+  readonly status: "pass" | "fail";
+  readonly audience: readonly string[];
+  readonly verified_omissions: readonly string[];
+  readonly issues: readonly ProjectionBoundaryIssuePayload[];
+}
+
+export interface ChangeBlockerPayload {
+  readonly kind:
+    | "open_question"
+    | "unresolved_dependency"
+    | "dependency_cycle"
+    | "missing_service_test"
+    | "missing_contract_test"
+    | "missing_e2e_test"
+    | "projection_boundary_leak"
+    | "missing_medium_file";
+  readonly ref: string;
+  readonly message: string;
+}
+
+export interface ChangeReadinessItem {
+  readonly change_id: string;
+  readonly title: string;
+  readonly target: string;
+  readonly repo?: string;
+  readonly milestone?: string;
+  readonly status: "ready" | "blocked" | "draft";
+  readonly blockers: readonly ChangeBlockerPayload[];
+}
+
+export interface AmendmentSummaryPayload {
+  readonly latest_rev: number;
+  readonly count: number;
+  readonly latest_at?: string;
+  readonly latest_summary?: string;
+  readonly affects_index: Readonly<Record<string, readonly number[]>>;
+}
+
+export interface CapabilityValidationPayload {
+  readonly capability_id: string;
+  readonly slug: string;
+  readonly disposition: import("@groundwork/schema").CapabilityDisposition;
+  readonly posture: import("@groundwork/schema").CapabilityPosture;
+  readonly passed: boolean;
+  readonly errors: readonly CapabilityFindingPayload[];
+  readonly warnings: readonly CapabilityFindingPayload[];
+  readonly projections: readonly ProjectionBoundaryCheckResult[];
+  readonly change_readiness: readonly ChangeReadinessItem[];
+  readonly amendment_summary: AmendmentSummaryPayload;
+}
+
+export interface InitiativeRollupPayload {
+  readonly total_capabilities: number;
+  readonly by_disposition: Readonly<Record<string, number>>;
+  readonly by_posture: Readonly<Record<string, number>>;
+  readonly ready_changes: number;
+  readonly blocked_changes: number;
+  readonly draft_changes: number;
+}
+
+export interface InitiativeValidationPayload {
+  readonly initiative_id: string;
+  readonly slug: string;
+  readonly passed: boolean;
+  readonly errors: readonly CapabilityFindingPayload[];
+  readonly warnings: readonly CapabilityFindingPayload[];
+  readonly rollup: InitiativeRollupPayload;
+}
+
+export interface InitiativeCapabilitySummary {
+  readonly capability_id: string;
+  readonly slug?: string;
+  readonly title?: string;
+  readonly role: string;
+  readonly summary?: string;
+  readonly disposition?: import("@groundwork/schema").CapabilityDisposition;
+  readonly posture?: import("@groundwork/schema").CapabilityPosture;
+  readonly passed: boolean;
+  readonly ready_changes: number;
+  readonly blocked_changes: number;
+  readonly draft_changes: number;
+}
+
+export interface LoadedInitiativePayload {
+  readonly id: string;
+  readonly slug: string;
+  readonly manifest: import("@groundwork/schema").InitiativeFile;
+  readonly validation: InitiativeValidationPayload;
+  readonly capability_summaries: readonly InitiativeCapabilitySummary[];
+}
+
+export interface ComponentCoverageItem {
+  readonly entity_id: string;
+  readonly change_kind: import("@groundwork/schema").CapabilityChangeKind;
+  readonly covered: boolean;
+  readonly test_ids: readonly string[];
+}
+
+export interface ConnectionCoverageItem {
+  readonly from: string;
+  readonly to: string;
+  readonly surface?: string;
+  readonly covered: boolean;
+  readonly test_ids: readonly string[];
+}
+
+export interface JourneyCoverageItem {
+  readonly walkthrough_id: string;
+  readonly title: string;
+  readonly covered: boolean;
+  readonly test_ids: readonly string[];
+}
+
+export interface CoverageGapItem {
+  readonly kind: "component" | "connection" | "journey";
+  readonly label: string;
+  readonly entity_id?: string;
+  readonly from?: string;
+  readonly to?: string;
+}
+
+export interface CapabilityCoveragePayload {
+  readonly components: readonly ComponentCoverageItem[];
+  readonly connections: readonly ConnectionCoverageItem[];
+  readonly journeys: readonly JourneyCoverageItem[];
+  readonly uncovered_gaps: readonly CoverageGapItem[];
+}
+
+export interface ParentInitiativeRef {
+  readonly id: string;
+  readonly slug: string;
+  readonly title: string;
+}
+
+export interface LoadedCapabilityPayload {
+  readonly id: string;
+  readonly slug: string;
+  readonly manifest: import("@groundwork/schema").CapabilityFile;
+  readonly parent_initiative?: ParentInitiativeRef;
+  readonly inherited_decisions: readonly import("@groundwork/schema").CapabilityDecision[];
+  readonly walkthroughs?: import("@groundwork/schema").WalkthroughsFile;
+  readonly design?: import("@groundwork/schema").CapabilityDesignFile;
+  readonly data?: import("@groundwork/schema").CapabilityDataFile;
+  readonly topology?: import("@groundwork/schema").CapabilityTopologyFile;
+  readonly delivery?: import("@groundwork/schema").CapabilityDeliveryFile;
+  readonly proof?: import("@groundwork/schema").CapabilityProofFile;
+  readonly reviews: readonly import("@groundwork/schema").ChangeRequestFile[];
+  readonly validation: CapabilityValidationPayload;
+  readonly readiness: readonly ChangeReadinessItem[];
+  readonly projection_checks: readonly ProjectionBoundaryCheckResult[];
+  readonly amendment_summary: AmendmentSummaryPayload;
+  readonly coverage: CapabilityCoveragePayload;
+  readonly after_systems: readonly LoadedSystem[];
+  readonly after_edges: readonly DerivedEdge[];
+  readonly diff: readonly DiffEntry[];
+  readonly compiled_tokens?: readonly CompiledTokenPayload[];
+}
+
 export interface SpacePayload {
   readonly workspace: WorkspaceSummary;
   readonly project_id: string | null;
@@ -786,4 +1056,6 @@ export interface SpacePayload {
     };
   };
   readonly plans: readonly LoadedPlanPayload[];
+  readonly initiatives?: readonly LoadedInitiativePayload[];
+  readonly capabilities?: readonly LoadedCapabilityPayload[];
 }

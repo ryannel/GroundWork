@@ -8,7 +8,8 @@ import { resolvePackageRoot } from "./package-roots.js";
 const IGNORE_URL_HOST_RX = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|schemas\.|www\.w3\.org|json-schema\.org|example\.(?:com|org)|github\.com|raw\.githubusercontent\.com|login\.microsoftonline\.com|sts\.windows\.net|graph\.microsoft\.com|kubernetes\.default\.svc|observability-receiver\.|elastic-cloud\.)/i;
 const SERVICE_URL_KEY_RX = /(?:url|endpoint|uri|host|base_?url|base_?path|api|service|webhook|broker|facade|backend|gateway|subgraph|router|downstream|upstream)/i;
 const IGNORED_YAML_PATH_RX = /(?:^|\/)(?:\.github|tests?|__tests__|fixtures?|mocks?|docs?|node_modules|integration-test)\//i;
-const IGNORED_YAML_FILE_RX = /(?:^|\/)(?:chart|mkdocs|renovate|dependabot|codecov|pre-commit|catalog-info|docker-compose(?:-[a-z0-9._-]+)?|compose(?:-[a-z0-9._-]+)?)\.ya?ml$/i;
+const IGNORED_YAML_FILE_RX = /(?:^|\/)(?:chart|mkdocs|renovate|dependabot|codecov|pre-commit|catalog-info)\.ya?ml$/i;
+const COMPOSE_FILE_RX = /(?:^|\/)(?:docker-)?compose(?:[.-][a-z0-9._-]+)?\.ya?ml$/i;
 const HELM_RELEASE_PATH_RX = /(?:^|\/)(?:helm-releases|helm-envs|releases|environments|envs|overlays?|deploy|deployments|apps|services|kustomize)\//i;
 const GENERIC_DIR_SEGMENTS = new Set([
   "azure", "aws", "gcp", "k8s", "kubernetes", "helm", "helm-releases", "helm-envs", "helm-base",
@@ -166,8 +167,207 @@ function collectK8sEnvUrls(
   }
 }
 
+function extractComposeSurfaces(
+  doc: Record<string, unknown>,
+  relFile: string,
+  pkgRoot: string,
+  seenUrls: Set<string>,
+  out: SurfaceRecord[],
+): void {
+  if (!isRecord(doc.services)) return;
+  const seenDep = new Set<string>();
+  for (const [svcName, svcVal] of Object.entries(doc.services)) {
+    if (!isRecord(svcVal)) continue;
+
+    // depends_on: array of strings or object map
+    const deps: string[] = [];
+    if (Array.isArray(svcVal.depends_on)) {
+      for (const d of svcVal.depends_on) {
+        if (typeof d === "string" && d.trim()) deps.push(d.trim());
+      }
+    } else if (isRecord(svcVal.depends_on)) {
+      for (const d of Object.keys(svcVal.depends_on)) {
+        if (d.trim()) deps.push(d.trim());
+      }
+    }
+    for (const dep of deps) {
+      if (dep === svcName) continue;
+      const depKey = `${svcName}->${dep}`;
+      if (seenDep.has(depKey)) continue;
+      seenDep.add(depKey);
+      out.push({
+        surface_id: `module_dep:${svcName}->${dep}`,
+        kind: "module_dep",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "infra_manifest",
+        extractor: "docker-compose",
+        file: relFile,
+        symbol: svcName,
+        details: { from: svcName, to: dep, source_service: svcName, target_service: dep },
+      });
+    }
+
+    // environment: array of "KEY=VAL" or object map
+    const envPairs: Array<[string, string]> = [];
+    if (Array.isArray(svcVal.environment)) {
+      for (const item of svcVal.environment) {
+        if (typeof item !== "string") continue;
+        const eq = item.indexOf("=");
+        if (eq > 0) envPairs.push([item.slice(0, eq).trim(), item.slice(eq + 1).trim()]);
+      }
+    } else if (isRecord(svcVal.environment)) {
+      for (const [k, v] of Object.entries(svcVal.environment)) {
+        if (typeof v === "string" || typeof v === "number") envPairs.push([k, String(v)]);
+      }
+    }
+
+    for (const [k, v] of envPairs) {
+      if (!SERVICE_URL_KEY_RX.test(k)) continue;
+      const beforeLen = out.length;
+      extractUrlOutbound(k, v, relFile, pkgRoot, "docker-compose-env", svcName, seenUrls, out);
+      for (let i = beforeLen; i < out.length; i++) {
+        out[i] = { ...out[i]!, denominator: "infra_manifest" };
+      }
+    }
+  }
+}
+
+function extractOtelCollectorSurfaces(
+  doc: Record<string, unknown>,
+  relFile: string,
+  pkgRoot: string,
+  seenUrls: Set<string>,
+  out: SurfaceRecord[],
+): void {
+  const sourceService = "otel-collector";
+
+  const emitEndpoint = (
+    exporterKey: string,
+    rawEndpoint: string,
+    extractor: string,
+    defaultProtocol: "HTTP" | "gRPC" | "WS",
+  ) => {
+    const trimmed = rawEndpoint.trim();
+    if (!trimmed || trimmed.includes("{{") || trimmed.includes("${")) return;
+
+    // Full URL: http(s)://... or ws(s)://...
+    if (/^(?:https?|wss?):\/\/[a-zA-Z0-9._-]+/i.test(trimmed)) {
+      let u: URL;
+      try {
+        u = new URL(trimmed);
+      } catch {
+        return;
+      }
+      if (!u.host || IGNORE_URL_HOST_RX.test(u.hostname)) return;
+      const pathname = u.pathname || "/";
+      const targetService = inferTargetServiceFromUrlAndKey(u, exporterKey);
+      const method = /^wss?:/i.test(trimmed) ? "WS" : defaultProtocol;
+      const dedupeKey = `${sourceService}|${u.host}|${pathname}|${exporterKey.toLowerCase()}`;
+      if (seenUrls.has(dedupeKey)) return;
+      seenUrls.add(dedupeKey);
+      out.push({
+        surface_id: `outbound:${method}:${u.host}${pathname}@${relFile}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "infra_manifest",
+        extractor,
+        file: relFile,
+        symbol: exporterKey,
+        details: {
+          method,
+          path: pathname,
+          host: u.host,
+          url: trimmed,
+          config_key: exporterKey,
+          source_service: sourceService,
+          ...(targetService ? { target_service: targetService } : {}),
+        },
+      });
+      return;
+    }
+
+    // Bare host:port (e.g. "jaeger:4317", "firepit:4317")
+    const hostPort = trimmed.match(/^([a-zA-Z0-9][a-zA-Z0-9._-]*):(\d{2,5})$/);
+    if (hostPort?.[1] && hostPort[2]) {
+      const hostname = hostPort[1];
+      if (IGNORE_URL_HOST_RX.test(hostname)) return;
+      const host = `${hostname}:${hostPort[2]}`;
+      const targetService = hostname.split(".")[0]?.toLowerCase();
+      const dedupeKey = `${sourceService}|${host}|/|${exporterKey.toLowerCase()}`;
+      if (seenUrls.has(dedupeKey)) return;
+      seenUrls.add(dedupeKey);
+      out.push({
+        surface_id: `outbound:${defaultProtocol}:${host}@${relFile}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "infra_manifest",
+        extractor,
+        file: relFile,
+        symbol: exporterKey,
+        details: {
+          method: defaultProtocol,
+          path: "/",
+          host,
+          url: trimmed,
+          config_key: exporterKey,
+          source_service: sourceService,
+          ...(targetService ? { target_service: targetService } : {}),
+        },
+      });
+    }
+  };
+
+  if (isRecord(doc.exporters)) {
+    for (const [expName, expVal] of Object.entries(doc.exporters)) {
+      if (!isRecord(expVal)) continue;
+      const isGrpc = /grpc/i.test(expName) && !/http/i.test(expName);
+      if (typeof expVal.endpoint === "string") {
+        emitEndpoint(`exporters.${expName}.endpoint`, expVal.endpoint, "otel-collector-exporter", isGrpc ? "gRPC" : "HTTP");
+      }
+      if (isRecord(expVal.http) && typeof expVal.http.endpoint === "string") {
+        emitEndpoint(`exporters.${expName}.http.endpoint`, expVal.http.endpoint, "otel-collector-exporter", "HTTP");
+      }
+      if (isRecord(expVal.grpc) && typeof expVal.grpc.endpoint === "string") {
+        emitEndpoint(`exporters.${expName}.grpc.endpoint`, expVal.grpc.endpoint, "otel-collector-exporter", "gRPC");
+      }
+      if (typeof expVal.logs_index === "string" && expVal.logs_index.trim()) {
+        const idx = expVal.logs_index.trim();
+        out.push({
+          surface_id: `table:${idx}`,
+          kind: "table",
+          facet: "stores",
+          package_root: pkgRoot,
+          denominator: "infra_manifest",
+          extractor: "otel-collector-exporter",
+          file: relFile,
+          symbol: `exporters.${expName}.logs_index`,
+          details: { table: idx, store_kind: expName.toLowerCase().includes("opensearch") ? "opensearch" : "search" },
+        });
+      }
+    }
+  }
+
+  // Extensions (e.g. extensions.opamp.server.ws.endpoint)
+  if (isRecord(doc.extensions)) {
+    for (const [extName, extVal] of Object.entries(doc.extensions)) {
+      if (!isRecord(extVal)) continue;
+      const server = isRecord(extVal.server) ? extVal.server : undefined;
+      const ws = server && isRecord(server.ws) ? server.ws : undefined;
+      if (ws && typeof ws.endpoint === "string") {
+        emitEndpoint(`extensions.${extName}.server.ws.endpoint`, ws.endpoint, "otel-collector-extension", "WS");
+      } else if (typeof extVal.endpoint === "string") {
+        emitEndpoint(`extensions.${extName}.endpoint`, extVal.endpoint, "otel-collector-extension", "HTTP");
+      }
+    }
+  }
+}
+
 /**
- * Extracts Kubernetes `CronJob` schedules (`job` surfaces with `cron`) and service URL
+ * Extracts Kubernetes `CronJob` schedules (`job` surfaces with `cron`), Docker Compose
+ * service dependencies/URLs, OTel Collector exporter endpoints, and service URL
  * environment variables (`outbound_call` surfaces) from K8s manifests, Helm values,
  * and GitOps Helm release / environment YAML files.
  */
@@ -187,6 +387,10 @@ export function extractK8sAndHelmSurfaces(
   }
 
   // Fast pre-check so we don't YAML-parse unrelated files
+  const looksLikeCompose = COMPOSE_FILE_RX.test(normRel) && /(?:^|\n)services\s*:/m.test(raw);
+  const looksLikeOtelCol =
+    (/(?:^|\n)exporters\s*:/m.test(raw) && /(?:^|\n)(?:service|receivers|extensions|processors)\s*:/m.test(raw)) ||
+    /otelcol/i.test(normRel);
   const looksLikeK8s = /\bapiVersion\s*:/.test(raw) && /\bkind\s*:/.test(raw);
   const looksLikeHelmValues = /(?:^|\/)values(?:[.-][a-zA-Z0-9_-]+)?\.ya?ml$/i.test(normRel);
   const hasHttpUrl = /https?:\/\/[a-zA-Z0-9._-]+/i.test(raw);
@@ -194,7 +398,7 @@ export function extractK8sAndHelmSurfaces(
     hasHttpUrl &&
     (HELM_RELEASE_PATH_RX.test(normRel) ||
       /(?:^|\n)(?:config|values|env|envVars|image|- op)\s*:/m.test(raw));
-  if (!looksLikeK8s && !looksLikeHelmValues && !looksLikeHelmRelease) return [];
+  if (!looksLikeCompose && !looksLikeOtelCol && !looksLikeK8s && !looksLikeHelmValues && !looksLikeHelmRelease) return [];
 
   let docs: unknown[] = [];
   try {
@@ -215,6 +419,16 @@ export function extractK8sAndHelmSurfaces(
     }
     if (!isRecord(doc)) continue;
     const sourceService = inferSourceService(doc, normRel);
+
+    if (looksLikeCompose && isRecord(doc.services)) {
+      extractComposeSurfaces(doc, relFile, pkgRoot, seenUrls, surfaces);
+      continue;
+    }
+
+    if (looksLikeOtelCol && (isRecord(doc.exporters) || isRecord(doc.extensions))) {
+      extractOtelCollectorSurfaces(doc, relFile, pkgRoot, seenUrls, surfaces);
+      continue;
+    }
 
     if (looksLikeK8s && typeof doc.kind === "string") {
       const kind = doc.kind;

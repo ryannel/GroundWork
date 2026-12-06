@@ -125,7 +125,16 @@ export function extractCSharpEntityTablesAst(content: string): AstEntityTable[] 
     const tables: AstEntityTable[] = [];
     const classes = collectNodes(tree.rootNode, (n) => n.type === "class_declaration" || n.type === "record_declaration");
 
+    const isEfConfigClass = (cls: Parser.SyntaxNode, name: string): boolean => {
+      if (/EntityTypeConfiguration$/i.test(name)) return true;
+      const header = cls.text.slice(0, 400);
+      return /\bIEntityTypeConfiguration\s*</.test(header);
+    };
+
     for (const cls of classes) {
+      const declClassName = cls.childForFieldName("name")?.text ?? "";
+      if (isEfConfigClass(cls, declClassName)) continue;
+
       const attrLists = getDirectChildren(cls, "attribute_list");
       let tableName: string | undefined;
       let schemaName: string | undefined;
@@ -283,10 +292,13 @@ export function extractCSharpEntityTablesAst(content: string): AstEntityTable[] 
       });
     }
 
-    // Also parse EF Core fluent `IEntityTypeConfiguration<T>` (`builder.ToTable("...")` + `builder.Property(...)` + `builder.HasKey(...)` + `builder.HasOne(...).HasForeignKey(...)`)
+    // Also parse EF Core fluent `.ToTable("...")` in non-configuration classes (e.g. DbContext.OnModelCreating),
+    // explicitly excluding `*EntityTypeConfiguration` / `IEntityTypeConfiguration<T>` configuration classes.
     if (content.includes(".ToTable(")) {
       const seenTables = new Set(tables.map((t) => t.table.toLowerCase()));
       for (const cls of classes) {
+        const cfgClassName = cls.childForFieldName("name")?.text ?? "";
+        if (isEfConfigClass(cls, cfgClassName)) continue;
         const clsText = cls.text;
         const toTblM = clsText.match(/\.ToTable\(\s*"([^"]+)"(?:\s*,\s*"([^"]+)")?/);
         if (!toTblM?.[1]) continue;

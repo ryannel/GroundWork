@@ -20,6 +20,10 @@ export * from "./plan-apply.js";
 export * from "./plan-gates.js";
 export * from "./plan-init.js";
 export * from "./plan-export.js";
+export * from "./capability-check.js";
+export * from "./capability-diff.js";
+export * from "./capability-init.js";
+export * from "./plain-english.js";
 export * from "./design-tokens.js";
 export * from "./id-move.js";
 

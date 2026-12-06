@@ -85,6 +85,39 @@ export function getComponentRichEndpoints(
   };
 }
 
+function parseTypeAnnotations(rawType: string): {
+  cleanType: string;
+  primaryKey?: boolean;
+  required?: boolean;
+  constraintNote?: string;
+} {
+  let t = rawType.trim();
+  let primaryKey: boolean | undefined;
+  let required: boolean | undefined;
+  const notes: string[] = [];
+
+  if (/\bPK\b/i.test(t) || /\bPRIMARY\s+KEY\b/i.test(t)) {
+    primaryKey = true;
+    required = true;
+    t = t.replace(/\(\s*(?:PK|PRIMARY\s+KEY)\s*\)/gi, "").replace(/\bPRIMARY\s+KEY\b/gi, "").replace(/\bPK\b/gi, "");
+  }
+  if (/\bUNIQUE\b/i.test(t)) {
+    notes.push("UNIQUE");
+    t = t.replace(/\(\s*UNIQUE\s*\)/gi, "").replace(/\bUNIQUE\b/gi, "");
+  }
+  if (/\bNOT\s+NULL\b/i.test(t)) {
+    required = true;
+    t = t.replace(/\(\s*NOT\s+NULL\s*\)/gi, "").replace(/\bNOT\s+NULL\b/gi, "");
+  }
+  const cleanType = t.replace(/\(\s*\)/g, "").replace(/\s{2,}/g, " ").trim() || rawType.trim();
+  return {
+    cleanType,
+    ...(primaryKey ? { primaryKey } : {}),
+    ...(required ? { required } : {}),
+    ...(notes.length > 0 ? { constraintNote: notes.join(", ") } : {}),
+  };
+}
+
 function parseScannedTableColumns(s: ScannedSurface): DbColumnSpec[] {
   const rawDefs = Array.isArray(s.details?.column_defs)
     ? (s.details.column_defs as Array<{
@@ -97,15 +130,18 @@ function parseScannedTableColumns(s: ScannedSurface): DbColumnSpec[] {
       }>)
     : null;
   if (rawDefs) {
-    return rawDefs.map((c) => ({
-      id: c.name,
-      name: c.name,
-      type: c.type,
-      required: c.required,
-      primaryKey: c.primary_key,
-      references: c.references,
-      notes: c.notes,
-    }));
+    return rawDefs.map((c) => {
+      const parsed = parseTypeAnnotations(c.type);
+      return {
+        id: c.name,
+        name: c.name,
+        type: parsed.cleanType,
+        required: c.required ?? parsed.required,
+        primaryKey: c.primary_key ?? parsed.primaryKey,
+        references: c.references,
+        notes: c.notes ?? parsed.constraintNote,
+      };
+    });
   }
   return (Array.isArray(s.details?.columns) ? (s.details.columns as string[]) : []).map((c) => ({
     id: c,
@@ -128,6 +164,9 @@ const NON_TABLE_STORE_EXTRACTORS = new Set([
 function isTableSchemaSurface(s: ScannedSurface): boolean {
   if (s.kind !== "table") return false;
   if (NON_TABLE_STORE_EXTRACTORS.has(s.extractor)) return false;
+  const rawName = (s.symbol ?? String(s.details?.table ?? s.surface_id.replace(/^table:/, ""))).trim();
+  if (/(EntityTypeConfiguration|DbContext|Migration)$/i.test(rawName)) return false;
+  if (/^(postgres|postgresql|sql|mysql|sqlite|mariadb|cockroach|mongo|redis)[-_]?db$/i.test(rawName)) return false;
   return true;
 }
 
@@ -135,6 +174,13 @@ function normalizeTableLookupName(raw: string): string {
   const cleaned = raw.trim().replace(/^table:/i, "");
   const dotIdx = cleaned.lastIndexOf(".");
   return (dotIdx >= 0 ? cleaned.slice(dotIdx + 1) : cleaned).toLowerCase();
+}
+
+function canonicalOrmBaseName(raw: string): string {
+  return normalizeTableLookupName(raw)
+    .replace(/entity$/i, "")
+    .replace(/[_-]+/g, "")
+    .replace(/s$/, "");
 }
 
 function getStoreScopedScannedTables(space: SpacePayload, store: StoreFile): readonly ScannedSurface[] {
@@ -181,8 +227,23 @@ export function getStoreTables(
     // Prefer a surface that actually has column definitions over a column-less stub
     const nextCols = parseScannedTableColumns(s);
     const prevCols = existing ? parseScannedTableColumns(existing.surface) : [];
-    if (!existing || (nextCols.length > prevCols.length)) {
+    if (!existing || nextCols.length > prevCols.length) {
       scannedByNormName.set(norm, { displayName: tName, surface: s });
+    }
+  }
+
+  // Deduplicate ORM *Entity / DbSet plural duplicates when a real SQL table with the same canonical stem exists
+  const nonEntityStems = new Set<string>();
+  for (const rec of store.records ?? []) {
+    const n = rec.table ?? rec.id.replace(/^schema:/, "");
+    if (!/entity$/i.test(n)) nonEntityStems.add(canonicalOrmBaseName(n));
+  }
+  for (const { displayName } of scannedByNormName.values()) {
+    if (!/entity$/i.test(displayName)) nonEntityStems.add(canonicalOrmBaseName(displayName));
+  }
+  for (const [norm, { displayName }] of [...scannedByNormName.entries()]) {
+    if (/entity$/i.test(displayName) && nonEntityStems.has(canonicalOrmBaseName(displayName))) {
+      scannedByNormName.delete(norm);
     }
   }
 
@@ -193,19 +254,33 @@ export function getStoreTables(
     const name = rec.table ?? rec.id.replace(/^schema:/, "");
     const norm = normalizeTableLookupName(name);
     seenNorm.add(norm);
-    const authoredCols: DbColumnSpec[] = rec.fields.map((f) => ({
-      id: f.id,
-      name: f.name,
-      type: typeof f.type === "string" ? f.type : JSON.stringify(f.type),
-      required: f.required,
-      primaryKey: f.name === "id",
-      references: (f as { references?: string }).references,
-      notes: (f as { notes?: string }).notes,
-      diffKind: diffByEntity?.get(`${rec.id}#${f.id}`),
-    }));
 
     const scannedEntry = scannedByNormName.get(norm);
     const scannedMatch = scannedEntry?.surface;
+    const rawTableDiff = diffByEntity?.get(rec.id);
+    // If the table already exists in scanned DDL, a capability diff on it is an update, never "+ Added"
+    const effectiveTableDiff: "added" | "modified" | "removed" | undefined =
+      scannedMatch && rawTableDiff === "added" ? "modified" : rawTableDiff;
+    const isBrandNewTable = effectiveTableDiff === "added" && !scannedMatch;
+
+    const authoredCols: DbColumnSpec[] = rec.fields.map((f) => {
+      const rawType = typeof f.type === "string" ? f.type : JSON.stringify(f.type);
+      const parsed = parseTypeAnnotations(rawType);
+      const rawColDiff = diffByEntity?.get(`${rec.id}#${f.id}`) ?? diffByEntity?.get(`${rec.id}#${f.name}`);
+      // On a brand-new table, avoid showing a misleading "~ Updated" badge on its initial columns
+      const colDiff = isBrandNewTable && rawColDiff === "modified" ? undefined : rawColDiff;
+      return {
+        id: f.id,
+        name: f.name,
+        type: parsed.cleanType,
+        required: f.required ?? parsed.required,
+        primaryKey: parsed.primaryKey ?? f.name === "id",
+        references: (f as { references?: string }).references,
+        notes: (f as { notes?: string }).notes ?? parsed.constraintNote,
+        diffKind: colDiff,
+      };
+    });
+
     if (scannedMatch) {
       const scannedCols = parseScannedTableColumns(scannedMatch);
       const authoredByName = new Map(authoredCols.map((c) => [c.name.toLowerCase(), c]));
@@ -216,6 +291,7 @@ export function getStoreTables(
         return {
           ...sc,
           id: auth.id,
+          // Only mark a scanned column as changed when diffByEntity explicitly names it
           diffKind: auth.diffKind,
           required: sc.required ?? auth.required,
           primaryKey: sc.primaryKey ?? auth.primaryKey,
@@ -223,25 +299,29 @@ export function getStoreTables(
           notes: sc.notes ?? auth.notes,
         };
       });
-      // Append any authored-only columns (e.g. proposed plan additions not yet in scanned DDL)
+      // Append any authored-only columns (e.g. proposed capability additions not yet in scanned DDL)
       for (const remaining of authoredByName.values()) {
         mergedCols.push(remaining);
       }
+      const anyColChanged = mergedCols.some((c) => Boolean(c.diffKind));
       combined.push({
         name,
         schemaId: rec.id,
         source: "merged",
         file: scannedMatch.file,
         columns: mergedCols,
-        hasPlanChange: mergedCols.some((c) => Boolean(c.diffKind)),
+        hasPlanChange: Boolean(effectiveTableDiff) || anyColChanged,
+        diffKind: effectiveTableDiff ?? (anyColChanged ? "modified" : undefined),
       });
     } else {
+      const anyColChanged = authoredCols.some((c) => Boolean(c.diffKind));
       combined.push({
         name,
         schemaId: rec.id,
         source: "authored",
         columns: authoredCols,
-        hasPlanChange: authoredCols.some((c) => Boolean(c.diffKind)),
+        hasPlanChange: Boolean(effectiveTableDiff) || anyColChanged,
+        diffKind: effectiveTableDiff ?? (anyColChanged ? "modified" : undefined),
       });
     }
   }

@@ -66,6 +66,9 @@ describe("GroundWork skills parity", () => {
       "cites",
       "skills",
       "plan",
+      "capability",
+      "initiative",
+      "project",
       "design",
       "id",
     ]);

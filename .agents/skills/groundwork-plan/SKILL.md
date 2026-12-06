@@ -1,45 +1,54 @@
 ---
 name: groundwork-plan
-description: Turn a project brief (greenfield or brownfield/hybrid) into a structured GroundWork 4-Pillar Plan (Scope & ADRs, Architecture, Design, Execution, Proof), validate it with plan check, align visually in Plan Studio, and export to GitHub Issues, Orchestrate, or direct execution.
+description: Turn a product or engineering brief (greenfield or brownfield) into a structured GroundWork v2 Initiative & Capability spec (Brief, Walkthroughs, Consumer Experience, Systems & Data, Delivery & Rollout, Proof), validate it with capability check, align visually in Capabilities Studio, and deliver cleanly.
 ---
 
-# GroundWork Plan & Delivery
+# GroundWork Initiatives & Capabilities (v2)
 
-Use this skill when designing a new application, game, CLI/SDK, or a major milestone on top of an existing mapped GroundWork Space.
+Use this skill as the **primary planning workflow** whenever designing a new feature, product milestone, or architectural change on top of a GroundWork Space. (Legacy `plans/` v1 commands remain supported for older workspaces, but all new work should use **Initiatives & Capabilities v2**.)
 
 ## Workflow
 
-1. **Scaffold the 4-pillar plan**:
+1. **Scaffold the v2 Capability** (pre-populates `brief.system_context` from the Space's systems and components):
    ```bash
-   groundwork plan init <slug> --workspace <ws> --template simple|distributed|game|cli
+   groundwork capability init <slug> --title "<Human Title>" --disposition build --workspace <ws> [--project <id>] [--initiative <initiative-id>]
    ```
-   Choose the template matching the solution shape (`simple` for 1 FE + 1 BE, `distributed` for multi-repo/multi-FE, `game` for game engine/native visual apps, `cli` for non-UI CLI/SDK/MCP platforms).
+   Choose `--disposition build` (default, scaffolds full Tabs `1–6`), or `manual` / `buy` / `defer` (scaffolds lean `capability.yaml` + `walkthroughs.yaml` with `rationale` and `revisit_when`).
+   When multiple capabilities belong to a shared product goal, group them under `initiatives/<slug>/initiative.yaml` (`0. Initiative` overview tab).
 
-2. **Author `plan.yaml` (Lean Scope, Mini-ADRs & Assumptions)**:
-   - Fill `problem.outcomes` (3–7 concrete deliverables), `problem.non_goals`, and `problem.must_not_change` (invariants builders must preserve).
-   - Record **3–8 one-way / cross-cutting `decisions`** with `choice`, `rejected` (alternatives ruled out and why), and `affects` (canonical entity IDs).
-   - List open agent guesses in `assumptions[]` and human-only access/hardware gates in `questions[]` using `blocks_milestone` so local Wave 0/1 work is never blocked by prod credentials.
+2. **Author the 6 Capability Tabs for a First-Time Viewer**:
+   - **Tab `1. Brief` (`capability.yaml`):**
+     - `brief.system_context`: 1–3 plain-English sentences explaining what the existing system/product does today for a reader with **zero prior context**.
+     - `brief.problem`, `brief.context`, `brief.outcomes[]`, `brief.in_scope[]`, `brief.non_goals[]`, `brief.must_not_change[]`, `brief.invariants[]`.
+     - Record **3–8 one-way or cross-cutting `decisions[]`** (`choice`, `rationale`, `rejected[]`, `affects[]`) and open human blockers in `questions[]` (`blocks_changes[]`).
+   - **Tab `2. Walkthroughs` (`walkthroughs.yaml`):**
+     - Walk through the main happy path and key failure/edge-case journeys step-by-step.
+     - **Prefix every human actor with `actor:`** (e.g. `actor:shopper`, `actor:signer`) and use canonical modeled IDs (`screen:`, `service:`, `app:`, `store:`, `cache:`, `topic:`, `external:`) for `from` / `to` so human actors are never rendered as `+ Added` services.
+   - **Tab `3. Consumer Experience` (`design/design.yaml`):**
+     - Describe what end users or API consumers see before and after (`journey_summary`, `screens[]`, `interfaces[]`, `developer_experience`).
+   - **Tab `4. Systems & Data` (`system/topology.yaml` + `system/data.yaml`):**
+     - `topology.yaml`: List every touched or added component with a plain-English `role_summary` (what it does today) and `summary` (what changes and why), plus numbered `work_items[]` (`api_changes[]`, `data_changes[]`, `event_changes[]`, `logic_changes[]`). Every `added` or `modified` component, API change, and data change **must** have a plain-English `summary`.
+     - `data.yaml`: Define `domain_concepts[]` (use branching `lifecycle.transitions` when terminal states diverge — never linear chains that imply `DELIVERED → DEAD_LETTER`), `at_rest[]` (with plain-English `summary` and `schema_changes`), `caches_and_ephemeral[]`, and `in_motion[]` (with plain-English `summary`, `audience[]`, and explicit `omits[]` for secret/private fields).
+   - **Tab `5. Delivery & Rollout` (`delivery/delivery.yaml`):**
+     - Organize `changes[]` into dependency waves (`wave: 0, 1, 2...`) and `milestones[]`, with accurate `migration.kind` (`none` for stateless API/event changes — only use `expand` for actual schema migrations), `rollout` flags/rollback plans, and `production_rollout[]` steps.
+   - **Tab `6. Proof` (`proof/proof.yaml`):**
+     - Map every touched service to `service_tests[]`, every cross-service seam to `contract_tests[]`, and every walkthrough to `end_to_end_tests[]` using clear `given` / `when` / `then` behavior statements and `slos[]`.
 
-3. **Author the 4 Pillars**:
-   - **1. Architecture (`architecture/`):** Place net-new systems, components, stores, topics, externals, domains/glossary, and flows under `architecture/additions/`. Use surgical ops (`add`, `modify`, `remove`, `insert_step`, `wrap_step`) in `architecture/changes.yaml` for edits to existing entities, and link additions via `adds:`. Tag sensitive fields with `sensitivity: secret` / `audience:` so security boundaries are checked statically.
-   - **2. Design (`design/`):** For greenfield UI, lock W3C DTCG tokens (`design-system/tokens.json` or `tokens_patch`) + anti-slop `direction.yaml`, optionally compare `explorations[]`, and build token-driven multi-screen HTML prototypes with states (`default`, `loading`, `error`, `empty`) and X-Ray `bindings`. For brownfield UI, attach optional `baseline` screenshots or region-scoped prototypes. For games/native, use `artifacts[]` (images, lookdev sheets, shader/audio refs). For CLI/SDK/MCP, keep `design.applicable: false`.
-   - **3. Execution (`execution/execution.yaml`):** Decompose into DAG waves (Wave 0 shared contracts → Wave 1 disjoint parallel tracks with `owns:` → Wave 2 integration/proof → Wave 3 rollout). Mark human-gated tasks with `needs: [access | human_feedback | hardware]`.
-   - **4. Proof (`proof/proof.yaml`):** Map every change and requirement to `check` (automated command), `inspect` (visual/UX review), or `ask` (architectural audit) tests, including `budgets` for latency or frame-time targets.
-
-4. **Validate & Align Visually**:
+3. **Validate & Align Visually**:
    ```bash
-   groundwork plan check <plan-id> --workspace <ws> --gate draft
+   groundwork capability check <slug> --workspace <ws> [--project <id>]
+   groundwork capability next <slug> --workspace <ws> [--project <id>]
    groundwork serve
    ```
-   Review Before/After System Map, ER diagram, prototypes, Program Board, ADRs, and Proof matrix in Plan Studio. Address pinned `reviews/*.yaml` notes until `groundwork plan check <plan-id> --workspace <ws> --gate ready` passes with named human sign-offs.
+   Resolve **all** errors (schema violations, projection secret leaks, broken DAG/test refs) **and** plain-English accessibility warnings (`yaml_comment_truncation`, `raw_id_in_prose`, `missing_change_summary`, `unknown_walkthrough_participant`).
 
-5. **Deliver & Reconcile**:
-   - **GitHub Issues / Projects:** `groundwork plan export <plan-id> --format github --workspace <ws>` (add `--apply` to create issues via `gh`).
-   - **Orchestrate:** `groundwork plan export <plan-id> --format orchestrate --out <dir> --workspace <ws>`.
-   - **Direct Execution:** `groundwork plan next <plan-id> --workspace <ws>` and `groundwork design brief <plan-id> --workspace <ws>`.
-   - **Close the loop:** After building, run `groundwork workspace refresh <ws>` and `groundwork plan land <plan-id> --workspace <ws>`.
+## First-Time-Viewer Plain-English Checklist (Mandatory)
 
-## Rules
+Before finishing any Initiative or Capability, verify every item below:
 
-- Keep `plan.yaml` lean — never duplicate System Map details in prose, and never write ADRs for reversible local implementation details.
-- Never silently drop security boundaries or human prerequisites; model them explicitly via `sensitivity`/`audience` and `needs`/`blocks_milestone`.
+- [ ] **Zero-context intro:** `initiative.yaml` and `capability.yaml` (`brief.system_context`) explain what the system/product does today before describing what is changing.
+- [ ] **Service role before change:** Every component in `topology.yaml` explains what the service does today (`role_summary`) and what changes (`summary`) in plain English.
+- [ ] **No raw `prefix:slug` IDs in prose:** Never write `service:payment`, `store:openfga-db`, `topic:orders`, `endpoint:...`, `concept:...`, `table:...`, or `rule:...` inside `title`, `summary`, `problem`, `context`, `outcomes`, `given`, `when`, or `then`. Use human names (*Payment Service*, *OpenFGA Database*, *Orders Stream*) in prose and reserve canonical IDs for structured reference fields (`target`, `from`, `to`, `store`, `affects`).
+- [ ] **No raw SQL dumps or internal jargon:** Summarize business rules and data changes in plain English instead of pasting `SELECT ... FOR UPDATE` SQL or unexplained acronyms.
+- [ ] **Quote YAML strings containing `#`:** Always quote strings containing `#1`, `#2`, `Step #1`, `Recipient #2`, etc. (e.g. `"Recipient #1 has already signed"`), or YAML will silently truncate them as comments!
+- [ ] **Prefix human actors with `actor:`:** Never use bare words like `Customer` or `Admin` in `walkthroughs.yaml` `from` / `to`.

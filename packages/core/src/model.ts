@@ -1,5 +1,12 @@
 import type {
   CallGraphEvidence,
+  CapabilityDataFile,
+  CapabilityDeliveryFile,
+  CapabilityDesignFile,
+  CapabilityFile,
+  CapabilityProofFile,
+  CapabilityTopologyFile,
+  ChangeRequestFile,
   CiteAnchorsFile,
   ComponentFile,
   ContractsFile,
@@ -10,6 +17,7 @@ import type {
   FlowFile,
   GlossaryEntry,
   HandlersFile,
+  InitiativeFile,
   OrientationFile,
   PlanBaseLockFile,
   PlanChangesFile,
@@ -28,6 +36,7 @@ import type {
   SurfaceInventory,
   SystemFile,
   TopicFile,
+  WalkthroughsFile,
 } from "@groundwork/schema";
 
 export interface SpaceProblem {
@@ -105,6 +114,27 @@ export interface LoadedDesignSystem {
   readonly components?: readonly DesignSystemComponent[];
 }
 
+export interface LoadedInitiative {
+  readonly id: string; // canonical: initiative:<slug>
+  readonly slug: string;
+  readonly dir: string;
+  readonly manifest: InitiativeFile;
+}
+
+export interface LoadedCapability {
+  readonly id: string; // canonical: capability:<slug>
+  readonly slug: string;
+  readonly dir: string;
+  readonly manifest: CapabilityFile;
+  readonly walkthroughs?: WalkthroughsFile;
+  readonly design?: CapabilityDesignFile;
+  readonly data?: CapabilityDataFile;
+  readonly topology?: CapabilityTopologyFile;
+  readonly delivery?: CapabilityDeliveryFile;
+  readonly proof?: CapabilityProofFile;
+  readonly reviews: readonly ChangeRequestFile[];
+}
+
 export interface SpaceModel {
   readonly root_dir: string;
   readonly config: SpaceConfig;
@@ -118,5 +148,7 @@ export interface SpaceModel {
   readonly flows: readonly FlowFile[];
   readonly evidence: Readonly<Record<string, RepoEvidence>>;
   readonly plans: readonly LoadedPlan[];
+  readonly initiatives: readonly LoadedInitiative[];
+  readonly capabilities: readonly LoadedCapability[];
   readonly problems: readonly SpaceProblem[];
 }

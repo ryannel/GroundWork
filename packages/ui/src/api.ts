@@ -1,4 +1,4 @@
-import type { SpacePayload, WorkspaceSummary } from "./types";
+import type { ChangeRequestFile, SpacePayload, WorkspaceSummary } from "./types";
 
 export const IS_STATIC_DEMO = import.meta.env.VITE_STATIC_DEMO === "true";
 
@@ -38,6 +38,85 @@ export function buildPrototypeUrl(
     return `./demo-data/prototypes/${key}/${encodeURIComponent(planSlug)}/${encodeURIComponent(fileName)}?xray=${xray ? "1" : "0"}&state=${encodeURIComponent(state)}${themeQuery}${tokensQuery}`;
   }
   return `/api/prototype?workspace=${encodeURIComponent(wsId)}${projectId ? `&project=${encodeURIComponent(projectId)}` : ""}&plan=${encodeURIComponent(planSlug)}&file=${encodeURIComponent(file)}&xray=${xray ? "1" : "0"}&state=${encodeURIComponent(state)}${themeQuery}${tokensQuery}`;
+}
+
+export interface CapabilityPrototypeUrlOptions {
+  readonly state?: string;
+  readonly xray?: boolean;
+  readonly highlight?: string;
+  readonly theme?: "light" | "dark";
+  readonly tokens?: string;
+}
+
+export function buildCapabilityPrototypeUrl(
+  ws: string,
+  capabilitySlug: string,
+  file: string,
+  project?: string,
+  opts?: CapabilityPrototypeUrlOptions,
+): string {
+  const params = new URLSearchParams();
+  params.set("workspace", ws);
+  if (project) params.set("project", project);
+  params.set("capability", capabilitySlug);
+  params.set("file", file);
+  params.set("xray", opts?.xray ? "1" : "0");
+  params.set("state", opts?.state ?? "default");
+  if (opts?.highlight) params.set("highlight", opts.highlight);
+  if (opts?.theme) params.set("theme", opts.theme);
+  if (opts?.tokens) params.set("tokens", opts.tokens);
+  if (IS_STATIC_DEMO) {
+    const fileName = file.replace(/^\.\//, "").replace(/^prototypes\//, "");
+    const key = safeWorkspaceKey(ws, project);
+    return `./demo-data/capabilities/${key}/${encodeURIComponent(capabilitySlug)}/${encodeURIComponent(fileName)}?${params.toString()}`;
+  }
+  return `/api/prototype?${params.toString()}`;
+}
+
+export function buildCapabilityAssetUrl(
+  ws: string,
+  capabilitySlug: string,
+  file: string,
+  project?: string,
+): string {
+  if (IS_STATIC_DEMO) {
+    const key = safeWorkspaceKey(ws, project);
+    const clean = file.replace(/^\.\//, "");
+    return `./demo-data/capabilities/${key}/${encodeURIComponent(capabilitySlug)}/${clean}`;
+  }
+  const params = new URLSearchParams();
+  params.set("workspace", ws);
+  if (project) params.set("project", project);
+  params.set("capability", capabilitySlug);
+  params.set("file", file);
+  return `/api/capability-asset?${params.toString()}`;
+}
+
+export interface PostCapabilityReviewInput {
+  readonly workspace: string;
+  readonly project?: string;
+  readonly capability_slug: string;
+  readonly target_id: string;
+  readonly author: string;
+  readonly body: string;
+  readonly kind?: "note" | "change_request";
+  readonly affects?: readonly string[];
+  readonly proposed_amendment?: string;
+}
+
+export async function postCapabilityReview(
+  input: PostCapabilityReviewInput,
+): Promise<{ readonly note: ChangeRequestFile }> {
+  const res = await fetch("/api/reviews", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    const body = (await res.json().catch(() => undefined)) as { error?: string } | undefined;
+    throw new Error(body?.error ?? `Failed to post capability review (${res.status})`);
+  }
+  return (await res.json()) as { readonly note: ChangeRequestFile };
 }
 
 export function spaceQuery(workspace: string, project?: string): URLSearchParams {

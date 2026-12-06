@@ -2,6 +2,7 @@ export const TOP_LEVEL_COMMANDS = [
   "init",
   "serve",
   "workspace",
+  "project",
   "scan",
   "sync",
   "map",
@@ -9,6 +10,8 @@ export const TOP_LEVEL_COMMANDS = [
   "handlers",
   "cites",
   "skills",
+  "capability",
+  "initiative",
   "plan",
   "design",
   "schema",
@@ -48,6 +51,7 @@ GETTING STARTED
     serve       Launch the interactive Web UI (default: http://localhost:3456).
     workspace   List, add (clone/connect), init, check, status, and refresh
                 GroundWork workspaces.
+    project     Register a new project inside a multi-project workspace.
 
 SCANNING & MAPPING
     scan        Deterministically scan a source repository into evidence JSON.
@@ -59,6 +63,8 @@ SCANNING & MAPPING
     cites       Reanchor code citations after source lines move.
 
 PLANNING & MAINTENANCE
+    capability  List, validate, and inspect change readiness for v2 capabilities.
+    initiative  List v2 initiatives and rolled-up capability status.
     plan        Create, check gates, diff, wave-schedule, export, lock, and land
                 4-pillar change plans.
     design      Build a design brief for a plan's Design pillar.
@@ -248,6 +254,7 @@ SYNOPSIS
     groundwork workspace list [--json]
     groundwork workspace add <owner/repo | git-url | local-dir> [--name <dir>] [--branch <branch>] [--json]
     groundwork workspace init <dir> [--id <id>] [--name <name>] [--mode org|projects]
+    groundwork workspace project-add <repo-path-or-url> --workspace <ws> [--id <id>] [--name <name>] [--repo-key <key>] [--branch <branch>] [--skip-scan] [--json]
     groundwork workspace check <ws> [--project <id>] [--limit <n>] [--all] [--json]
     groundwork workspace status <ws> [--project <id>] [--fetch] [--repo <key>] [--json]
     groundwork workspace refresh <ws> [--project <id>] [--fetch] [--pull] [--sync] [--force] [--repo <key>] [--json]
@@ -257,17 +264,22 @@ DESCRIPTION
     their root. Connected workspaces live in workspaces/ (gitignored here).
 
 SUBCOMMANDS
-    list     Show all discovered workspaces (workspaces/* and examples/*).
-    add      Connect an EXISTING workspace repo (GitHub shorthand, Git URL, or
-             local path). Clones into workspaces/<slug>/ or writes a pointer
-             file, validates workspace.yaml, warms .groundwork/index.db, and
-             syncs skills + agent symlinks. Does NOT overwrite workspace.yaml.
-    init     Bootstrap a BRAND-NEW workspace directory from scratch and
-             register a pointer in workspaces/<slug>.yaml.
-    check    Validate schemas, index integrity, orientation, and plan gates.
-             Exits non-zero if errors or failing plan gates are found.
-    status   Check whether configured source repos are clean, stale, or behind.
-    refresh  Re-scan stale source repos into evidence/ and optionally --sync.
+    list         Show all discovered workspaces (workspaces/* and examples/*).
+    add          Connect an EXISTING workspace repo (GitHub shorthand, Git URL, or
+                 local path). Clones into workspaces/<slug>/ or writes a pointer
+                 file, validates workspace.yaml, warms .groundwork/index.db, and
+                 syncs skills + agent symlinks. Does NOT overwrite workspace.yaml.
+    init         Bootstrap a BRAND-NEW workspace directory from scratch and
+                 register a pointer in workspaces/<slug>.yaml.
+    project-add  Register a project inside a multi-project workspace (alias for
+                 'groundwork project add'): scaffolds projects/<slug>/project.yaml,
+                 updates workspace.yaml, runs initial scan, and warms index.db.
+    check        Validate schemas, index integrity, orientation, and plan gates.
+                 Exits non-zero if errors or failing plan gates are found.
+    status       Check whether configured source repos are clean, stale, or behind,
+                 reporting local branch, detached HEAD, origin/<default_branch>
+                 ahead/behind counts, and detached submodules.
+    refresh      Re-scan stale source repos into evidence/ and optionally --sync.
 
 OPTIONS
     --name <val>     For 'add': local folder/pointer slug under workspaces/.
@@ -290,6 +302,39 @@ EXAMPLES
     groundwork workspace init workspaces/my-org --name "My Org"
     groundwork workspace check workspace:acme-studios
     groundwork workspace refresh workspace:acme-studios --fetch --sync
+`,
+
+  project: `GROUNDWORK-PROJECT(1)           GroundWork CLI           GROUNDWORK-PROJECT(1)
+
+NAME
+    groundwork project — register projects inside a multi-project workspace
+
+SYNOPSIS
+    groundwork project add <repo-path-or-url> --workspace <ws> [--id <id>] [--name <name>] [--repo-key <key>] [--branch <branch>] [--skip-scan] [--json]
+
+DESCRIPTION
+    Scaffolds a new project inside a multi-project workspace (--mode projects):
+      1. Creates projects/<slug>/project.yaml and standard subdirectories
+         (systems/, externals/, flows/, plans/, evidence/, unassigned/).
+      2. Registers project:<slug> in workspace.yaml.
+      3. Clones remote repos into .groundwork/repos/<repo-key> (if Git URL or
+         GitHub shorthand) or links local directories directly.
+      4. Runs the initial deterministic repository scan (unless --skip-scan)
+         and warms .groundwork/index.db.
+
+OPTIONS
+    --workspace <ws>   Target multi-project workspace ID or directory (required)
+    --id <id>          Explicit project ID (default: project:<repo-slug>)
+    --name <name>      Human display name for project.yaml
+    --repo-key <key>   Key under repos: in project.yaml (default: repo basename)
+    --branch <name>    Branch to clone for remote repositories
+    --skip-scan        Scaffold and register without running initial scan
+    --json             Emit machine-readable JSON result
+
+EXAMPLES
+    groundwork project add ../my-app --workspace workspace:personal
+    groundwork project add owner/my-app --workspace workspace:personal --id project:my-app --name "My App"
+    groundwork workspace project-add ../my-app --workspace workspace:personal
 `,
 
   scan: `GROUNDWORK-SCAN(1)              GroundWork CLI              GROUNDWORK-SCAN(1)
@@ -486,6 +531,56 @@ OPTIONS
 EXAMPLES
     groundwork skills sync .
     groundwork skills sync workspaces/my-org --dry-run
+`,
+
+  capability: `GROUNDWORK-CAPABILITY(1)        GroundWork CLI        GROUNDWORK-CAPABILITY(1)
+
+NAME
+    groundwork capability — scaffold, list, validate, and inspect v2 capabilities
+
+SYNOPSIS
+    groundwork capability init <slug> [--title <title>] [--disposition build|manual|buy|defer] [--initiative <id>] [--workspace <ws>] [--project <id>] [--json]
+    groundwork capability list [--workspace <ws>] [--project <id>] [--json]
+    groundwork capability check [<id-or-slug>] [--workspace <ws>] [--project <id>] [--json]
+    groundwork capability next <id-or-slug> [--workspace <ws>] [--project <id>] [--json]
+
+DESCRIPTION
+    Scaffolds, inspects, and validates v2 Capability specs under capabilities/<slug>/.
+    \`init\` scaffolds plain-English v2 capability YAML files pre-populated with
+    \`system_context\` synthesized from the Space's systems and components.
+    \`check\` validates schema correctness, static projection secret/audience
+    boundaries, walkthrough -> proof references, design medium files, plain-English
+    accessibility lints (YAML # truncation, raw IDs in prose, missing summaries,
+    unknown bare actors), and per-change readiness.
+
+SUBCOMMANDS
+    init   Scaffold a new v2 capability directory with synthesized system_context.
+    list   List all capabilities with posture, disposition, and change counts.
+    check  Evaluate one capability (or all capabilities) and fail on errors.
+    next   Show ready, blocked, and draft Changes for a capability.
+
+EXAMPLES
+    groundwork capability init fraud-hold --title "Pre-Capture Fraud Hold" --workspace workspace:oss-dogfood --project project:astronomy-shop
+    groundwork capability list --workspace workspace:personal
+    groundwork capability check --workspace workspace:personal
+    groundwork capability next campaign-prep-and-mcp --workspace workspace:personal
+`,
+
+  initiative: `GROUNDWORK-INITIATIVE(1)        GroundWork CLI        GROUNDWORK-INITIATIVE(1)
+
+NAME
+    groundwork initiative — list v2 initiatives and rolled-up capability status
+
+SYNOPSIS
+    groundwork initiative list [--workspace <ws>] [--project <id>] [--json]
+
+DESCRIPTION
+    Lists v2 Initiatives under initiatives/<slug>/ with their capabilities,
+    posture/disposition rollup, and validation status.
+
+EXAMPLES
+    groundwork initiative list --workspace workspace:personal
+    groundwork initiative list --workspace workspace:oss-dogfood --project project:documenso
 `,
 
   plan: `GROUNDWORK-PLAN(1)              GroundWork CLI              GROUNDWORK-PLAN(1)

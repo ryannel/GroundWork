@@ -263,8 +263,10 @@ export function buildComponentBindings(
 
   // Outbound HTTP keys modeled in this component's handlers/procedures
   const modeledOutboundKeys = new Map<SurfaceKey, string[]>();
+  const allModeledCallStepIds: string[] = [];
   for (const step of stepGraph.byComponent.get(comp.id) ?? []) {
     if (step.effect.kind === "call") {
+      if (!allModeledCallStepIds.includes(step.id)) allModeledCallStepIds.push(step.id);
       for (const outKey of outboundKeyByEndpointId.get(step.effect.endpoint_id) ?? []) {
         addMulti(modeledOutboundKeys, outKey, step.id);
       }
@@ -347,6 +349,14 @@ export function buildComponentBindings(
       if (m && m.length > 0) {
         boundIds = m;
         matchedVia = "modeled_call";
+      } else {
+        const isDynamicOutbound =
+          surfaceKey.startsWith("outbound:dynamic:") ||
+          records.every((r) => (r.details as Record<string, unknown> | undefined)?.dynamic === true);
+        if (isDynamicOutbound && allModeledCallStepIds.length > 0) {
+          boundIds = allModeledCallStepIds;
+          matchedVia = "modeled_call";
+        }
       }
     }
 

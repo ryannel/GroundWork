@@ -43,7 +43,91 @@ function tsExprToLiteral(node: ts.Expression): string | null {
     if (left !== null && right !== null) return left + right;
     if (right !== null && right.startsWith("/")) return `{param}${right}`;
   }
+  if (ts.isObjectLiteralExpression(node)) {
+    for (const prop of node.properties) {
+      if (ts.isPropertyAssignment(prop)) {
+        const pname = ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) ? prop.name.text.toLowerCase() : "";
+        if (pname === "url" || pname === "path" || pname === "endpoint" || pname === "uri") {
+          const val = tsExprToLiteral(prop.initializer);
+          if (val !== null) return val;
+        }
+      }
+    }
+  }
+  if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === "URL" && node.arguments?.[0]) {
+    return tsExprToLiteral(node.arguments[0]);
+  }
+  if (ts.isCallExpression(node)) {
+    const fn = tsCalleeName(node.expression);
+    if (fn && /(?:^|\.)(?:formatPath|buildUrl|withBasePath|resolveUrl|encodeURI)$/i.test(fn) && node.arguments[0]) {
+      return tsExprToLiteral(node.arguments[0]);
+    }
+  }
   return null;
+}
+
+function extractMethodFromArgs(args: readonly ts.Expression[]): string | undefined {
+  for (const arg of args) {
+    if (ts.isObjectLiteralExpression(arg)) {
+      for (const prop of arg.properties) {
+        if (ts.isPropertyAssignment(prop)) {
+          const pname = ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) ? prop.name.text.toLowerCase() : "";
+          if (pname === "method") {
+            const val = tsExprToLiteral(prop.initializer);
+            if (val && /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/i.test(val.trim())) {
+              return val.trim().toUpperCase();
+            }
+          }
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+const NON_HTTP_HELPER_METHODS = new Set([
+  "tostring", "valueof", "join", "split", "slice", "trim", "trimstart", "trimend",
+  "replace", "replaceall", "match", "matchall", "test", "exec", "search",
+  "encodeuricomponent", "decodeuricomponent", "encodeuri", "decodeuri",
+  "map", "filter", "reduce", "reduceright", "foreach", "find", "findindex",
+  "some", "every", "flat", "flatmap", "entries", "keys", "values", "from", "isarray",
+  "stringify", "parse", "push", "pop", "shift", "unshift", "concat", "includes",
+  "indexof", "lastindexof", "startswith", "endswith", "tolowercase", "touppercase",
+  "charat", "padstart", "padend", "substring", "substr", "repeat",
+  "assign", "freeze", "seal", "defineproperty", "hasownproperty",
+  "now", "toisostring", "gettime", "log", "warn", "error", "debug", "info", "trace",
+  "formatpath", "json", "text", "blob", "arraybuffer", "clone", "abort",
+]);
+
+const NON_HTTP_GLOBAL_CALLEES = new Set([
+  "String", "Number", "Boolean", "Array", "Object", "JSON", "Math", "Date",
+  "RegExp", "URL", "URLSearchParams", "Headers", "FormData", "AbortController",
+  "Promise", "Error", "TypeError", "RangeError", "Map", "Set", "WeakMap", "WeakSet",
+  "Symbol", "BigInt", "parseInt", "parseFloat", "isNaN", "isFinite", "setTimeout",
+  "clearTimeout", "setInterval", "clearInterval", "encodeURIComponent", "decodeURIComponent",
+]);
+
+function isNonHttpHelperCallee(callee: string): boolean {
+  if (NON_HTTP_GLOBAL_CALLEES.has(callee)) return true;
+  const parts = callee.split(".");
+  if (parts.length >= 2 && NON_HTTP_GLOBAL_CALLEES.has(parts[0]!)) return true;
+  const leaf = parts[parts.length - 1]!.toLowerCase();
+  if (NON_HTTP_HELPER_METHODS.has(leaf)) return true;
+  if (parts.length >= 2 && /^(?:searchparams|params|queryparams|headers|url|formdata)$/i.test(parts[parts.length - 2]!)) {
+    return true;
+  }
+  return false;
+}
+
+function matchesScannedOutbound(callee: string, extractor: string): boolean {
+  if (isNonHttpHelperCallee(callee)) return false;
+  if (extractor === "ts-fetch") {
+    return /(?:^|\.)fetch$/i.test(callee) || isTsHttpClientCall(callee);
+  }
+  if (extractor === "ts-axios") {
+    return /(?:^|\.)axios(?:\.|$)/i.test(callee) || isTsHttpClientCall(callee);
+  }
+  return true;
 }
 
 function tsCalleeName(expr: ts.Expression): string | undefined {
@@ -147,6 +231,19 @@ function extractTsFile(
   const hasExportModifier = (node: ts.Node): boolean =>
     ts.canHaveModifiers(node) && Boolean(ts.getModifiers(node)?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
 
+  const ROUTE_REGISTRATION_METHODS = new Set([
+    "get",
+    "post",
+    "put",
+    "delete",
+    "patch",
+    "all",
+    "use",
+    "head",
+    "options",
+  ]);
+  const seenRouteSymbolIds = new Set<string>();
+
   const analyzeFunctionBody = (
     symbolId: string,
     symbolName: string,
@@ -154,7 +251,24 @@ function extractTsFile(
     body: ts.ConciseBody | undefined,
   ) => {
     if (!body) return;
-    const paramNames = params.map((p) => (ts.isIdentifier(p.name) ? p.name.text : "")).filter(Boolean);
+    const paramBindings: { index: number; names: string[] }[] = [];
+    for (let pi = 0; pi < params.length; pi++) {
+      const p = params[pi]!;
+      if (ts.isIdentifier(p.name)) {
+        paramBindings.push({ index: pi, names: [p.name.text] });
+      } else if (ts.isObjectBindingPattern(p.name)) {
+        const names: string[] = [];
+        for (const el of p.name.elements) {
+          if (ts.isIdentifier(el.name)) {
+            const propName = el.propertyName && ts.isIdentifier(el.propertyName) ? el.propertyName.text : el.name.text;
+            if (/^(?:url|path|endpoint|uri|href)$/i.test(propName)) {
+              names.push(el.name.text);
+            }
+          }
+        }
+        if (names.length > 0) paramBindings.push({ index: pi, names });
+      }
+    }
     let detectedWrapperParam: { index: number; methodHint?: string } | undefined;
 
     const visitExprForCalls = (expr: ts.Node, outNodes: CallGraphLogicNode[]) => {
@@ -165,16 +279,21 @@ function extractTsFile(
           const argLiterals = expr.arguments.map((a) => tsExprToLiteral(a));
 
           // Check if this function wraps an HTTP client using one of its own parameters
-          if (isTsHttpClientCall(callee) && paramNames.length > 0 && !detectedWrapperParam) {
+          if (isTsHttpClientCall(callee) && paramBindings.length > 0 && !detectedWrapperParam) {
             for (let ai = 0; ai < Math.min(expr.arguments.length, 2); ai++) {
               const argTxt = expr.arguments[ai]!.getText(sf);
-              const matchedParamIdx = paramNames.findIndex((pn) =>
-                new RegExp(`\\b${pn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(argTxt),
+              const matched = paramBindings.find((pb) =>
+                pb.names.some((pn) =>
+                  new RegExp(`\\b${pn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(argTxt),
+                ),
               );
-              if (matchedParamIdx >= 0) {
+              if (matched) {
                 detectedWrapperParam = {
-                  index: matchedParamIdx,
-                  methodHint: inferMethodFromName(callee) ?? inferMethodFromName(symbolName),
+                  index: matched.index,
+                  methodHint:
+                    extractMethodFromArgs(expr.arguments) ??
+                    inferMethodFromName(callee) ??
+                    inferMethodFromName(symbolName),
                 };
                 break;
               }
@@ -218,22 +337,35 @@ function extractTsFile(
           });
 
           // Classify effect node
-          const scannedOutbound = findSurfaceOnLine(surfaceIdx, relFile, line, ["outbound_call"]);
+          const rawScannedOutbound = findSurfaceOnLine(surfaceIdx, relFile, line, ["outbound_call"]);
+          const scannedOutbound =
+            rawScannedOutbound && matchesScannedOutbound(callee, rawScannedOutbound.extractor)
+              ? rawScannedOutbound
+              : undefined;
           const scannedTopic = findSurfaceOnLine(surfaceIdx, relFile, line, ["topic"]);
           if (scannedOutbound || isTsHttpClientCall(callee)) {
             const lit = argLiterals.find((x) => x !== null);
             const parsed = lit ? extractHttpPathFromLiteral(lit) : null;
+            const argMethod = extractMethodFromArgs(expr.arguments);
+            const scannedMethod =
+              typeof scannedOutbound?.details?.method === "string" ? scannedOutbound.details.method : undefined;
             const method =
-              (typeof scannedOutbound?.details?.method === "string" ? scannedOutbound.details.method : undefined) ??
+              (scannedMethod && scannedMethod !== "ANY" ? scannedMethod : undefined) ??
+              argMethod ??
+              scannedMethod ??
               inferMethodFromName(callee) ??
               "ANY";
             const targetPath =
               (typeof scannedOutbound?.details?.path === "string" ? scannedOutbound.details.path : undefined) ??
               parsed?.path;
+            const fallbackTarget =
+              !targetPath && !isTsHttpClientCall(callee) && !isNonHttpHelperCallee(callee)
+                ? callee
+                : undefined;
             outNodes.push({
               kind: "http_call",
               line,
-              ...(targetPath ? { target: `${method} ${targetPath}` } : { target: callee }),
+              ...(targetPath ? { target: `${method} ${targetPath}` } : fallbackTarget ? { target: fallbackTarget } : {}),
               ...(scannedOutbound ? { surface_id: scannedOutbound.surface_id } : {}),
             });
           } else if (scannedTopic || isTsPublishCall(callee)) {
@@ -375,6 +507,54 @@ function extractTsFile(
     }
   };
 
+  const extractRouteRegistrationCalls = (expr: ts.Expression) => {
+    if (!ts.isCallExpression(expr) || !ts.isPropertyAccessExpression(expr.expression)) return;
+    // Walk chained calls first so registrations are emitted in source order
+    if (ts.isCallExpression(expr.expression.expression)) {
+      extractRouteRegistrationCalls(expr.expression.expression);
+    }
+    const method = expr.expression.name.text.toLowerCase();
+    if (!ROUTE_REGISTRATION_METHODS.has(method) || expr.arguments.length < 2) return;
+    const firstArg = tsExprToLiteral(expr.arguments[0]!);
+    if (!firstArg || (!firstArg.startsWith("/") && !firstArg.startsWith("*"))) return;
+
+    const callLine = getTsLine(sf, expr.expression.name.getStart(sf));
+    const callEndLine = getTsLine(sf, expr.getEnd());
+    const verb = method === "all" || method === "use" ? "ANY" : method.toUpperCase();
+    const symName = `${verb} ${firstArg}`;
+    const baseId = `${relFile}::${symName}`;
+    const id = seenRouteSymbolIds.has(baseId) ? `${baseId}@L${callLine}` : baseId;
+    seenRouteSymbolIds.add(id);
+
+    symbols.push({
+      id,
+      name: symName,
+      kind: "function",
+      file: relFile,
+      package_root: pkgRoot,
+      lines: [callLine, callEndLine],
+    });
+
+    let inlineHandler: ts.ArrowFunction | ts.FunctionExpression | undefined;
+    for (let ai = expr.arguments.length - 1; ai >= 1; ai--) {
+      const arg = expr.arguments[ai]!;
+      if (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)) {
+        inlineHandler = arg;
+        break;
+      }
+    }
+    if (inlineHandler) {
+      analyzeFunctionBody(id, symName, inlineHandler.parameters, inlineHandler.body);
+    } else {
+      const lastArg = expr.arguments[expr.arguments.length - 1]!;
+      if (ts.isIdentifier(lastArg)) {
+        edges.push({ from_symbol: id, to_name: lastArg.text, file: relFile, line: callLine });
+      } else if (ts.isCallExpression(lastArg)) {
+        analyzeFunctionBody(id, symName, [], lastArg);
+      }
+    }
+  };
+
   for (const stmt of sf.statements) {
     const startLine = getTsLine(sf, stmt.getStart(sf));
     const endLine = getTsLine(sf, stmt.getEnd());
@@ -395,7 +575,37 @@ function extractTsFile(
       analyzeFunctionBody(id, name, stmt.parameters, stmt.body);
     } else if (ts.isVariableStatement(stmt)) {
       for (const decl of stmt.declarationList.declarations) {
-        if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+        if (!decl.initializer) continue;
+        if (exported && ts.isObjectBindingPattern(decl.name)) {
+          // Destructured route handler exports: e.g. `export const { GET, POST } = createFromSource(...)`
+          const declEndLine = getTsLine(sf, decl.getEnd());
+          for (const el of decl.name.elements) {
+            if (!ts.isIdentifier(el.name)) continue;
+            const name = el.name.text;
+            const id = `${relFile}::${name}`;
+            symbols.push({
+              id,
+              name,
+              kind: "function",
+              file: relFile,
+              package_root: pkgRoot,
+              lines: [startLine, declEndLine],
+              exported: true,
+            });
+            if (ts.isCallExpression(decl.initializer)) {
+              analyzeFunctionBody(id, name, [], decl.initializer);
+            } else if (ts.isIdentifier(decl.initializer)) {
+              edges.push({
+                from_symbol: id,
+                to_name: decl.initializer.text,
+                file: relFile,
+                line: startLine,
+              });
+            }
+          }
+          continue;
+        }
+        if (!ts.isIdentifier(decl.name)) continue;
         if (ts.isArrowFunction(decl.initializer) || ts.isFunctionExpression(decl.initializer)) {
           const name = decl.name.text;
           const id = `${relFile}::${name}`;
@@ -410,6 +620,7 @@ function extractTsFile(
           });
           analyzeFunctionBody(id, name, decl.initializer.parameters, decl.initializer.body);
         } else if (ts.isCallExpression(decl.initializer)) {
+          extractRouteRegistrationCalls(decl.initializer);
           // Wrapped handlers: e.g. `const handler = auth(async function(req) { ... })` or `export const GET = withAuth(...)`
           const innerFn = decl.initializer.arguments.find(
             (a): a is ts.ArrowFunction | ts.FunctionExpression =>
@@ -455,6 +666,8 @@ function extractTsFile(
           });
         }
       }
+    } else if (ts.isExpressionStatement(stmt)) {
+      extractRouteRegistrationCalls(stmt.expression);
     } else if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
       // Re-exported handlers: e.g. `export { GET, POST } from "./handler"`
       const fromSpec =
@@ -500,6 +713,7 @@ function extractTsFile(
       if (ts.isArrowFunction(stmt.expression) || ts.isFunctionExpression(stmt.expression)) {
         analyzeFunctionBody(id, "default", stmt.expression.parameters, stmt.expression.body);
       } else if (ts.isCallExpression(stmt.expression)) {
+        extractRouteRegistrationCalls(stmt.expression);
         const innerFn = stmt.expression.arguments.find(
           (a): a is ts.ArrowFunction | ts.FunctionExpression =>
             ts.isArrowFunction(a) || ts.isFunctionExpression(a),

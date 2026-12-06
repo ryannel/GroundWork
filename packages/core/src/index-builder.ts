@@ -11,12 +11,32 @@ import {
   findTriggerSymbol,
   normalizeRoutePath,
 } from "./call-graph-synthesis.js";
-import { matchesTriagePattern } from "./completeness.js";
+/**
+ * Unified triage matcher across index-builder and gap-ledger.
+ * Matches exact or glob patterns against both surface_id and canonical lowercase surface_key,
+ * supporting `**` anywhere and a trailing `*` crossing `/`.
+ */
+export function matchesTriageSurfacePattern(candidate: string, pattern: string): boolean {
+  if (!candidate || !pattern) return false;
+  if (candidate === pattern) return true;
+  const lcCand = candidate.toLowerCase();
+  const lcPat = pattern.toLowerCase();
+  if (lcCand === lcPat) return true;
+  if (!lcPat.includes("*")) return false;
+  const normalizedPat =
+    lcPat.endsWith("*") && !lcPat.endsWith("**") ? `${lcPat.slice(0, -1)}**` : lcPat;
+  const escaped = normalizedPat
+    .replace(/\*\*/g, "__GLOBSTAR__")
+    .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\*/g, "[^/]*")
+    .replace(/__GLOBSTAR__/g, ".*");
+  return new RegExp(`^${escaped}$`).test(lcCand);
+}
 import { evaluateComponentHandlers } from "./handlers-brief.js";
-import type { SpaceModel, SpaceProblem } from "./model.js";
+import type { LoadedComponent, LoadedSystem, SpaceModel, SpaceProblem } from "./model.js";
 import { buildStepGraph, type NormalizedStep, type StepGraph } from "./step-graph.js";
 
-export type EdgeKind = "call" | "unresolved_call" | "publish" | "consume" | "read" | "write" | "causes" | "depends" | "groups";
+export type EdgeKind = "call" | "observed" | "unresolved_call" | "publish" | "consume" | "read" | "write" | "causes" | "depends" | "groups";
 
 export interface DerivedEdge {
   readonly from: string; // component ID
@@ -348,7 +368,7 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
         triageRules.some(
           (r) =>
             r.disposition !== "deferred" &&
-            candidates.some((c) => Boolean(c) && matchesTriagePattern(c!, r.surface)),
+            candidates.some((c) => Boolean(c) && matchesTriageSurfacePattern(c!, r.surface)),
         );
 
       // Check declared schema references on endpoints (only flag dangling refs, not endpoints without authored schemas)
@@ -930,21 +950,30 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
         triageRules.some(
           (r) =>
             r.disposition !== "deferred" &&
-            candidates.some((c) => Boolean(c) && matchesTriagePattern(c!, r.surface)),
+            candidates.some((c) => Boolean(c) && matchesTriageSurfacePattern(c!, r.surface)),
         );
 
       for (const s of outbound) {
         if (isDeclarationOnlyOutbound(s)) continue;
         const d = (s.details ?? {}) as Record<string, unknown>;
         if (d.dynamic === true) {
-          dynamicFiles.add(s.file);
+          if (
+            !isOutboundTriaged([
+              s.surface_id,
+              s.surface_key,
+              ...(s.match_keys ?? []),
+              `outbound:dynamic:${s.file}`,
+            ])
+          ) {
+            dynamicFiles.add(s.file);
+          }
           continue;
         }
         // Case 1: Outbound WebSocket client connection (e.g. outbound:ws:...)
         if (s.surface_id.startsWith("outbound:ws:")) {
           if (compDepth !== "full" || sys.system.mapped === false) continue;
           if (modeledWsByComp.has(comp.id)) continue;
-          if (isOutboundTriaged([s.surface_id, "outbound:ws:*"])) continue;
+          if (isOutboundTriaged([s.surface_id, s.surface_key, ...(s.match_keys ?? []), "outbound:ws:*"])) continue;
           const wsKey = `${comp.id}|ws`;
           if (seenObserved.has(wsKey)) continue;
           seenObserved.add(wsKey);
@@ -1118,7 +1147,7 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
           seenObserved.add(obsKey);
 
           const canonicalOutbound = `outbound:${method}:${rawPath}`;
-          if (isOutboundTriaged([s.surface_id, canonicalOutbound])) continue;
+          if (isOutboundTriaged([s.surface_id, s.surface_key, ...(s.match_keys ?? []), canonicalOutbound])) continue;
 
           gaps.push({
             kind: "unmodeled_connection",
@@ -1421,8 +1450,9 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
           const isTriaged = callerTriage.some(
             (r) =>
               r.disposition !== "deferred" &&
-              (matchesTriagePattern(s.surface_id, r.surface) ||
-                matchesTriagePattern(`observed:${targetRef!.comp.slug}`, r.surface)),
+              (matchesTriageSurfacePattern(s.surface_id, r.surface) ||
+                (Boolean(s.surface_key) && matchesTriageSurfacePattern(s.surface_key!, r.surface)) ||
+                matchesTriageSurfacePattern(`observed:${targetRef!.comp.slug}`, r.surface)),
           );
           if (isTriaged) continue;
 

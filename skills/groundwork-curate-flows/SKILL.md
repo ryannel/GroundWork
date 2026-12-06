@@ -20,9 +20,9 @@ Use this skill to capture high-value end-to-end journeys (e.g., checkout, onboar
    ```
 
 2. **Author `flows/<slug>.yaml`**:
-   - Give the flow a stable `id: flow:<slug>`, clear `name`, `summary`, and `entry` entity ID.
-   - List ordered `steps` referencing real modeled entities (`screen:...`, `ep:...`, `handler:...`, `msg:...`, `store:...`) so every hop validates against `SpaceIndex`.
-   - Call out failure modes, retries, and asynchronous boundaries explicitly.
+   - Give the flow a stable `id: flow:<slug>`, clear plain-English `name`, `summary` (written for a first-time viewer with zero prior codebase context — no raw `prefix:slug` IDs in prose), and `entry` entity ID.
+   - List ordered `steps` referencing real modeled entities (`screen:...`, `ep:...`, `handler:...`, `msg:...`, `store:...`) in their structured reference fields so every hop validates against `SpaceIndex`, while keeping each step's `summary` / description in plain English.
+   - Call out failure modes, retries, and asynchronous boundaries explicitly in readable language.
 
 3. **Validate integrity**:
    ```bash

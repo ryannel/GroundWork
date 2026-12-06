@@ -370,3 +370,333 @@ config:
     }),
   );
 });
+
+describe("Declarative schema, config, spec ownership, and package-root regressions", () => {
+  it("extracts Prisma schema.prisma models, @map/@@map, and @relation FKs while suppressing historical migrations/*.sql", async () => {
+    const repo = makeTempRepo({
+      "packages/prisma/package.json": JSON.stringify({
+        name: "@acme/prisma",
+        dependencies: { prisma: "5.0.0", kysely: "0.27.0" },
+      }),
+      "packages/prisma/schema.prisma": `
+        datasource db {
+          provider = "postgresql"
+          url      = env("DATABASE_URL")
+        }
+
+        model User {
+          id        Int        @id @default(autoincrement())
+          email     String     @unique @map("email_address")
+          envelopes Envelope[]
+          @@map("users")
+        }
+
+        model Envelope {
+          id        String   @id @default(cuid())
+          title     String
+          userId    Int      @map("user_id")
+          user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+        }
+      `,
+      "packages/prisma/migrations/20230101_init/migration.sql": `
+        CREATE TABLE "Document" (
+          "id" SERIAL PRIMARY KEY,
+          "title" TEXT NOT NULL
+        );
+        CREATE TABLE "Template" (
+          "id" SERIAL PRIMARY KEY
+        );
+      `,
+    });
+
+    const res = await scanRepository(repo);
+    const tables = res.inventory.surfaces.filter((s) => s.kind === "table");
+    const tableNames = tables.map((t) => String(t.details?.table)).sort();
+    expect(tableNames).toEqual(["Envelope", "users"]);
+    expect(tables.every((t) => t.extractor === "prisma-schema")).toBe(true);
+
+    // Historical dropped tables from migrations/*.sql are not emitted
+    expect(tableNames).not.toContain("Document");
+    expect(tableNames).not.toContain("Template");
+
+    const userTable = tables.find((t) => t.details?.table === "users");
+    const userCols = userTable?.details?.column_defs as Array<Record<string, unknown>>;
+    expect(userCols.map((c) => c.name)).toEqual(["id", "email_address"]);
+    expect(userCols.find((c) => c.name === "id")).toMatchObject({ primary_key: true, required: true });
+
+    const envTable = tables.find((t) => t.details?.table === "Envelope");
+    const envCols = envTable?.details?.column_defs as Array<Record<string, unknown>>;
+    // Navigation field `user` is not emitted as a column; FK attaches to mapped `user_id`
+    expect(envCols.map((c) => c.name)).toEqual(["id", "title", "user_id"]);
+    expect(envCols.find((c) => c.name === "user_id")).toMatchObject({ references: "users.id", required: true });
+  });
+
+  it("deduplicates multi-dialect SQL migrations preferring postgres types and applies ALTER TABLE ADD COLUMN", async () => {
+    const repo = makeTempRepo({
+      "go.mod": "module github.com/acme/openfga\n\ngo 1.23\n",
+      "assets/migrations/postgres/001_init.sql": `
+        CREATE TABLE tuple (
+          store TEXT NOT NULL,
+          object_id TEXT NOT NULL,
+          PRIMARY KEY (store, object_id)
+        );
+      `,
+      "assets/migrations/postgres/005_conditions.sql": `
+        ALTER TABLE tuple ADD COLUMN condition_name TEXT, ADD COLUMN condition_context BYTEA;
+      `,
+      "assets/migrations/mysql/001_init.sql": `
+        CREATE TABLE tuple (
+          store VARCHAR(26) NOT NULL,
+          object_id VARCHAR(256) NOT NULL,
+          PRIMARY KEY (store, object_id)
+        );
+      `,
+      "assets/migrations/sqlite/005_init.sql": `
+        CREATE TABLE tuple (
+          store TEXT NOT NULL,
+          object_id TEXT NOT NULL,
+          condition_name TEXT,
+          condition_context BLOB,
+          PRIMARY KEY (store, object_id)
+        );
+      `,
+    });
+
+    const res = await scanRepository(repo);
+    const tupleTables = res.inventory.surfaces.filter((s) => s.kind === "table" && s.details?.table === "tuple");
+    expect(tupleTables).toHaveLength(1);
+    expect(tupleTables[0]?.file).toContain("postgres");
+    expect(tupleTables[0]?.details?.dialects).toEqual(["mysql", "postgres", "sqlite"]);
+
+    const colDefs = tupleTables[0]?.details?.column_defs as Array<Record<string, unknown>>;
+    expect(colDefs.map((c) => c.name)).toEqual(["store", "object_id", "condition_name", "condition_context"]);
+    // Postgres type BYTEA preferred over SQLite BLOB
+    expect(colDefs.find((c) => c.name === "condition_context")?.type).toBe("BYTEA");
+  });
+
+  it("keeps .NET Redis/Valkey ConnectionStrings while filtering message brokers, merges appsettings.Development.json, and treats GrpcServices=Client .proto as outbound", async () => {
+    const repo = makeTempRepo({
+      "src/OrderProcessor/OrderProcessor.csproj": `<Project Sdk="Microsoft.NET.Sdk.Web"></Project>`,
+      "src/OrderProcessor/appsettings.json": JSON.stringify({
+        ConnectionStrings: {
+          EventBus: "amqp://localhost",
+          RabbitMQ: "amqp://guest:guest@localhost",
+          Kafka: "kafka://broker:9092",
+          ServiceBus: "sb://orders.servicebus.windows.net/",
+          Redis: "localhost:6379",
+          Cache: "valkey:6379,abortConnect=false",
+        },
+      }),
+      "src/OrderProcessor/appsettings.Development.json": JSON.stringify({
+        ConnectionStrings: {
+          postgres: "Host=localhost;Database=OrderingDB;Username=postgres",
+        },
+      }),
+      "src/ClientApp/ClientApp.csproj": `<Project Sdk="Microsoft.NET.Sdk">
+        <PropertyGroup><UseMaui>true</UseMaui></PropertyGroup>
+        <ItemGroup>
+          <Protobuf Include="Services\\Basket\\Protos\\basket.proto" GrpcServices="Client" />
+        </ItemGroup>
+      </Project>`,
+      "src/ClientApp/Services/Basket/Protos/basket.proto": `
+        syntax = "proto3";
+        package BasketApi;
+        service Basket {
+          rpc GetBasket (GetBasketRequest) returns (CustomerBasketResponse);
+        }
+      `,
+    });
+
+    const res = await scanRepository(repo);
+    const appSettingsTables = res.inventory.surfaces.filter((s) => s.extractor === "dotnet-appsettings-store");
+    expect(appSettingsTables.map((t) => `${t.details?.table}:${t.details?.store_kind}`).sort()).toEqual([
+      "Cache:redis",
+      "OrderingDB:sql",
+      "Redis:redis",
+    ]);
+    expect(
+      appSettingsTables.some((t) =>
+        ["EventBus", "RabbitMQ", "Kafka", "ServiceBus"].includes(String(t.details?.table)),
+      ),
+    ).toBe(false);
+
+    // ClientApp .proto with GrpcServices="Client" must NOT emit inbound route surfaces
+    const clientRoutes = res.inventory.surfaces.filter((s) => s.package_root === "src/ClientApp" && s.kind === "route");
+    expect(clientRoutes).toHaveLength(0);
+    const clientOutbounds = res.inventory.surfaces.filter(
+      (s) => s.package_root === "src/ClientApp" && s.kind === "outbound_call" && s.extractor === "protobuf-grpc",
+    );
+    expect(clientOutbounds).toHaveLength(1);
+    expect(clientOutbounds[0]?.details).toMatchObject({ path: "/BasketApi.Basket/GetBasket", client_kind: "protobuf-client-spec" });
+  });
+
+  it("ignores static public/api and unmounted root specs, and normalizes AsyncAPI 2.6 vs 3.0 direction & WebSocket channels", async () => {
+    const repo = makeTempRepo({
+      "specs/core-openapi.json": JSON.stringify({
+        openapi: "3.1.0",
+        paths: { "/v1/meetings": { get: { operationId: "listMeetings" } } },
+      }),
+      "services/docs/package.json": JSON.stringify({ name: "wordloop-docs", dependencies: { next: "15.0.0" } }),
+      "services/docs/public/api/core-openapi.json": JSON.stringify({
+        openapi: "3.1.0",
+        paths: { "/v1/meetings": { get: { operationId: "listMeetings" } } },
+      }),
+      "services/core/go.mod": "module github.com/acme/wordloop-core\n\ngo 1.23\n",
+      "services/core/asyncapi-pubsub.yaml": `
+asyncapi: "3.0.0"
+info:
+  title: PubSub
+  version: "1.0.0"
+channels:
+  transcriptionJobs:
+    address: transcription-jobs
+operations:
+  publishTranscription:
+    action: send
+    channel:
+      $ref: "#/channels/transcriptionJobs"
+`,
+      "services/core/asyncapi-pubsub-v2.yaml": `
+asyncapi: "2.6.0"
+info:
+  title: PubSub V2
+  version: "1.0.0"
+channels:
+  transcription-jobs:
+    subscribe:
+      summary: Clients subscribe to transcription jobs published by core
+  inbound-commands:
+    publish:
+      summary: Clients publish commands consumed by core
+`,
+      "services/core/asyncapi-ws.yaml": `
+asyncapi: "3.0.0"
+info:
+  title: WS
+  version: "1.0.0"
+servers:
+  prod:
+    host: api.example.com
+    protocol: wss
+channels:
+  ws:
+    address: /ws
+operations:
+  onEntityChanged:
+    action: send
+    channel:
+      $ref: "#/channels/ws"
+  sendStartRecording:
+    action: receive
+    channel:
+      $ref: "#/channels/ws"
+`,
+    });
+
+    const res = await scanRepository(repo);
+    // Neither root specs/ nor docs/public/api/ should emit owned inbound routes
+    expect(res.inventory.surfaces.filter((s) => s.kind === "route")).toHaveLength(0);
+
+    // Core AsyncAPI: transcription-jobs is ONLY a topic (not duplicated as subscription),
+    // inbound-commands (2.6 publish) is a subscription, and /ws is a ws_channel (not topic+subscription)
+    const coreSurfaces = res.inventory.surfaces.filter((s) => s.package_root === "services/core");
+    expect(coreSurfaces.filter((s) => s.kind === "topic").map((s) => s.details?.channel)).toEqual(["transcription-jobs"]);
+    expect(coreSurfaces.filter((s) => s.kind === "subscription").map((s) => s.details?.channel)).toEqual(["inbound-commands"]);
+    expect(coreSurfaces.filter((s) => s.kind === "ws_channel").map((s) => s.details?.channel)).toEqual(["/ws"]);
+  });
+
+  it("detects polyglot package roots, Go versioned modules & grpc, framework additions, compose.yaml, and OTel Collector YAML", async () => {
+    const repo = makeTempRepo({
+      "src/agent/requirements.txt": "fastapi==0.115.0\nhttpx>=0.27.0\nfastmcp==1.0.0\n",
+      "src/currency/CMakeLists.txt": "project(currency)\nfind_package(gRPC REQUIRED)\n",
+      "src/email/Gemfile": "source 'https://rubygems.org'\ngem 'sinatra'\n",
+      "src/quote/composer.json": JSON.stringify({ name: "otel/quote", require: { "slim/slim": "^4.0" } }),
+      "src/flagd-ui/mix.exs": "defmodule FlagdUi.MixProject do\n  def project, do: [app: :flagd_ui]\n  defp deps, do: [{:phoenix, \"~> 1.7\"}, {:phoenix_live_view, \"~> 0.20\"}]\nend\n",
+      "src/checkout/go.mod": [
+        "module github.com/acme/checkout",
+        "require (",
+        "  github.com/jackc/pgx/v5 v5.7.0",
+        "  cloud.google.com/go/pubsub/v2 v2.0.0",
+        "  go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc v0.63.0",
+        "  google.golang.org/grpc v1.79.2",
+        ")",
+      ].join("\n"),
+      "src/payment/package.json": JSON.stringify({ name: "payment", dependencies: { "@grpc/grpc-js": "^1.12.0", kysely: "^0.27.0" } }),
+      "src/recommendation/build.gradle": "dependencies { implementation 'org.springframework.grpc:spring-boot-starter-grpc-server' }\n",
+      "src/worker/Worker.csproj": `<Project Sdk="Microsoft.NET.Sdk.Web"></Project>`,
+      "src/worker/GracePeriodService.cs": "public class GracePeriodService : BackgroundService {}\n",
+      "src/hybrid/Hybrid.csproj": `<Project Sdk="Microsoft.NET.Sdk.Razor"><PropertyGroup><UseMaui>true</UseMaui></PropertyGroup></Project>`,
+      "compose.yaml": `
+services:
+  frontend:
+    depends_on:
+      - checkout
+    environment:
+      - CHECKOUT_API_URL=http://checkout:50050
+`,
+      "src/otel-collector/otelcol-config-observability.yml": `
+exporters:
+  otlp_grpc/jaeger:
+    endpoint: "jaeger:4317"
+  otlp_http/prometheus:
+    endpoint: "http://prometheus:9090/api/v1/otlp"
+  opensearch:
+    logs_index: otel-logs
+    http:
+      endpoint: "http://opensearch:9200"
+extensions:
+  opamp:
+    server:
+      ws:
+        endpoint: wss://opamp-server:4320/v1/opamp
+service:
+  pipelines:
+    traces:
+      exporters: [otlp_grpc/jaeger]
+`,
+    });
+
+    const res = await scanRepository(repo);
+    const rootsByPath = new Map(res.repository.package_roots.map((r) => [r.path, r]));
+
+    expect(rootsByPath.get("src/agent")?.language).toBe("python");
+    expect(rootsByPath.get("src/agent")?.frameworks.map((f) => f.name)).toContain("fastapi");
+    expect(rootsByPath.get("src/currency")?.name).toBe("currency");
+    expect(rootsByPath.get("src/currency")?.frameworks.map((f) => f.name)).toContain("grpc-cpp");
+    expect(rootsByPath.get("src/email")?.frameworks.map((f) => f.name)).toContain("sinatra");
+    expect(rootsByPath.get("src/quote")?.frameworks.map((f) => f.name)).toContain("slim");
+    expect(rootsByPath.get("src/flagd-ui")?.frameworks.map((f) => f.name)).toEqual(
+      expect.arrayContaining(["phoenix", "phoenix-liveview"]),
+    );
+
+    // Go module naming & grpc version
+    const checkoutFws = rootsByPath.get("src/checkout")?.frameworks ?? [];
+    expect(checkoutFws.some((f) => f.name === "pgx")).toBe(true);
+    expect(checkoutFws.some((f) => f.name === "pubsub")).toBe(true);
+    expect(checkoutFws.some((f) => f.name === "v5" || f.name === "v2")).toBe(false);
+    expect(checkoutFws.find((f) => f.name === "go-grpc")?.version).toBe("v1.79.2");
+
+    // Node @grpc/grpc-js & kysely, Java spring-boot-starter-grpc-server, .NET MAUI & BackgroundService
+    expect(rootsByPath.get("src/payment")?.frameworks.map((f) => f.name)).toEqual(
+      expect.arrayContaining(["@grpc/grpc-js", "kysely"]),
+    );
+    expect(rootsByPath.get("src/recommendation")?.capabilities.interfaces).toBe("partial");
+    expect(rootsByPath.get("src/worker")?.frameworks.map((f) => f.name)).toContain("dotnet-hosted-service");
+    expect(rootsByPath.get("src/hybrid")?.frameworks.map((f) => f.name)).toContain("dotnet-maui");
+    expect(rootsByPath.get("src/hybrid")?.frameworks.some((f) => f.name === "aspnetcore")).toBe(false);
+
+    // Compose + OTel Collector surfaces & zero unparsed_config_urls
+    expect(res.inventory.surfaces.some((s) => s.extractor === "docker-compose" && s.details?.to === "checkout")).toBe(true);
+    expect(res.inventory.surfaces.some((s) => s.extractor === "docker-compose-env" && s.details?.target_service === "checkout")).toBe(true);
+    expect(res.inventory.surfaces.some((s) => s.extractor === "otel-collector-exporter" && s.details?.target_service === "prometheus")).toBe(true);
+    expect(res.inventory.surfaces.some((s) => s.extractor === "otel-collector-exporter" && s.details?.target_service === "jaeger")).toBe(true);
+    expect(res.inventory.surfaces.some((s) => s.extractor === "otel-collector-exporter" && s.details?.table === "otel-logs")).toBe(true);
+    expect(res.inventory.surfaces.some((s) => s.extractor === "otel-collector-extension" && s.details?.target_service === "opamp-server")).toBe(true);
+
+    const issues = res.repository.diagnostics?.issues ?? [];
+    expect(issues.some((i) => i.code === "unparsed_config_urls")).toBe(false);
+    // Non-relational OpenSearch store (otel-logs) must NOT trigger relational 0-column warnings
+    const warnings = res.repository.diagnostics?.warnings ?? [];
+    expect(warnings.some((w) => w.includes("0 columns") || w.includes("otel-logs"))).toBe(false);
+  });
+});

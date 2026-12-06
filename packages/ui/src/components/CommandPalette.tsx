@@ -98,6 +98,24 @@ export function CommandPalette({ open, space, onClose, onSelect }: Props) {
     for (const st of space.unassigned_stores) {
       out.push({ id: st.id, kind: "database (unassigned)", name: st.name, targetNodeId: st.id });
     }
+    for (const init of space.initiatives ?? []) {
+      out.push({
+        id: init.id,
+        kind: "initiative",
+        name: init.manifest.title,
+        subtitle: `${init.capability_summaries.length} ${init.capability_summaries.length === 1 ? "capability" : "capabilities"}${init.manifest.posture ? ` · ${init.manifest.posture}` : ""}`,
+        targetNodeId: init.slug,
+      });
+    }
+    for (const cap of space.capabilities ?? []) {
+      out.push({
+        id: cap.id,
+        kind: "capability",
+        name: cap.manifest.title,
+        subtitle: `${cap.manifest.approach.disposition.toUpperCase()} · ${cap.manifest.posture}${cap.manifest.initiative ? ` · ${cap.manifest.initiative.replace(/^initiative:/, "")}` : ""}`,
+        targetNodeId: cap.slug,
+      });
+    }
     for (const p of space.plans) {
       out.push({ id: p.id, kind: "plan", name: p.manifest.title, targetNodeId: p.id });
     }
@@ -131,7 +149,7 @@ export function CommandPalette({ open, space, onClose, onSelect }: Props) {
         <input
           ref={inputRef}
           className="cmd-input"
-          placeholder="Jump to service, endpoint (/meetings), table, queue, or plan…"
+          placeholder="Jump to service, endpoint (/meetings), table, capability, or initiative…"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {

@@ -1,40 +1,135 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ApiFieldSpec, ApiParamSpec, RichEndpointSpec } from "../ApiReferenceView";
 import type { EntrypointItem } from "./model";
 
 type DisplayField = ApiFieldSpec | ApiParamSpec;
 
+function formatFieldType(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof parsed.array === "string") return `${parsed.array}[]`;
+      if (parsed.array && typeof parsed.array === "object") return "object[]";
+      if (parsed.type === "array" && typeof parsed.items === "string") return `${parsed.items}[]`;
+      if (typeof parsed.ref === "string") return parsed.ref.replace(/^schema:[^/]+\//, "");
+      if (typeof parsed.map === "string") return `Record<string, ${parsed.map}>`;
+    } catch {
+      // fall through
+    }
+  }
+  return raw;
+}
+
+/**
+ * Return a short, human-meaningful domain type name (e.g. `PlaceOrderRequest`) when the schema ID
+ * is a real domain type, or `undefined` when it's an auto-generated synthetic route slug
+ * like `schema:payment/payment-grpc-oteldemo-paymentservice-authorizehold-request`.
+ */
+function meaningfulSchemaLabel(schemaId?: string): string | undefined {
+  if (!schemaId) return undefined;
+  const stripped = schemaId.replace(/^schema:[^/]+\//, "").replace(/^schema:/, "").trim();
+  if (!stripped) return undefined;
+  // Synthetic slugs contain HTTP/gRPC verbs or long hyphenated route segments
+  const lower = stripped.toLowerCase();
+  if (
+    /(^|[-_])(get|post|put|patch|delete|grpc|rpc|op-route|api)([-_]|$)/.test(lower) ||
+    stripped.length > 36
+  ) {
+    return undefined;
+  }
+  // If already PascalCase / camelCase with no hyphens (e.g. PlaceOrderRequest), keep it as-is
+  if (/^[A-Za-z][A-Za-z0-9]+$/.test(stripped) && /[A-Z]/.test(stripped)) {
+    return stripped;
+  }
+  const tokens = stripped.split(/[-_]+/).filter(Boolean);
+  if (tokens.length === 0 || tokens.length > 3) return undefined;
+  return tokens.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ");
+}
+
+function diffMeta(kind?: "added" | "modified" | "removed"): {
+  label: string;
+  badgeClass: string;
+  accentColor: string;
+  bg: string;
+} | null {
+  if (kind === "added") {
+    return { label: "+ Added", badgeClass: "emerald", accentColor: "var(--emerald)", bg: "var(--emerald-soft)" };
+  }
+  if (kind === "modified") {
+    return { label: "~ Updated", badgeClass: "amber", accentColor: "var(--amber)", bg: "var(--amber-soft)" };
+  }
+  if (kind === "removed") {
+    return { label: "- Removed", badgeClass: "rose", accentColor: "var(--rose)", bg: "var(--rose-soft)" };
+  }
+  return null;
+}
+
 function FieldRows({ fields }: { fields: readonly DisplayField[] }) {
   return (
     <div style={{ display: "flex", flexDirection: "column" }}>
-      {fields.map((f, idx) => (
-        <div
-          key={`${f.name}-${idx}`}
-          style={{
-            padding: "8px 4px",
-            borderBottom: idx < fields.length - 1 ? "1px solid var(--border)" : "none",
-            display: "flex",
-            flexDirection: "column",
-            gap: 3,
-          }}
-        >
-          <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
-            <span className="mono" style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text)" }}>{f.name}</span>
-            <span className="mono" style={{ fontSize: 10.5, padding: "1px 6px", borderRadius: 4, background: "var(--surface-muted)", color: "var(--text-muted)" }}>
-              {f.type}
-            </span>
-            {f.required && (
-              <span style={{ fontSize: 10, fontWeight: 700, color: "var(--rose)", textTransform: "uppercase", letterSpacing: "0.03em" }}>
-                required
+      {fields.map((f, idx) => {
+        const diffKind = "diffKind" in f ? f.diffKind : undefined;
+        const dm = diffMeta(diffKind);
+        const isRemoved = diffKind === "removed";
+        return (
+          <div
+            key={`${f.name}-${idx}`}
+            style={{
+              padding: dm ? "8px 10px" : "8px 4px",
+              borderBottom: idx < fields.length - 1 ? "1px solid var(--border)" : "none",
+              borderLeft: dm ? `3px solid ${dm.accentColor}` : "none",
+              background: dm ? dm.bg : undefined,
+              borderRadius: dm ? 4 : undefined,
+              marginBottom: dm && idx < fields.length - 1 ? 3 : undefined,
+              display: "flex",
+              flexDirection: "column",
+              gap: 3,
+            }}
+          >
+            <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+              <span
+                className="mono"
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: 700,
+                  color: isRemoved ? "var(--rose-ink)" : "var(--text)",
+                  textDecoration: isRemoved ? "line-through" : undefined,
+                  opacity: isRemoved ? 0.85 : 1,
+                }}
+              >
+                {f.name}
               </span>
+              <span
+                className="mono"
+                style={{
+                  fontSize: 10.5,
+                  padding: "1px 6px",
+                  borderRadius: 4,
+                  background: "var(--surface-muted)",
+                  color: "var(--text-muted)",
+                }}
+              >
+                {formatFieldType(f.type)}
+              </span>
+              {f.required && !isRemoved && (
+                <span style={{ fontSize: 10, fontWeight: 700, color: "var(--rose)", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+                  required
+                </span>
+              )}
+              {dm && (
+                <span className={`badge ${dm.badgeClass}`} style={{ fontSize: 10, padding: "1px 6px" }}>
+                  {dm.label}
+                </span>
+              )}
+            </div>
+            {f.description && (
+              <div style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.45 }}>{f.description}</div>
             )}
           </div>
-          {f.description && (
-            <div style={{ fontSize: 12, color: "var(--text-muted)", lineHeight: 1.45 }}>{f.description}</div>
-          )}
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }
@@ -44,7 +139,13 @@ function FieldRows({ fields }: { fields: readonly DisplayField[] }) {
  * without pushing the Execution Spine off-screen.
  */
 export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
-  const [expanded, setExpanded] = useState(false);
+  const reqDiffCount = (ep.requestBody?.fields ?? []).filter((f) => Boolean(f.diffKind)).length;
+  const hasRequestDiff = reqDiffCount > 0;
+  const [expanded, setExpanded] = useState(hasRequestDiff);
+
+  useEffect(() => {
+    if (hasRequestDiff) setExpanded(true);
+  }, [ep.id, hasRequestDiff]);
 
   const params = ep.parameters ?? [];
   const pathParams = params.filter((p) => p.in === "path");
@@ -61,10 +162,10 @@ export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
   if (pathParams.length > 0) summaryParts.push(`${pathParams.length} path`);
   if (queryParams.length > 0) summaryParts.push(`${queryParams.length} query`);
   if (headerParams.length > 0) summaryParts.push(`${headerParams.length} header`);
+  const reqSchemaLabel = meaningfulSchemaLabel(ep.requestBody?.schemaId);
   if (ep.requestBody) {
-    summaryParts.push(
-      `${ep.requestBody.schemaId ?? "JSON body"}${bodyFieldCount > 0 ? ` {${bodyFieldCount}}` : ""}`,
-    );
+    const fieldLabel = bodyFieldCount > 0 ? `${bodyFieldCount} ${bodyFieldCount === 1 ? "field" : "fields"}` : "body";
+    summaryParts.push(reqSchemaLabel ? `${reqSchemaLabel} (${fieldLabel})` : `Request Fields (${bodyFieldCount})`);
   }
 
   return (
@@ -93,6 +194,11 @@ export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
           <span className="mono" style={{ fontSize: 12, color: "var(--text)", fontWeight: 600 }}>
             {summaryParts.join(" · ")}
           </span>
+          {hasRequestDiff && (
+            <span className="badge amber" style={{ fontSize: 10, padding: "1px 6px" }}>
+              {reqDiffCount} {reqDiffCount === 1 ? "field change" : "field changes"}
+            </span>
+          )}
         </div>
         <span style={{ fontSize: 11, color: "var(--text-faint)", flexShrink: 0 }}>
           {expanded ? "Hide schema" : "Inspect fields"}
@@ -121,11 +227,21 @@ export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
           )}
           {ep.requestBody && (
             <div>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 6 }}>
-                <div className="section-title" style={{ margin: 0 }}>
-                  Request Body {ep.requestBody.schemaId ? `· ${ep.requestBody.schemaId}` : ""}
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 6 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
+                  <div className="section-title" style={{ margin: 0 }}>
+                    Request Fields ({ep.requestBody.fields.length})
+                  </div>
+                  {reqSchemaLabel && (
+                    <span className="badge mono" style={{ fontSize: 10.5 }} title={ep.requestBody.schemaId}>
+                      {reqSchemaLabel}
+                    </span>
+                  )}
                 </div>
-                <span className="mono" style={{ fontSize: 10.5, color: "var(--text-faint)" }}>
+                <span
+                  className="mono"
+                  style={{ fontSize: 10.5, color: "var(--text-faint)", whiteSpace: "nowrap", flexShrink: 0 }}
+                >
                   {ep.requestBody.contentType}
                 </span>
               </div>
@@ -207,26 +323,34 @@ export function ResponsesSection({
         )}
       </div>
 
-      {activeResp && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span className={`badge ${statusTone(activeResp.status)} mono`}>{activeResp.status}</span>
-            <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>{activeResp.description}</span>
-            {activeResp.schemaId && (
-              <span className="mono" style={{ fontSize: 11, color: "var(--text-faint)" }}>
-                · {activeResp.schemaId}
-              </span>
-            )}
-            {isInferredResp && <span className="ep-inferred-tag" title="Synthesized default status, not explicitly declared in OpenAPI">inferred</span>}
+      {activeResp && (() => {
+        const respSchemaLabel = meaningfulSchemaLabel(activeResp.schemaId);
+        return (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+              <span className={`badge ${statusTone(activeResp.status)} mono`}>{activeResp.status}</span>
+              <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>{activeResp.description}</span>
+              {activeResp.fields.length > 0 && (
+                <span style={{ fontSize: 11.5, color: "var(--text-faint)", fontWeight: 600 }}>
+                  · Response Fields ({activeResp.fields.length})
+                </span>
+              )}
+              {respSchemaLabel && (
+                <span className="badge mono" style={{ fontSize: 10.5 }} title={activeResp.schemaId}>
+                  {respSchemaLabel}
+                </span>
+              )}
+              {isInferredResp && <span className="ep-inferred-tag" title="Default status code">default</span>}
+            </div>
+            {activeResp.fields.length > 0 && <FieldRows fields={activeResp.fields} />}
           </div>
-          {activeResp.fields.length > 0 && <FieldRows fields={activeResp.fields} />}
-        </div>
-      )}
+        );
+      })()}
 
       {failures.length > 0 && (
         <div style={{ marginTop: responses.length > 0 ? 12 : 0, paddingTop: responses.length > 0 ? 12 : 0, borderTop: responses.length > 0 ? "1px solid var(--border)" : "none" }}>
           <div className="section-title" style={{ color: "var(--step-fail)" }}>
-            Modeled Failure Paths ({failures.length})
+            Failure Cases ({failures.length})
           </div>
           <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
             {failures.map((f) => (

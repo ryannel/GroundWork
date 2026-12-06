@@ -27,6 +27,61 @@ export interface SqlForeignKeyClause {
   readonly targetColumn: string;
 }
 
+export interface SqlAlterColumnClause {
+  readonly table: string;
+  readonly column: SqlColumnDef;
+  readonly pkgRoot?: string;
+  readonly dialect?: string;
+}
+
+const SQL_DIALECT_DIR_RX = /(?:^|\/)(postgres(?:ql)?|pg|mysql|mariadb|sqlite3?|mssql|sqlserver)(?:\/|$)/i;
+
+export function detectSqlDialectFromPath(relFile: string): string | undefined {
+  const m = relFile.replace(/\\/g, "/").match(SQL_DIALECT_DIR_RX);
+  if (!m?.[1]) return undefined;
+  const d = m[1].toLowerCase();
+  if (d === "postgresql" || d === "pg") return "postgres";
+  if (d === "mariadb") return "mysql";
+  if (d === "sqlite3") return "sqlite";
+  if (d === "sqlserver") return "mssql";
+  return d;
+}
+
+function parseSqlColumnClause(clause: string): SqlColumnDef | undefined {
+  const normalized = clause.replace(/\s+/g, " ").trim();
+  if (!normalized) return undefined;
+  if (/^(?:CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|INDEX|KEY|FULLTEXT|SPATIAL|EXCLUDE|PERIOD|LIKE)\b/i.test(normalized)) {
+    return undefined;
+  }
+  const colStart = normalized.match(/^("(?:[^"]|"")*"|`[^`]+`|\[[^\]]+\]|[\p{L}_][\p{L}\p{N}_$]*)\s+(.+)$/u);
+  if (!colStart?.[1] || !colStart[2]) return undefined;
+
+  const colName = unquoteSqlIdent(colStart[1]).replace(/""/g, '"');
+  const rest = colStart[2];
+
+  const typeMatch = rest.match(
+    /^((?:character\s+varying|double\s+precision|timestamp(?:\s*\(\d+\))?(?:\s+with(?:out)?\s+time\s+zone)?|time(?:\s*\(\d+\))?(?:\s+with(?:out)?\s+time\s+zone)?|bit\s+varying|[A-Za-z_][A-Za-z0-9_ ]*?(?:\s*\([^)]+\))?(?:\s*\[\])?))(?=\s+(?:NOT\s+NULL|NULL|PRIMARY\s+KEY|UNIQUE|DEFAULT|REFERENCES|CHECK|CONSTRAINT|GENERATED|COLLATE|IDENTITY|AUTO_INCREMENT|COMMENT|ON\s+UPDATE)\b|$)/i,
+  );
+  const colType = (typeMatch?.[1] ?? rest.split(/\s+/)[0] ?? "sql").trim();
+  const isPk = /\bPRIMARY\s+KEY\b/i.test(rest);
+  const isRequired = isPk || /\bNOT\s+NULL\b/i.test(rest);
+
+  const inlineRef = rest.match(
+    /\bREFERENCES\s+(?:([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)\s*\.\s*)?([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)(?:\s*\(([^)]+)\))?/i,
+  );
+  const refStr = inlineRef?.[2]
+    ? `${unquoteSqlIdent(inlineRef[2])}.${inlineRef[3] ? unquoteSqlIdent(inlineRef[3].split(",")[0]!) : "id"}`
+    : undefined;
+
+  return {
+    name: colName,
+    type: colType,
+    ...(isRequired ? { required: true } : {}),
+    ...(isPk ? { primary_key: true } : {}),
+    ...(refStr ? { references: refStr } : {}),
+  };
+}
+
 function splitTopLevelSqlClauses(body: string): string[] {
   const parts: string[] = [];
   let depth = 0;
@@ -253,6 +308,411 @@ export function applySqlForeignKeysToSurfaces(
 }
 
 /**
+ * Extracts `ALTER TABLE ... ADD [COLUMN] ...` clauses from a SQL migration file
+ * so columns added in later migrations can be applied onto `CREATE TABLE` surfaces.
+ */
+export function extractSqlAlterColumns(
+  raw: string,
+  pkgRoot?: string,
+  dialect?: string,
+): SqlAlterColumnClause[] {
+  if (!/\balter\b/i.test(raw) || !/\badd\b/i.test(raw)) return [];
+  const cleaned = stripSqlComments(raw);
+  const results: SqlAlterColumnClause[] = [];
+
+  // Split into semicolon-delimited statements (ignoring semicolons inside quotes)
+  const statements: string[] = [];
+  let start = 0;
+  let quote: string | null = null;
+  for (let i = 0; i < cleaned.length; i++) {
+    const ch = cleaned[i]!;
+    if (quote) {
+      if (ch === quote && cleaned[i - 1] !== "\\") {
+        if (ch === "'" && cleaned[i + 1] === "'") {
+          i++;
+          continue;
+        }
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === "'" || ch === '"' || ch === "`") {
+      quote = ch;
+    } else if (ch === ";") {
+      const stmt = cleaned.slice(start, i).trim();
+      if (stmt) statements.push(stmt);
+      start = i + 1;
+    }
+  }
+  const tail = cleaned.slice(start).trim();
+  if (tail) statements.push(tail);
+
+  for (const stmt of statements) {
+    const header = stmt.match(
+      /^\s*ALTER\s+TABLE\s+(?:ONLY\s+)?(?:IF\s+EXISTS\s+)?(?:([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)\s*\.\s*)?([A-Za-z_"`\[][A-Za-z0-9_$`"\]]*)\s+([\s\S]+)$/i,
+    );
+    if (!header?.[2] || !header[3]) continue;
+    const table = unquoteSqlIdent(header[2]);
+    if (!table) continue;
+
+    const actions = splitTopLevelSqlClauses(header[3]);
+    for (const action of actions) {
+      const addMatch = action.match(
+        /^ADD\s+(?:COLUMN\s+)?(?:IF\s+NOT\s+EXISTS\s+)?([\s\S]+)$/i,
+      );
+      if (!addMatch?.[1]) continue;
+      const colBody = addMatch[1].trim();
+      // Skip ADD CONSTRAINT / ADD PRIMARY KEY / ADD FOREIGN KEY / ADD UNIQUE / ADD CHECK / ADD INDEX
+      if (/^(?:CONSTRAINT|PRIMARY|FOREIGN|UNIQUE|CHECK|INDEX|KEY|FULLTEXT|SPATIAL|PARTITION)\b/i.test(colBody)) {
+        continue;
+      }
+      const parsed = parseSqlColumnClause(colBody);
+      if (parsed) {
+        results.push({
+          table,
+          column: parsed,
+          ...(pkgRoot ? { pkgRoot } : {}),
+          ...(dialect ? { dialect } : {}),
+        });
+      }
+    }
+  }
+
+  return results;
+}
+
+/**
+ * Applies `ALTER TABLE ... ADD [COLUMN]` clauses onto matching `sql-ddl` table surfaces.
+ */
+export function applySqlAlterColumnsToSurfaces(
+  surfaces: SurfaceRecord[],
+  alters: readonly SqlAlterColumnClause[],
+): void {
+  if (alters.length === 0) return;
+  const byTableLower = new Map<string, SurfaceRecord[]>();
+  for (const s of surfaces) {
+    if (s.kind !== "table" || s.extractor !== "sql-ddl") continue;
+    const tName = String(s.details?.table ?? s.symbol ?? "").split(".").pop()?.toLowerCase();
+    if (!tName) continue;
+    const list = byTableLower.get(tName) ?? [];
+    list.push(s);
+    byTableLower.set(tName, list);
+  }
+
+  for (const alt of alters) {
+    const matches = byTableLower.get(alt.table.toLowerCase());
+    if (!matches) continue;
+    for (const surf of matches) {
+      if (alt.pkgRoot && surf.package_root !== alt.pkgRoot) continue;
+      const surfDialect = detectSqlDialectFromPath(surf.file);
+      if (alt.dialect && surfDialect && alt.dialect !== surfDialect) continue;
+
+      const details = (surf.details ?? {}) as Record<string, unknown>;
+      const colDefs: SqlColumnDef[] = Array.isArray(details.column_defs)
+        ? (details.column_defs as SqlColumnDef[])
+        : [];
+      const exists = colDefs.some((c) => c.name.toLowerCase() === alt.column.name.toLowerCase());
+      if (exists) continue;
+
+      colDefs.push({ ...alt.column });
+      details.column_defs = colDefs;
+      details.columns = colDefs.map((c) => c.name);
+      (surf as { details?: Record<string, unknown> }).details = details;
+    }
+  }
+}
+
+function sqlDialectPriority(relFile: string): number {
+  const dialect = detectSqlDialectFromPath(relFile);
+  if (dialect === "postgres") return 4;
+  if (dialect === "mysql") return 3;
+  if (dialect === "mssql") return 2;
+  if (dialect === "sqlite") return 1;
+  return 2;
+}
+
+/**
+ * Deduplicates `sql-ddl` table surfaces per `package_root + table_name` when parallel
+ * dialect folders (`migrations/postgres`, `migrations/mysql`, `migrations/sqlite`) or
+ * repeated migrations define the same table. Prefers `postgres` types and merges any
+ * additional columns / PKs / FKs from other copies.
+ */
+export function deduplicateSqlDdlSurfaces(surfaces: SurfaceRecord[]): SurfaceRecord[] {
+  const grouped = new Map<string, SurfaceRecord[]>();
+  const nonSqlIndices: number[] = [];
+
+  for (let i = 0; i < surfaces.length; i++) {
+    const s = surfaces[i]!;
+    if (s.kind === "table" && s.extractor === "sql-ddl") {
+      const tName = String(s.details?.table ?? s.symbol ?? "").split(".").pop()?.toLowerCase();
+      if (tName) {
+        const key = `${s.package_root}::${tName}`;
+        const list = grouped.get(key) ?? [];
+        list.push(s);
+        grouped.set(key, list);
+        continue;
+      }
+    }
+    nonSqlIndices.push(i);
+  }
+
+  const result: SurfaceRecord[] = nonSqlIndices.map((idx) => surfaces[idx]!);
+
+  for (const group of grouped.values()) {
+    if (group.length === 1) {
+      result.push(group[0]!);
+      continue;
+    }
+
+    // Sort: highest dialect priority first (postgres > mysql > none/mssql > sqlite),
+    // then more columns, then later file path (e.g. newer migration)
+    const sorted = [...group].sort((a, b) => {
+      const dp = sqlDialectPriority(b.file) - sqlDialectPriority(a.file);
+      if (dp !== 0) return dp;
+      const aCols = Array.isArray(a.details?.column_defs) ? (a.details!.column_defs as unknown[]).length : 0;
+      const bCols = Array.isArray(b.details?.column_defs) ? (b.details!.column_defs as unknown[]).length : 0;
+      if (bCols !== aCols) return bCols - aCols;
+      return b.file.localeCompare(a.file);
+    });
+
+    const primary = sorted[0]!;
+    const primaryCols: SqlColumnDef[] = Array.isArray(primary.details?.column_defs)
+      ? (primary.details!.column_defs as SqlColumnDef[]).map((c) => ({ ...c }))
+      : [];
+    const colByLower = new Map<string, SqlColumnDef>(
+      primaryCols.map((c) => [c.name.toLowerCase(), c]),
+    );
+    const dialects = new Set<string>();
+    const pDialect = detectSqlDialectFromPath(primary.file);
+    if (pDialect) dialects.add(pDialect);
+
+    for (let i = 1; i < sorted.length; i++) {
+      const other = sorted[i]!;
+      const oDialect = detectSqlDialectFromPath(other.file);
+      if (oDialect) dialects.add(oDialect);
+      const otherCols = Array.isArray(other.details?.column_defs)
+        ? (other.details!.column_defs as SqlColumnDef[])
+        : [];
+      for (const oc of otherCols) {
+        const existing = colByLower.get(oc.name.toLowerCase());
+        if (!existing) {
+          const copy = { ...oc };
+          primaryCols.push(copy);
+          colByLower.set(oc.name.toLowerCase(), copy);
+        } else {
+          if (oc.primary_key && !existing.primary_key) existing.primary_key = true;
+          if (oc.required && !existing.required) existing.required = true;
+          if (oc.references && !existing.references) existing.references = oc.references;
+        }
+      }
+    }
+
+    result.push({
+      ...primary,
+      details: {
+        ...(primary.details ?? {}),
+        ...(primaryCols.length > 0
+          ? {
+              columns: primaryCols.map((c) => c.name),
+              column_defs: primaryCols,
+            }
+          : {}),
+        ...(dialects.size > 1 ? { dialects: [...dialects].sort() } : {}),
+      },
+    });
+  }
+
+  return result;
+}
+
+/**
+ * Parses a Prisma `schema.prisma` file and extracts `model` blocks, columns,
+ * `@id`/`@@id`, `@map`/`@@map`, and `@relation(fields: [...], references: [...])` FKs.
+ */
+export function extractPrismaSchemaSurfaces(
+  absFile: string,
+  relFile: string,
+  pkgRoot: string,
+): SurfaceRecord[] {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(absFile, "utf8");
+  } catch {
+    return [];
+  }
+  if (!/\bmodel\s+[A-Za-z_][A-Za-z0-9_]*\s*\{/.test(raw)) return [];
+
+  const lines = raw.split(/\r?\n/);
+
+  interface ParsedModel {
+    readonly modelName: string;
+    readonly tableName: string;
+    readonly startLine: number;
+    readonly endLine: number;
+    readonly bodyLines: string[];
+  }
+
+  const models: ParsedModel[] = [];
+  const modelToTable = new Map<string, string>();
+  const modelFieldToCol = new Map<string, Map<string, string>>();
+
+  // Pass 1: locate all `model Name { ... }` blocks and their `@@map` / `@map` names
+  for (let i = 0; i < lines.length; i++) {
+    const strippedLine = lines[i]!.replace(/\/\/.*$/, "").trim();
+    const m = strippedLine.match(/^model\s+([A-Za-z_][A-Za-z0-9_]*)\s*\{/);
+    if (!m?.[1]) continue;
+    const modelName = m[1];
+    const startLine = i + 1;
+    let depth = (strippedLine.match(/\{/g)?.length ?? 0) - (strippedLine.match(/\}/g)?.length ?? 0);
+    const bodyLines: string[] = [];
+    let endLine = startLine;
+    while (depth > 0 && i + 1 < lines.length) {
+      i++;
+      const cur = lines[i]!;
+      const noComment = cur.replace(/\/\/.*$/, "");
+      depth += (noComment.match(/\{/g)?.length ?? 0) - (noComment.match(/\}/g)?.length ?? 0);
+      endLine = i + 1;
+      if (depth > 0) {
+        bodyLines.push(noComment);
+      }
+    }
+
+    let tableName = modelName;
+    const fieldMap = new Map<string, string>();
+    for (const bl of bodyLines) {
+      const trimmed = bl.trim();
+      const mapTable = trimmed.match(/^@@map\(\s*(?:name\s*:\s*)?"([^"]+)"\s*\)/);
+      if (mapTable?.[1]) {
+        tableName = mapTable[1];
+        continue;
+      }
+      if (!trimmed || trimmed.startsWith("@@")) continue;
+      const fm = trimmed.match(/^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)(?:\[\]|\?)?(?:\s+(.*))?$/);
+      if (fm?.[1]) {
+        const colMap = (fm[3] ?? "").match(/@map\(\s*(?:name\s*:\s*)?"([^"]+)"\s*\)/);
+        fieldMap.set(fm[1], colMap?.[1] ?? fm[1]);
+      }
+    }
+
+    models.push({ modelName, tableName, startLine, endLine, bodyLines });
+    modelToTable.set(modelName, tableName);
+    modelFieldToCol.set(modelName, fieldMap);
+  }
+
+  // Pass 2: parse columns, PKs, and @relation FKs per model
+  const surfaces: SurfaceRecord[] = [];
+  for (const mod of models) {
+    const columnDefs: SqlColumnDef[] = [];
+    const colByField = new Map<string, SqlColumnDef>();
+    const compositePkFields = new Set<string>();
+    const fkAssignments: Array<{ field: string; targetTable: string; targetCol: string }> = [];
+
+    for (const bl of mod.bodyLines) {
+      const trimmed = bl.trim();
+      if (!trimmed) continue;
+
+      // Composite primary key: @@id([a, b])
+      const compId = trimmed.match(/^@@id\(\s*(?:fields\s*:\s*)?\[([^\]]+)\]/);
+      if (compId?.[1]) {
+        for (const f of compId[1].split(",")) {
+          const clean = f.trim().replace(/\(.*\)$/, "").trim();
+          if (clean) compositePkFields.add(clean);
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith("@@")) continue;
+
+      const fieldMatch = trimmed.match(
+        /^([A-Za-z_][A-Za-z0-9_]*)\s+([A-Za-z_][A-Za-z0-9_]*)(\[\]|\?)?(?:\s+(.*))?$/,
+      );
+      if (!fieldMatch?.[1] || !fieldMatch[2]) continue;
+
+      const fieldName = fieldMatch[1];
+      const baseType = fieldMatch[2];
+      const modifier = fieldMatch[3] ?? "";
+      const attrs = fieldMatch[4] ?? "";
+
+      const isModelRef = modelToTable.has(baseType);
+      const relMatch = attrs.match(/@relation\(([^)]*)\)/);
+
+      if (relMatch?.[1]) {
+        const relBody = relMatch[1];
+        const fieldsMatch = relBody.match(/\bfields\s*:\s*\[([^\]]+)\]/);
+        const refsMatch = relBody.match(/\breferences\s*:\s*\[([^\]]+)\]/);
+        if (fieldsMatch?.[1] && refsMatch?.[1]) {
+          const srcFields = fieldsMatch[1].split(",").map((s) => s.trim()).filter(Boolean);
+          const tgtFields = refsMatch[1].split(",").map((s) => s.trim()).filter(Boolean);
+          const targetTable = modelToTable.get(baseType) ?? baseType;
+          const targetFieldMap = modelFieldToCol.get(baseType);
+          for (let j = 0; j < srcFields.length; j++) {
+            const sf = srcFields[j]!;
+            const tfRaw = tgtFields[j] ?? tgtFields[0] ?? "id";
+            const tf = targetFieldMap?.get(tfRaw) ?? tfRaw;
+            fkAssignments.push({ field: sf, targetTable, targetCol: tf });
+          }
+        }
+      }
+
+      // Skip navigation/relation fields (not actual DB columns)
+      if (isModelRef || relMatch) continue;
+
+      const colMap = attrs.match(/@map\(\s*(?:name\s*:\s*)?"([^"]+)"\s*\)/);
+      const colName = colMap?.[1] ?? fieldName;
+      const isPk = /@id\b/.test(attrs);
+      const isOptional = modifier === "?";
+      const isRequired = isPk || !isOptional;
+      const displayType = modifier === "[]" ? `${baseType}[]` : baseType;
+
+      const def: SqlColumnDef = {
+        name: colName,
+        type: displayType,
+        ...(isRequired ? { required: true } : {}),
+        ...(isPk ? { primary_key: true } : {}),
+      };
+      columnDefs.push(def);
+      colByField.set(fieldName, def);
+    }
+
+    for (const pkField of compositePkFields) {
+      const col = colByField.get(pkField);
+      if (col) {
+        col.primary_key = true;
+        col.required = true;
+      }
+    }
+
+    for (const fk of fkAssignments) {
+      const col = colByField.get(fk.field);
+      if (col && !col.references) {
+        col.references = `${fk.targetTable}.${fk.targetCol}`;
+      }
+    }
+
+    surfaces.push({
+      surface_id: `table:${mod.tableName}`,
+      kind: "table",
+      facet: "stores",
+      package_root: pkgRoot,
+      denominator: "declarative_spec",
+      extractor: "prisma-schema",
+      file: relFile,
+      lines: [mod.startLine, mod.endLine],
+      symbol: mod.modelName,
+      details: {
+        table: mod.tableName,
+        ...(mod.tableName !== mod.modelName ? { model: mod.modelName } : {}),
+        store_kind: "sql",
+        columns: columnDefs.map((c) => c.name),
+        column_defs: columnDefs,
+      },
+    });
+  }
+
+  return surfaces;
+}
+
+/**
  * Extracts SQL `CREATE TABLE` definitions with full columns, primary keys, and foreign keys
  * from `.sql` migration/DDL files. Skips temporary tables (`TEMP`/`TEMPORARY`/`#...`).
  */
@@ -282,7 +742,14 @@ export function extractSqlDdlSurfaces(
     if (qualifier === "TEMP" || qualifier === "TEMPORARY") continue;
     const rawSchema = m[2] ? unquoteSqlIdent(m[2]) : undefined;
     const tableName = unquoteSqlIdent(m[3]!);
-    if (!tableName || tableName.startsWith("#")) continue;
+    if (
+      !tableName ||
+      tableName.startsWith("#") ||
+      /^(?:postgres-db|sql-db)$/i.test(tableName) ||
+      /EntityTypeConfiguration$/i.test(tableName)
+    ) {
+      continue;
+    }
 
     const surfaceId = `table:${tableName}`;
     if (seen.has(surfaceId)) continue;
@@ -323,7 +790,9 @@ export function extractSqlDdlSurfaces(
     });
   }
 
-  // Apply any same-file ALTER TABLE ... FOREIGN KEY constraints
+  // Apply any same-file ALTER TABLE ... ADD COLUMN and FOREIGN KEY constraints
+  const sameFileAlters = extractSqlAlterColumns(raw, pkgRoot, detectSqlDialectFromPath(relFile));
+  applySqlAlterColumnsToSurfaces(surfaces, sameFileAlters);
   const sameFileFks = extractSqlAlterForeignKeys(raw);
   applySqlForeignKeysToSurfaces(surfaces, sameFileFks);
 

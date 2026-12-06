@@ -601,4 +601,72 @@ public class CheckoutController {
       expect.arrayContaining([expect.objectContaining({ kind: "db_write", target: "payment_ledger" })]),
     );
   });
+
+  it("emits TS call-graph symbols for destructured route handler exports and top-level Hono/Express route registrations", async () => {
+    const repo = makeTmpDir();
+    fs.writeFileSync(
+      path.join(repo, "package.json"),
+      JSON.stringify({ name: "documenso-like", dependencies: { next: "15.0.0", hono: "4.0.0" } }),
+    );
+    fs.mkdirSync(path.join(repo, "apps/docs/src/app/api/search"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "packages/api"), { recursive: true });
+
+    fs.writeFileSync(
+      path.join(repo, "apps/docs/src/app/api/search/route.ts"),
+      [
+        'import { createFromSource } from "fumadocs-core/search/server";',
+        'import { source } from "@/lib/source";',
+        "",
+        "export const { GET, POST } = createFromSource(source);",
+      ].join("\n"),
+    );
+
+    fs.writeFileSync(
+      path.join(repo, "packages/api/hono.ts"),
+      [
+        'import { Hono } from "hono";',
+        "",
+        "const app = new Hono();",
+        "",
+        'app.get("/v1/health", (c) => c.json({ ok: true }));',
+        'app.post("/v1/documents", async (c) => {',
+        '  await fetch("https://storage.internal/upload");',
+        "  return c.json({ created: true }, 201);",
+        "});",
+        'app.all("/api/trpc/*", async (c) => handleTrpc(c));',
+        "",
+        "export const chainedApp = new Hono()",
+        '  .put("/v1/documents/:id", (c) => c.json({ updated: true }))',
+        '  .delete("/v1/documents/:id", (c) => c.json({ deleted: true }));',
+      ].join("\n"),
+    );
+
+    const res = await scanRepository(repo);
+
+    // Destructured route handler exports bind to GET and POST symbols covering line 4
+    const searchSyms = res.callGraph.symbols.filter((s) => s.file === "apps/docs/src/app/api/search/route.ts");
+    expect(searchSyms.map((s) => s.name).sort()).toEqual(["GET", "POST"]);
+    for (const sym of searchSyms) {
+      expect(sym.exported).toBe(true);
+      expect(sym.lines[0]).toBeLessThanOrEqual(4);
+      expect(sym.lines[1]).toBeGreaterThanOrEqual(4);
+    }
+
+    // Top-level & chained Hono route registration callbacks emit call-graph symbols and trace handler bodies
+    const honoSyms = res.callGraph.symbols.filter((s) => s.file === "packages/api/hono.ts");
+    expect(honoSyms.map((s) => s.name)).toEqual(
+      expect.arrayContaining([
+        "GET /v1/health",
+        "POST /v1/documents",
+        "ANY /api/trpc/*",
+        "PUT /v1/documents/:id",
+        "DELETE /v1/documents/:id",
+      ]),
+    );
+    const postSym = honoSyms.find((s) => s.name === "POST /v1/documents");
+    expect(postSym?.lines[0]).toBe(6);
+    expect(res.callGraph.logic_by_symbol[postSym!.id]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "http_call" })]),
+    );
+  });
 });

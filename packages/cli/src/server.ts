@@ -9,15 +9,22 @@ import {
   buildIndex,
   buildStepGraph,
   checkPlanDrift,
+  checkProjectionBoundaries,
   compileDtcgTokens,
+  computeCapabilityCoverage,
+  computeChangeReadiness,
   computeCompleteness,
   computeTriggerReachability,
   defaultFileCache,
   deriveSurfaceCountsByModule,
   discoverWorkspaces,
+  evaluateCapability,
   evaluateComponentHandlers,
+  evaluateInitiative,
   evaluatePlanGates,
   findTriggerSymbol,
+  getSupersededPlanSlugs,
+  isPlanSupersededByCapability,
   loadJsonObjectSafe,
   loadSpace,
   MAX_EXPANDED_SYSTEMS,
@@ -32,10 +39,20 @@ import {
   reconcilePlanAgainstSpace,
   resolveComponentEvidence,
   resolveSpaceDir,
+  summarizeAmendments,
+  synthesizeCapabilityDiff,
   type ContextFocus,
   type SpaceStore,
 } from "@groundwork/core";
-import type { CallGraphEdge, CallGraphEvidence, CallGraphLogicNode, CallGraphSymbol, MapView, ScreenBlueprintEvidence } from "@groundwork/schema";
+import type {
+  CallGraphEdge,
+  CallGraphEvidence,
+  CallGraphLogicNode,
+  CallGraphSymbol,
+  MapView,
+  ScreenBlueprintEvidence,
+  WalkthroughsFile,
+} from "@groundwork/schema";
 import yaml from "js-yaml";
 import { LegacySpaceCache } from "./legacy-space-cache.js";
 import { isIndexInput, WorkspaceIndexer, workspaceIncludesFile, type IndexedSpace } from "./workspace-indexer.js";
@@ -58,13 +75,22 @@ const MIME_TYPES: Record<string, string> = {
   ".ico": "image/x-icon",
 };
 
-function countSubdirs(dir: string): number {
-  if (!fs.existsSync(dir)) return 0;
-  let count = 0;
+function listSubdirNames(dir: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const names: string[] = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) count += 1;
+    if (entry.isDirectory()) names.push(entry.name);
   }
-  return count;
+  return names;
+}
+
+function countSubdirs(dir: string): number {
+  return listSubdirNames(dir).length;
+}
+
+function isPathInside(rootDir: string, targetPath: string): boolean {
+  const rel = path.relative(path.resolve(rootDir), path.resolve(targetPath));
+  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
 function summarizeSpaceFast(spaceDir: string): {
@@ -73,6 +99,8 @@ function summarizeSpaceFast(spaceDir: string): {
   systems_count: number;
   components_count: number;
   plans_count: number;
+  initiatives_count: number;
+  capabilities_count: number;
   repos_count: number;
 } {
   let config: { name?: string; description?: string; repos?: Record<string, unknown> } | undefined;
@@ -93,7 +121,11 @@ function summarizeSpaceFast(spaceDir: string): {
       components_count += countSubdirs(path.join(systemsDir, entry.name, "components"));
     }
   }
-  const plans_count = countSubdirs(path.join(spaceDir, "plans"));
+  const initiatives_count = countSubdirs(path.join(spaceDir, "initiatives"));
+  const capabilitySlugs = new Set(listSubdirNames(path.join(spaceDir, "capabilities")));
+  const capabilities_count = capabilitySlugs.size;
+  const planSlugs = listSubdirNames(path.join(spaceDir, "plans"));
+  const plans_count = planSlugs.filter((slug) => !capabilitySlugs.has(slug)).length;
   const repos_count = Object.keys(config?.repos ?? {}).length;
   return {
     name: config?.name,
@@ -101,6 +133,8 @@ function summarizeSpaceFast(spaceDir: string): {
     systems_count,
     components_count,
     plans_count,
+    initiatives_count,
+    capabilities_count,
     repos_count,
   };
 }
@@ -137,7 +171,10 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
   const completeness = computeCompleteness(space, { stepGraph, bindings });
   const ledger = buildSpaceGapLedger({ model: space, index, completeness, stepGraph, bindings });
 
-  const plans = space.plans.map((p) => {
+  const supersededPlanSlugs = getSupersededPlanSlugs(space);
+  const plans = space.plans
+    .filter((p) => !supersededPlanSlugs.has(p.slug) && !isPlanSupersededByCapability(space, p.slug))
+    .map((p) => {
     const applied = applyPlan(space, p.id);
     const afterIndex = buildIndex(applied.after);
     const drift = checkPlanDrift(p, applied.before);
@@ -281,6 +318,98 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
     };
   }
 
+  const baseCompiledTokens = space.design_system?.tokens
+    ? compileDtcgTokens(space.design_system.tokens as Record<string, unknown>).tokens
+    : undefined;
+
+  const capabilities = space.capabilities.map((cap) => {
+    const validation = evaluateCapability(space, cap);
+    const readiness = computeChangeReadiness(space, cap);
+    const projection_checks = checkProjectionBoundaries(cap);
+    const amendment_summary = summarizeAmendments(cap);
+    const coverage = computeCapabilityCoverage(cap);
+    const synthesized = synthesizeCapabilityDiff(space, cap);
+    const parentInit =
+      (cap.manifest.initiative
+        ? space.initiatives.find((i) => i.id === cap.manifest.initiative)
+        : undefined) ??
+      space.initiatives.find((i) =>
+        i.manifest.capabilities.some((ref) => ref.capability === cap.id),
+      );
+    const parent_initiative = parentInit
+      ? { id: parentInit.id, slug: parentInit.slug, title: parentInit.manifest.title }
+      : undefined;
+    const inherited_decisions = parentInit
+      ? (parentInit.manifest.decisions ?? []).filter(
+          (d) =>
+            !d.applies_to ||
+            d.applies_to.length === 0 ||
+            d.applies_to.includes(cap.id) ||
+            d.applies_to.includes(cap.slug),
+        )
+      : [];
+    const walkthroughs: WalkthroughsFile | undefined =
+      cap.walkthroughs ??
+      (cap.manifest.walkthroughs && cap.manifest.walkthroughs.length > 0
+        ? {
+            schema_version: 2,
+            capability: cap.id,
+            walkthroughs: cap.manifest.walkthroughs,
+          }
+        : undefined);
+    return {
+      id: cap.id,
+      slug: cap.slug,
+      manifest: cap.manifest,
+      ...(parent_initiative ? { parent_initiative } : {}),
+      inherited_decisions,
+      ...(walkthroughs ? { walkthroughs } : {}),
+      ...(cap.design ? { design: cap.design } : {}),
+      ...(cap.data ? { data: cap.data } : {}),
+      ...(cap.topology ? { topology: cap.topology } : {}),
+      ...(cap.delivery ? { delivery: cap.delivery } : {}),
+      ...(cap.proof ? { proof: cap.proof } : {}),
+      reviews: cap.reviews,
+      validation,
+      readiness,
+      projection_checks,
+      amendment_summary,
+      coverage,
+      after_systems: synthesized.after_systems,
+      after_edges: synthesized.after_edges,
+      diff: synthesized.diff,
+      ...(baseCompiledTokens ? { compiled_tokens: baseCompiledTokens } : {}),
+    };
+  });
+
+  const capPayloadById = new Map(capabilities.map((c) => [c.id, c]));
+  const initiatives = space.initiatives.map((init) => {
+    const validation = evaluateInitiative(space, init);
+    const capability_summaries = init.manifest.capabilities.map((ref) => {
+      const cap = capPayloadById.get(ref.capability);
+      const readiness = cap?.readiness ?? [];
+      return {
+        capability_id: ref.capability,
+        ...(cap ? { slug: cap.slug, title: cap.manifest.title } : {}),
+        role: ref.role,
+        ...(ref.summary ? { summary: ref.summary } : {}),
+        disposition: cap?.manifest.approach.disposition ?? ref.disposition,
+        ...(cap ? { posture: cap.manifest.posture } : {}),
+        passed: cap ? cap.validation.passed : false,
+        ready_changes: readiness.filter((r) => r.status === "ready").length,
+        blocked_changes: readiness.filter((r) => r.status === "blocked").length,
+        draft_changes: readiness.filter((r) => r.status === "draft").length,
+      };
+    });
+    return {
+      id: init.id,
+      slug: init.slug,
+      manifest: init.manifest,
+      validation,
+      capability_summaries,
+    };
+  });
+
   return {
     workspace: ws,
     project_id: effectiveProject ?? null,
@@ -292,7 +421,7 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
           design_system: {
             direction: space.design_system.direction,
             components: space.design_system.components,
-            tokens: space.design_system.tokens ? compileDtcgTokens(space.design_system.tokens as Record<string, unknown>).tokens : [],
+            tokens: baseCompiledTokens ?? [],
           },
         }
       : {}),
@@ -319,6 +448,8 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
       ...completeness.components.flatMap((c) => c.orientation?.problems ?? []),
     ],
     plans,
+    initiatives,
+    capabilities,
   };
 }
 
@@ -692,11 +823,23 @@ export function startServer(options: ServeOptions): http.Server {
                 systems_count: summary.systems_count,
                 components_count: summary.components_count,
                 plans_count: summary.plans_count,
+                initiatives_count: summary.initiatives_count,
+                capabilities_count: summary.capabilities_count,
                 repos_count: summary.repos_count,
                 project_summaries: [],
               };
             } catch {
-              return { ...ws, description: "", systems_count: 0, components_count: 0, plans_count: 0, repos_count: 0, project_summaries: [] };
+              return {
+                ...ws,
+                description: "",
+                systems_count: 0,
+                components_count: 0,
+                plans_count: 0,
+                initiatives_count: 0,
+                capabilities_count: 0,
+                repos_count: 0,
+                project_summaries: [],
+              };
             }
           }
           const project_summaries = ws.projects.map((pid) => {
@@ -710,10 +853,22 @@ export function startServer(options: ServeOptions): http.Server {
                 systems_count: summary.systems_count,
                 components_count: summary.components_count,
                 plans_count: summary.plans_count,
+                initiatives_count: summary.initiatives_count,
+                capabilities_count: summary.capabilities_count,
                 repos_count: summary.repos_count,
               };
             } catch {
-              return { id: pid, name: pid.replace(/^project:/, ""), description: "", systems_count: 0, components_count: 0, plans_count: 0, repos_count: 0 };
+              return {
+                id: pid,
+                name: pid.replace(/^project:/, ""),
+                description: "",
+                systems_count: 0,
+                components_count: 0,
+                plans_count: 0,
+                initiatives_count: 0,
+                capabilities_count: 0,
+                repos_count: 0,
+              };
             }
           });
           return {
@@ -722,6 +877,8 @@ export function startServer(options: ServeOptions): http.Server {
             systems_count: project_summaries.reduce((a, p) => a + p.systems_count, 0),
             components_count: project_summaries.reduce((a, p) => a + p.components_count, 0),
             plans_count: project_summaries.reduce((a, p) => a + p.plans_count, 0),
+            initiatives_count: project_summaries.reduce((a, p) => a + p.initiatives_count, 0),
+            capabilities_count: project_summaries.reduce((a, p) => a + p.capabilities_count, 0),
             repos_count: project_summaries.reduce((a, p) => a + p.repos_count, 0),
             project_summaries,
           };
@@ -1157,16 +1314,18 @@ export function startServer(options: ServeOptions): http.Server {
         return;
       }
 
-      // Sandboxed prototype HTML endpoint with strict no-network CSP + DTCG tokens + X-Ray script
+      // Sandboxed prototype HTML endpoint with strict no-network CSP + DTCG tokens + X-Ray + Highlight script
       if (pathname === "/api/prototype") {
         const wsId = reqUrl.searchParams.get("workspace") ?? "";
         const projectId = reqUrl.searchParams.get("project") ?? undefined;
         const planSlug = reqUrl.searchParams.get("plan") ?? "";
+        const capabilitySlug = reqUrl.searchParams.get("capability") ?? "";
         const relFile = reqUrl.searchParams.get("file") ?? "";
         const xray = reqUrl.searchParams.get("xray") === "1";
         const state = reqUrl.searchParams.get("state") ?? "default";
         const theme = reqUrl.searchParams.get("theme") === "dark" ? "dark" : "light";
         const tokensFile = reqUrl.searchParams.get("tokens") ?? undefined;
+        const highlight = reqUrl.searchParams.get("highlight") ?? "";
 
         const workspaces = discoverWorkspaces(groundworkRoot);
         const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
@@ -1175,21 +1334,33 @@ export function startServer(options: ServeOptions): http.Server {
           res.end("Workspace not found");
           return;
         }
-        const spaceDir = resolveSpaceDir(ws, projectId);
-        const designRoot = path.resolve(spaceDir, "plans", planSlug, "design");
-        const targetPath = path.resolve(designRoot, relFile);
-        if (!targetPath.startsWith(designRoot) || !fs.existsSync(targetPath)) {
+        const effectiveProject = projectId ?? (ws.mode === "multi-project" ? ws.projects[0] : undefined);
+        const spaceDir = resolveSpaceDir(ws, effectiveProject);
+        const designRoot = capabilitySlug
+          ? path.resolve(spaceDir, "capabilities", capabilitySlug, "design")
+          : path.resolve(spaceDir, "plans", planSlug, "design");
+        const candidateFromDesign = path.resolve(designRoot, relFile);
+        const candidateFromCap = capabilitySlug
+          ? path.resolve(spaceDir, "capabilities", capabilitySlug, relFile)
+          : candidateFromDesign;
+        const targetPath = fs.existsSync(candidateFromDesign) ? candidateFromDesign : candidateFromCap;
+        if (
+          !relFile ||
+          !isPathInside(spaceDir, targetPath) ||
+          !fs.existsSync(targetPath) ||
+          !fs.statSync(targetPath).isFile()
+        ) {
           res.writeHead(404);
           res.end("Prototype file not found");
           return;
         }
 
-        // Compile Space design-system/tokens.json + plan tokens_patch (or candidate tokens) into CSS vars
+        // Compile Space design-system/tokens.json + plan/capability tokens_patch (or candidate tokens) into CSS vars
         const baseTokens = loadJsonObjectSafe(path.join(spaceDir, "design-system", "tokens.json"));
         let patchTokens: Record<string, unknown> | undefined;
         if (tokensFile) {
           const candPath = path.resolve(designRoot, tokensFile);
-          if (candPath.startsWith(designRoot)) patchTokens = loadJsonObjectSafe(candPath);
+          if (isPathInside(spaceDir, candPath)) patchTokens = loadJsonObjectSafe(candPath);
         } else {
           const designYamlPath = path.join(designRoot, "design.yaml");
           if (fs.existsSync(designYamlPath)) {
@@ -1197,7 +1368,7 @@ export function startServer(options: ServeOptions): http.Server {
               const rawD = yaml.load(fs.readFileSync(designYamlPath, "utf8")) as { tokens_patch?: string } | undefined;
               if (rawD?.tokens_patch) {
                 const pPath = path.resolve(designRoot, rawD.tokens_patch);
-                if (pPath.startsWith(designRoot)) patchTokens = loadJsonObjectSafe(pPath);
+                if (isPathInside(spaceDir, pPath)) patchTokens = loadJsonObjectSafe(pPath);
               }
             } catch {
               // ignore malformed design.yaml during prototype preview
@@ -1210,10 +1381,10 @@ export function startServer(options: ServeOptions): http.Server {
         const stateJson = JSON.stringify(state);
         const themeJson = JSON.stringify(theme);
         const tokenStyle = compiledCss ? `<style data-gw-tokens>\n${compiledCss}\n</style>` : "";
-        const stateInjection = `${tokenStyle}<style>
-          [data-gw-state] { display: none !important; }
-          [data-gw-state-active="true"] { display: block !important; }
-          button[data-gw-state-active="true"], span[data-gw-state-active="true"], a[data-gw-state-active="true"] { display: inline-flex !important; }
+        const stateInjection = `${tokenStyle}<style data-gw-state-style>
+          :not(html):not(body)[data-gw-state][data-gw-state-hidden="true"] { display: none !important; }
+          :not(html):not(body)[data-gw-state][data-gw-state-active="true"] { display: block !important; }
+          button[data-gw-state][data-gw-state-active="true"], span[data-gw-state][data-gw-state-active="true"], a[data-gw-state][data-gw-state-active="true"] { display: inline-flex !important; }
           .gw-state-fallback-pill {
             position: fixed;
             top: 10px;
@@ -1232,21 +1403,40 @@ export function startServer(options: ServeOptions): http.Server {
             var state = ${stateJson};
             var theme = ${themeJson};
             document.documentElement.dataset.gwState = state;
+            document.documentElement.dataset.gwRequestedState = state;
             document.documentElement.dataset.gwTheme = theme;
             function applyState() {
-              var nodes = document.querySelectorAll('[data-gw-state]');
-              var matched = 0;
+              if (document.body) {
+                document.body.setAttribute('data-gw-active-state', state);
+              }
+              var nodes = Array.from(document.querySelectorAll('[data-gw-state]')).filter(function(el) {
+                return el.tagName !== 'HTML' && el.tagName !== 'BODY';
+              });
+              var matchedNodes = [];
               for (var i = 0; i < nodes.length; i++) {
-                var allowed = (nodes[i].getAttribute('data-gw-state') || '').split(/\\s+/);
-                var isMatch = allowed.indexOf(state) !== -1;
-                if (isMatch) {
-                  nodes[i].setAttribute('data-gw-state-active', 'true');
-                  matched++;
-                } else {
-                  nodes[i].removeAttribute('data-gw-state-active');
+                var allowed = (nodes[i].getAttribute('data-gw-state') || '').trim().split(/\\s+/);
+                if (allowed.indexOf(state) !== -1) {
+                  matchedNodes.push(nodes[i]);
                 }
               }
-              if (state !== 'default' && matched === 0 && !document.querySelector('.gw-state-fallback-pill')) {
+              if (matchedNodes.length > 0) {
+                for (var j = 0; j < nodes.length; j++) {
+                  if (matchedNodes.indexOf(nodes[j]) !== -1) {
+                    nodes[j].setAttribute('data-gw-state-active', 'true');
+                    nodes[j].removeAttribute('data-gw-state-hidden');
+                  } else {
+                    nodes[j].removeAttribute('data-gw-state-active');
+                    nodes[j].setAttribute('data-gw-state-hidden', 'true');
+                  }
+                }
+              } else {
+                for (var k = 0; k < nodes.length; k++) {
+                  nodes[k].removeAttribute('data-gw-state-active');
+                  nodes[k].removeAttribute('data-gw-state-hidden');
+                }
+              }
+              var bodyMatches = document.body && (document.body.getAttribute('data-gw-state') || '').trim().split(/\\s+/).indexOf(state) !== -1;
+              if (state !== 'default' && matchedNodes.length === 0 && !bodyMatches && !document.querySelector('.gw-state-fallback-pill') && document.body) {
                 var pill = document.createElement('div');
                 pill.className = 'gw-state-fallback-pill';
                 pill.textContent = 'state: ' + state;
@@ -1264,15 +1454,14 @@ export function startServer(options: ServeOptions): http.Server {
         html = html.includes("</head>") ? html.replace("</head>", `${stateInjection}</head>`) : html + stateInjection;
 
         if (xray) {
-          const xrayInjection = `<style>
+          const xrayInjection = `<style data-gw-xray-style>
             [data-gw-region], [data-gw-endpoint], [data-gw-schema] {
               outline: 2px dashed #6366f1 !important;
               outline-offset: 3px;
               position: relative;
               cursor: pointer;
             }
-            [data-gw-region]::after, [data-gw-endpoint]::after {
-              content: attr(data-gw-endpoint) " " attr(data-gw-schema);
+            [data-gw-region]::after, [data-gw-endpoint]::after, [data-gw-schema]::after {
               position: absolute;
               top: -22px;
               left: 0;
@@ -1284,6 +1473,27 @@ export function startServer(options: ServeOptions): http.Server {
               white-space: nowrap;
               pointer-events: none;
               z-index: 9999;
+            }
+            [data-gw-region]::after {
+              content: attr(data-gw-region);
+            }
+            [data-gw-schema]::after {
+              content: attr(data-gw-schema);
+            }
+            [data-gw-endpoint]::after {
+              content: attr(data-gw-endpoint);
+            }
+            [data-gw-region][data-gw-schema]::after {
+              content: attr(data-gw-region) " · " attr(data-gw-schema);
+            }
+            [data-gw-region][data-gw-endpoint]::after {
+              content: attr(data-gw-region) " · " attr(data-gw-endpoint);
+            }
+            [data-gw-endpoint][data-gw-schema]::after {
+              content: attr(data-gw-endpoint) " · " attr(data-gw-schema);
+            }
+            [data-gw-region][data-gw-endpoint][data-gw-schema]::after {
+              content: attr(data-gw-region) " · " attr(data-gw-endpoint) " · " attr(data-gw-schema);
             }
           </style>
           <script>
@@ -1298,6 +1508,74 @@ export function startServer(options: ServeOptions): http.Server {
             }, true);
           </script>`;
           html = html.includes("</head>") ? html.replace("</head>", `${xrayInjection}</head>`) : html + xrayInjection;
+        }
+
+        if (highlight) {
+          const highlightJson = JSON.stringify(highlight);
+          const xrayHighlightCoexist = xray
+            ? `
+            [data-gw-region].gw-highlight-target,
+            [data-gw-endpoint].gw-highlight-target,
+            [data-gw-schema].gw-highlight-target {
+              outline: 2px dashed #6366f1 !important;
+              outline-offset: 3px !important;
+            }
+            [data-gw-region].gw-highlight-target::after,
+            [data-gw-endpoint].gw-highlight-target::after,
+            [data-gw-schema].gw-highlight-target::after {
+              border: 1px solid #f59e0b;
+              z-index: 10000;
+            }`
+            : "";
+          const highlightInjection = `<style data-gw-highlight>
+            @keyframes gw-highlight-pulse {
+              0%, 100% { box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.55); }
+              50% { box-shadow: 0 0 0 7px rgba(245, 158, 11, 0.25); }
+            }
+            .gw-highlight-target {
+              outline: 2px solid #f59e0b !important;
+              outline-offset: 3px !important;
+              border-radius: 4px;
+              animation: gw-highlight-pulse 1.8s ease-in-out infinite;
+              position: relative;
+              z-index: 50;
+            }${xrayHighlightCoexist}
+          </style>
+          <script>
+            (function() {
+              var raw = ${highlightJson};
+              function applyHighlight() {
+                var matches = [];
+                try {
+                  matches = Array.prototype.slice.call(document.querySelectorAll(raw));
+                } catch (_e) {
+                  matches = [];
+                }
+                if (matches.length === 0) {
+                  var escaped = raw.replace(/\\\\/g, '\\\\\\\\').replace(/"/g, '\\\\"');
+                  try {
+                    matches = Array.prototype.slice.call(
+                      document.querySelectorAll('[data-gw-region="' + escaped + '"], [data-gw-id="' + escaped + '"]')
+                    );
+                  } catch (_e2) {
+                    matches = [];
+                  }
+                }
+                for (var i = 0; i < matches.length; i++) {
+                  matches[i].classList.add('gw-highlight-target');
+                }
+                if (matches.length > 0 && typeof matches[0].scrollIntoView === 'function') {
+                  matches[0].scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                }
+              }
+              if (document.readyState === 'loading') {
+                document.addEventListener('DOMContentLoaded', applyHighlight);
+              } else {
+                applyHighlight();
+              }
+            })();
+          </script>`;
+          html = html.includes("</head>") ? html.replace("</head>", `${highlightInjection}</head>`) : html + highlightInjection;
         }
 
         res.writeHead(200, {
@@ -1394,15 +1672,80 @@ export function startServer(options: ServeOptions): http.Server {
         return;
       }
 
-      // Pin inline review note -> plans/<plan>/reviews/<id>.yaml
+      // Serve static capability design/prototype assets safely bounded inside spaceDir
+      if (pathname === "/api/capability-asset" && req.method === "GET") {
+        const wsId = reqUrl.searchParams.get("workspace") ?? "";
+        const projectId = reqUrl.searchParams.get("project") ?? undefined;
+        const capabilitySlug = reqUrl.searchParams.get("capability") ?? "";
+        const relFile = reqUrl.searchParams.get("file") ?? "";
+        const workspaces = discoverWorkspaces(groundworkRoot);
+        const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
+        if (!ws) {
+          res.writeHead(404);
+          res.end("Workspace not found");
+          return;
+        }
+        if (!capabilitySlug || capabilitySlug.includes("..") || capabilitySlug.includes("/") || capabilitySlug.includes("\\")) {
+          res.writeHead(400);
+          res.end("Invalid capability slug");
+          return;
+        }
+        const effectiveProject = projectId ?? (ws.mode === "multi-project" ? ws.projects[0] : undefined);
+        const spaceDir = resolveSpaceDir(ws, effectiveProject);
+        const capDir = path.resolve(spaceDir, "capabilities", capabilitySlug);
+        const designDir = path.join(capDir, "design");
+        const candidateFromDesign = path.resolve(designDir, relFile);
+        const candidateFromCap = path.resolve(capDir, relFile);
+        const targetPath = fs.existsSync(candidateFromDesign) ? candidateFromDesign : candidateFromCap;
+        if (
+          !relFile ||
+          !isPathInside(spaceDir, targetPath) ||
+          !fs.existsSync(targetPath) ||
+          !fs.statSync(targetPath).isFile()
+        ) {
+          res.writeHead(404);
+          res.end("Capability asset not found");
+          return;
+        }
+        const ext = path.extname(targetPath).toLowerCase();
+        const CAPABILITY_ASSET_MIMES: Record<string, string> = {
+          ".png": "image/png",
+          ".jpg": "image/jpeg",
+          ".jpeg": "image/jpeg",
+          ".webp": "image/webp",
+          ".svg": "image/svg+xml",
+          ".gif": "image/gif",
+          ".mp4": "video/mp4",
+          ".html": "text/html; charset=utf-8",
+        };
+        const mime = CAPABILITY_ASSET_MIMES[ext];
+        if (!mime) {
+          res.writeHead(400);
+          res.end(`Unsupported capability asset extension: ${ext}`);
+          return;
+        }
+        res.writeHead(200, {
+          "Content-Type": mime,
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "no-store",
+        });
+        res.end(fs.readFileSync(targetPath));
+        return;
+      }
+
+      // Pin inline review note -> plans/<plan>/reviews/<id>.yaml or capabilities/<cap>/reviews/<id>.yaml
       if (pathname === "/api/reviews" && req.method === "POST") {
         const body = JSON.parse(await readRequestBody(req)) as {
           workspace: string;
           project?: string;
-          plan_slug: string;
+          plan_slug?: string;
+          capability_slug?: string;
           target_id: string;
           author: string;
           body: string;
+          kind?: "note" | "change_request";
+          affects?: string[];
+          proposed_amendment?: string;
         };
         const workspaces = discoverWorkspaces(groundworkRoot);
         const ws = workspaces.find((w) => w.id === body.workspace || w.id === `workspace:${body.workspace}`);
@@ -1410,10 +1753,52 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 404, { error: "Workspace not found" });
           return;
         }
-        const spaceDir = resolveSpaceDir(ws, body.project);
+        const effectiveProject = body.project ?? (ws.mode === "multi-project" ? ws.projects[0] : undefined);
+        const spaceDir = resolveSpaceDir(ws, effectiveProject);
+        const stamp = Date.now().toString(36);
+
+        if (body.capability_slug) {
+          if (
+            body.capability_slug.includes("..") ||
+            body.capability_slug.includes("/") ||
+            body.capability_slug.includes("\\")
+          ) {
+            sendJson(res, 400, { error: "Invalid capability_slug" });
+            return;
+          }
+          const reviewsDir = path.join(spaceDir, "capabilities", body.capability_slug, "reviews");
+          if (!isPathInside(spaceDir, reviewsDir)) {
+            sendJson(res, 400, { error: "Invalid capability_slug" });
+            return;
+          }
+          fs.mkdirSync(reviewsDir, { recursive: true });
+          const isCr = body.kind === "change_request";
+          const noteSlug = isCr ? `cr-${stamp}` : `note-${stamp}`;
+          const note = {
+            schema_version: 2,
+            id: isCr ? `cr:${body.capability_slug}/${noteSlug}` : `review:${body.capability_slug}/${noteSlug}`,
+            target_id: body.target_id,
+            author: body.author || "Human Reviewer",
+            created_at: new Date().toISOString(),
+            status: "open",
+            body: body.body,
+            ...(body.kind ? { kind: body.kind } : {}),
+            ...(body.affects && body.affects.length > 0 ? { affects: body.affects } : {}),
+            ...(body.proposed_amendment ? { proposed_amendment: body.proposed_amendment } : {}),
+          };
+          const reviewPath = path.join(reviewsDir, `${noteSlug}.yaml`);
+          fs.writeFileSync(reviewPath, yaml.dump(note), "utf8");
+          broadcastReload(reviewPath);
+          sendJson(res, 201, { note });
+          return;
+        }
+
+        if (!body.plan_slug || body.plan_slug.includes("..") || body.plan_slug.includes("/") || body.plan_slug.includes("\\")) {
+          sendJson(res, 400, { error: "Missing plan_slug or capability_slug" });
+          return;
+        }
         const reviewsDir = path.join(spaceDir, "plans", body.plan_slug, "reviews");
         fs.mkdirSync(reviewsDir, { recursive: true });
-        const stamp = Date.now().toString(36);
         const noteSlug = `note-${stamp}`;
         const note = {
           schema_version: 1,

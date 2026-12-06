@@ -60,3 +60,53 @@ Verified against `http://localhost:4173/` (static build of `site/dist/` + read-o
   - `3. Execution`: View switcher (`Program Board` default | `DAG Graph` | `Table`); Program Board supports `DAG Waves` (Waves 0–3) vs `Milestones` (4 milestones) columns, `Repo/Target` | `Team` | `Owned Surface` swimlanes, `All` / `Ready Now` / `Critical Path` / `Waiting on Human` filters, `rollout_phase` (`expand` / `migrate` / `contract`) badges, `needs` (`access` / `human_feedback`) badges, hover/click upstream & downstream highlighting, same-wave `owns` overlap warnings, and cross-linked `implements` ↔ `1. Architecture` + `verified_by` ↔ `4. Proof` with Browser Back return. Table wrapped in dedicated horizontal scroll container with concise IDs.
   - `4. Proof`: Verification Matrix (`check` / `inspect` / `ask` kind badges, quantitative `budgets[]` pills, `Given / When / Then`, clickable `change:` and `work-item:` links, dedicated scroll container with zero right-edge clipping).
 - **Verified:** Light & Dark (`workspace:acme-studios` / `plan:mixed-cart-split-fulfillment`, Chromium 1440×900, 0 console/page/HTTP errors), 2026-12-02.
+
+---
+
+# Groundwork Local Studio — Multi-Project, Initiatives & Capabilities Living UX Map
+
+Verified against `http://localhost:3457/` in Playwright Chromium (`1440×900` Dark & Light + `1024×800` narrow desktop) across `workspace:acme-studios`, `workspace:oss-dogfood` (`astronomy-shop`, `documenso`, `eshop`), and `workspace:personal` (`wordloop-platform`, `thrum`, `tell-our-story`) on **2026-12-05** (`0` console errors, `0` page errors, `0` HTTP `>= 400` responses).
+
+## Workspace Switcher & Multi-Project Cards (`/`)
+- **Shows:** Registered single-space org workspaces (`Acme Studios`, natural card height via `alignItems: start`) alongside multi-project workspaces (`OSS Dogfood Corpus`, `Personal Projects`) with clean wrapping project metadata pill badges (`systems`, `components`, `repo`, `initiative`, `capabilities`) and direct `Capabilities` jump buttons per project.
+- **Questions → Destinations:**
+  - "Explore a single-space org workspace" → `Open <Workspace> →` (`/w/:ws`) or `Legacy Plans` (`/w/:ws/plans`)
+  - "Open a specific project's System Map" → Click project card (`/w/:ws/p/:project`)
+  - "Jump straight to a project's Initiatives & Capabilities" → `Capabilities` pill (`/w/:ws/p/:project/capabilities`)
+  - "Switch workspace or project from anywhere" → Top bar Workspace & Project dropdown switchers + `⌘K` Command Palette
+- **Verified:** Light & Dark (`1440×900`), 2026-12-05.
+
+## Initiative Rollup View (`0. Initiative` — `/w/:ws[/p/:project]/initiatives/:slug`)
+- **Shows:** `272px` Linear-style left Initiatives & Capabilities rail (filter input, full 2-line capability titles, semantic disposition dots + quiet `Build` / `Manual` / `Buy` / `Defer` micro-tags), hairline-divided **Executive Metrics Strip** (`Capabilities`, `Target KPIs`, `Decisions`, `Shared Journeys`), Business Context & Why Now callout, Stripe-style **Target Outcomes & Success Metrics** cards (`Baseline → Target`), **Capabilities Portfolio** rows (plain-English goal, touched-service count, disposition rationale, `Open Capability →` hover affordance), **Cross-Capability Journeys**, and 2-column **Initiative Decision Log** (inherited down into child capabilities).
+- **Questions → Destinations:**
+  - "Inspect a specific capability in this initiative" → Click any capability row, journey chip, or sidebar item (`/capabilities/:slug?initiative=:slug`)
+  - "Return to the initiative landing page" → Click the `← <Initiative Name>` breadcrumb pill at the top of Capability Studio, the initiative header in the left rail, or native Browser Back
+- **Verified:** Light & Dark (`1440×900`) + Narrow (`1024×800`) across `astronomy-shop`, `eshop`, `documenso`, and `openfga`, 2026-12-05.
+
+## Capability Studio (`/w/:ws[/p/:project]/capabilities/:slug?tab=brief|walkthroughs|design|system|delivery|proof`)
+- **Disposition- & Consumer-Aware Tab Bar:**
+  - **`build` (with UI or Developer API/SDK/MCP):** Full 6-tab architectural underline studio (`1 Brief`, `2 Walkthroughs`, `3 Consumer Experience`, `4 Systems & Data`, `5 Delivery & Rollout`, `6 Proof` — responsive down to `1024×800`) + Title Case `Build` / posture pills + `Feedback & Notes` slide-over drawer (`ReviewNotesDrawer`).
+  - **`build` (pure internal plumbing, e.g. `openfga` cache invalidation, `documenso` TSA failover):** Cleanly hides `3 Consumer Experience`.
+  - **`manual`, `buy`, `defer`:** Lean studio (`1 Brief` + `2 Walkthroughs` where applicable) with zero empty engineering tabs.
+- **Tabs & Surfaces:**
+  - **`1. Brief` (`?tab=brief`):** Editorial `1040px` specification layout — Problem & Business Context, semantic left-accented Chosen Approach (`Why Build` / `Manual Playbook` / `Buy & Configure` / `Defer Trigger`), Stripe-style Success Outcomes grid, hairline-divided 3-column Scope Boundaries (`In Scope`, `Explicit Non-Goals`, `Must-Not-Break Invariants`), Inherited & Local Architectural Decisions, severity-tagged Open Questions / Assumptions / Risks, and bottom **"Explore This Capability"** jump strip.
+  - **`2. Walkthroughs` (`?tab=walkthroughs`):** Single-row studio bar (`Scenario` switcher + **`[ Flow Diagram | Mermaid Diagram ]`** segmented control + **`Copy Mermaid`** + **`</> Mermaid Code`** split view), atomic 5–8 step playback rail (`← Prev` / `Next →` + keyboard `← →` with `UI` / `API` / `DB` / `Event` / `Rule` micro-pills), and dual interactive canvases:
+    - **`Flow Diagram`:** `<foreignObject>` HTML/CSS cards for Actors, Browser Screens (traffic-light window chrome), Services (squircle icons, 2-line wrapped titles, `+ Added` / `~ Updated` badges), DB/Cache cylinders, and Event Streams, with staggered numbered step pills (`Sync`, `Return / Read`, `Async Event`).
+    - **`Mermaid Diagram`:** Theme-matched visual Mermaid `sequenceDiagram` renderer (top & bottom participant boxes, dashed lifelines, `10px` activation bars, `alt [Condition]` rule frames, DB mutation note callouts, bidirectional active-step spotlight) plus toggleable `sequenceDiagram.mmd` source pane and 1-click `Copy Mermaid`.
+    - **Right Contextual Inspector:** Step summary, inline `<ScreenStage />` preview, Stripe/GitHub-style `3px` left-accent API & DB diff tables (`+ Added`, `~ Updated`, `- Removed`), Business Rules, and **`View Full Service (With Plan) ↗`** / **`Inspect Database Schema ↗`** drill-downs.
+  - **`3. Consumer Experience` (`?tab=design`):**
+    - **UI Capabilities:** 2-line screen selector cards, `<ScreenStage />` browser chrome with numbered callout pins (`1`, `2`…) across HTML mockups (`eshop`, `documenso`), Figma/SVG hotspots (`wordloop-platform`), and scanned AST blueprints.
+    - **Developer API / SDK / MCP Capabilities:** Stripe-docs-grade endpoint cards (`openfga`, `eshop`) with `3px` left-accent field diff tables and **`View Full Service API (With Plan) ↗`** buttons.
+  - **`4. Systems & Data` (`?tab=system`):** Categorized topology rail (`Services`, `Databases & Caches`, `Event Streams`, `Information Architecture`), expandable **`Topology Map: Before | Diff | After`**, prominent **`View Full Service (With Plan) ↗`** / **`View Full Database (With Plan) ↗`** CTAs, and Stripe/GitHub-style schema diff tables across `Work Summary`, `API Surface`, `Databases & Caches`, `Events & Payloads`, and `Logic`.
+  - **`5. Delivery & Rollout` (`?tab=delivery`):** Contracts-first strategy header, **`Program Board`** (`Parallel Waves` × Service swimlanes with clickable `Needs …` / `Unblocks …` dependency highlighting and `View Service ↗` links), **`Migrations & Compatibility`** (`Expand → Migrate & Gate → Contract` horizontal stepper), and **`Production Rollout Sequence`** (connected timeline rail + verification signals + instant rollback playbook).
+  - **`6. Proof` (`?tab=proof`):** Hairline-divided 4-metric Confidence & Coverage Summary Strip (`Service Tests`, `Contract Seams`, `End-to-End Journeys`, `Coverage Readiness`), interactive `<foreignObject>` **Visual Coverage Map on System Topology** (zero mid-word title truncation, clickable services/stores/seams/journeys), and glossary-aligned **`Service Test` / `Contract Test` / `End-to-End Test`** `GIVEN` / `WHEN` / `THEN` specification cards.
+
+## Full Service, Database & Queue Views in Plan Context (`/w/:ws[/p/:project]/entity/:id?capability=:slug&state=proposed|as-is`)
+- **Shows:**
+  - **Sticky Plan Context Bar:** `← Back to Capability` button, plain-English `Viewing in context of: <Capability Title>`, and **`[ With Plan Changes (N) | Without Plan (Current) ]`** segmented toggle (`?state=proposed` vs `?state=as-is`) while keeping `Capabilities` highlighted in the primary topbar.
+  - **Service `Overview` (`With Plan Changes`):** Top **"Planned Work in This Capability"** summary card listing the component's work slices with `Inspect API Changes (N) →` and `Inspect Data Changes →` quick jumps.
+  - **Service `Entrypoints` (`With Plan Changes` vs `Without Plan`):** Auto-activates **`Changed in Plan (N)`** filter and selects the first changed endpoint on capability step-out; renders **`+ Added`** (emerald), **`~ Updated`** (amber), and **`- Removed`** (rose + strikethrough) badges on endpoints AND auto-expanded request/response field schemas (`ContractSections`). Toggling **`Without Plan (Current)`** cleanly strips all capability additions/diffs back to the baseline `As-Is` service.
+  - **Database `Schema Tables` & `ER Diagram` (`With Plan Changes` vs `Without Plan`):** Preserves capability context when clicking from Service → Database (`Open Database`), displaying humanized `owner` / `Writers` / `Readers` links and `+ Added` / `~ Updated` / `- Removed` table and column diffs.
+- **Return Paths:**
+  - `← Back to Capability` and native Browser Back (`page.goBack()`) cleanly step through `?state=as-is` ↔ `?state=proposed`, Database → Service, and back to the exact Capability tab and Walkthrough step.
+- **Verified:** Light & Dark (`1440×900`) + Narrow (`1024×800`) across `astronomy-shop`, `openfga`, `eshop`, `documenso`, `tell-our-story`, `wordloop-platform`, 2026-12-05 — **0 console errors, 0 page errors, 0 HTTP `>= 400`, 0 blocking defects**.

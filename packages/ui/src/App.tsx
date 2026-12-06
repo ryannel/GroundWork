@@ -1,4 +1,4 @@
-import { AlertTriangle, FileCode2, GitBranch, Map as MapIcon, Search } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Compass, FileCode2, Map as MapIcon, Search } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type { SearchHit } from "./components/CommandPalette";
 import { IndexedCommandPalette } from "./components/IndexedCommandPalette";
@@ -19,11 +19,13 @@ import {
   type AppRoute,
   type EntityNavOptions,
 } from "./router";
-import type { SpacePayload, WorkspaceSummary } from "./types";
+import type { LoadedSystem, SpacePayload, WorkspaceSummary } from "./types";
 
+const CapabilitiesWorkspace = lazy(() =>
+  import("./components/capabilities/CapabilitiesWorkspace").then(module => ({ default: module.CapabilitiesWorkspace })),
+);
 const CommandPalette = lazy(() => import("./components/CommandPalette").then(module => ({ default: module.CommandPalette })));
 const EntityDetailPage = lazy(() => import("./components/EntityDetailPage").then(module => ({ default: module.EntityDetailPage })));
-const FlowsView = lazy(() => import("./components/FlowsView").then(module => ({ default: module.FlowsView })));
 const IndexedGapsView = lazy(() => import("./components/GapsView").then(module => ({ default: module.IndexedGapsView })));
 const GapsView = lazy(() => import("./components/GapsView").then(module => ({ default: module.GapsView })));
 const InspectorDrawer = lazy(() => import("./components/InspectorDrawer").then(module => ({ default: module.InspectorDrawer })));
@@ -34,11 +36,25 @@ export function App() {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [loadedSpace, setLoadedSpace] = useState<{ key: string; payload: SpacePayload } | null>(null);
   const [spaceError, setSpaceError] = useState<string>();
-  const liveMap = !IS_STATIC_DEMO && route.kind === "map";
+  const hasMapCapability = route.kind === "map" && Boolean(route.capability);
+  const liveMap = !IS_STATIC_DEMO && route.kind === "map" && !hasMapCapability;
   const liveGaps = !IS_STATIC_DEMO && route.kind === "gaps";
   const useLegacySpace = !liveMap && !liveGaps;
   const [expandedSystems, setExpandedSystems] = useState<Set<string>>(new Set());
   const [cmdOpen, setCmdOpen] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">(() =>
+    document.documentElement.dataset.theme === "dark" ? "dark" : "light",
+  );
+
+  useEffect(() => {
+    const sync = () => {
+      setTheme(document.documentElement.dataset.theme === "dark" ? "dark" : "light");
+    };
+    sync();
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => observer.disconnect();
+  }, []);
 
   const activeWs = route.kind === "landing" ? null : route.ws;
   const activeProject = route.kind === "landing" ? undefined : route.project;
@@ -130,11 +146,18 @@ export function App() {
   }, []);
 
   const resolveNavTarget = useCallback(
-    (rawId: string): { entityId: string; tab?: string; endpoint?: string; table?: string; handler?: string } => {
+    (
+      rawId: string,
+      extraSystems?: readonly LoadedSystem[],
+    ): { entityId: string; tab?: string; endpoint?: string; table?: string; handler?: string } => {
       const base = rawId.split("#")[0]!;
       if (!space) return { entityId: base };
 
-      for (const sys of space.systems) {
+      const systemsToSearch: readonly LoadedSystem[] = extraSystems
+        ? [...extraSystems, ...space.systems]
+        : space.systems;
+
+      for (const sys of systemsToSearch) {
         if (sys.id === base) return { entityId: sys.id };
         for (const st of sys.stores) {
           if (st.id === base) return { entityId: st.id };
@@ -196,18 +219,41 @@ export function App() {
     (rawId: string, preferred?: string | EntityNavOptions, originPlanIdOrSlug?: string) => {
       if (!activeWs) return;
       const opts: EntityNavOptions = typeof preferred === "string" ? { tab: preferred } : (preferred ?? {});
-      const resolved = resolveNavTarget(rawId);
       const explicitPlan = opts.plan ?? originPlanIdOrSlug;
       const currentPlan =
         explicitPlan?.replace(/^plan:/, "") ??
         (route.kind === "entity" ? route.plan : undefined);
+      const explicitCapability = opts.fromCapability ?? opts.capability;
+      const currentCapability =
+        explicitCapability?.replace(/^capability:/, "") ??
+        (route.kind === "entity"
+          ? (route.fromCapability ?? route.capability)
+          : route.kind === "map"
+            ? route.capability
+            : undefined);
+
+      const capObj = currentCapability
+        ? (space?.capabilities ?? []).find(
+            (c) => c.slug === currentCapability || c.id === currentCapability || c.id === `capability:${currentCapability}`,
+          )
+        : undefined;
+      const planObj = currentPlan
+        ? space?.plans.find(
+            (p) => p.slug === currentPlan || p.id === currentPlan || p.id === `plan:${currentPlan}`,
+          )
+        : undefined;
+      const extraSystems = capObj?.after_systems ?? planObj?.after_systems;
+
+      const resolved = resolveNavTarget(rawId, extraSystems);
       const currentReturnTo =
-        explicitPlan && route.kind === "plans"
+        opts.returnTo ??
+        ((explicitPlan && route.kind === "plans") || (explicitCapability && route.kind === "capabilities")
           ? getCurrentHref()
-          : route.kind === "entity"
+          : route.kind === "entity" || route.kind === "map"
             ? route.returnTo
-            : undefined;
-      const currentState = route.kind === "entity" ? route.state : undefined;
+            : undefined);
+      const currentState =
+        opts.state ?? (route.kind === "entity" || route.kind === "map" ? route.state : undefined);
 
       const finalTab = opts.tab ?? resolved.tab;
       const finalEndpoint = opts.endpoint ?? resolved.endpoint;
@@ -223,18 +269,35 @@ export function App() {
         ...(finalTable ? { table: finalTable } : {}),
         ...(opts.dbview ? { dbview: opts.dbview } : {}),
         ...(currentPlan ? { plan: currentPlan } : {}),
+        ...(currentCapability ? { capability: currentCapability, fromCapability: currentCapability } : {}),
         ...(currentState ? { state: currentState } : {}),
         ...(currentReturnTo ? { returnTo: currentReturnTo } : {}),
       });
     },
-    [activeWs, activeProject, resolveNavTarget, route, navigate],
+    [activeWs, activeProject, space, resolveNavTarget, route, navigate],
   );
 
   const buildEntityHref = useCallback(
     (rawId: string, tab?: string): string => {
       if (!activeWs) return "/";
-      const resolved = resolveNavTarget(rawId);
       const planSlug = route.kind === "entity" ? route.plan : route.kind === "plans" ? route.plan : undefined;
+      const capSlug =
+        route.kind === "entity"
+          ? (route.fromCapability ?? route.capability)
+          : route.kind === "capabilities" || route.kind === "map"
+            ? route.capability
+            : undefined;
+      const capObj = capSlug
+        ? (space?.capabilities ?? []).find(
+            (c) => c.slug === capSlug || c.id === capSlug || c.id === `capability:${capSlug}`,
+          )
+        : undefined;
+      const planObj = planSlug
+        ? space?.plans.find((p) => p.slug === planSlug || p.id === planSlug || p.id === `plan:${planSlug}`)
+        : undefined;
+      const resolved = resolveNavTarget(rawId, capObj?.after_systems ?? planObj?.after_systems);
+      const currentState = route.kind === "entity" || route.kind === "map" ? route.state : undefined;
+      const currentReturnTo = route.kind === "entity" || route.kind === "map" ? route.returnTo : undefined;
       return buildHref({
         kind: "entity",
         ws: activeWs,
@@ -244,9 +307,12 @@ export function App() {
         ...(resolved.endpoint ? { endpoint: resolved.endpoint } : {}),
         ...(resolved.table ? { table: resolved.table } : {}),
         ...(planSlug ? { plan: planSlug } : {}),
+        ...(capSlug ? { capability: capSlug, fromCapability: capSlug } : {}),
+        ...(currentState ? { state: currentState } : {}),
+        ...(currentReturnTo ? { returnTo: currentReturnTo } : {}),
       });
     },
-    [activeWs, activeProject, resolveNavTarget, route],
+    [activeWs, activeProject, space, resolveNavTarget, route],
   );
 
   const goBack = useCallback(() => {
@@ -264,6 +330,9 @@ export function App() {
   const planCount = space?.plans.length ?? (currentWsMeta?.mode === "multi-project"
     ? currentWsMeta.project_summaries?.find(p => p.id === effectiveProject)?.plans_count
     : currentWsMeta?.plans_count);
+  const capabilityCount = space?.capabilities?.length ?? (currentWsMeta?.mode === "multi-project"
+    ? currentWsMeta.project_summaries?.find(p => p.id === effectiveProject)?.capabilities_count
+    : currentWsMeta?.capabilities_count);
 
   const activePlan = useMemo(() => {
     if (!space || space.plans.length === 0) return null;
@@ -278,8 +347,53 @@ export function App() {
     return space.plans.find((p) => p.slug === route.plan || p.id === route.plan || p.id === `plan:${route.plan}`);
   }, [space, route]);
 
+  const originCapability = useMemo(() => {
+    if (!space || (route.kind !== "entity" && route.kind !== "map")) return undefined;
+    const capRef = route.kind === "entity" ? (route.fromCapability ?? route.capability) : route.capability;
+    if (!capRef) return undefined;
+    return (space.capabilities ?? []).find(
+      (c) => c.slug === capRef || c.id === capRef || c.id === `capability:${capRef}`,
+    );
+  }, [space, route]);
+
+  // Auto-expand the parent system when jumping to a specific child node on the capability/legacy map
+  useEffect(() => {
+    if (route.kind !== "map" || !selectedMapId || !space) return;
+    const systemsToCheck =
+      originCapability && route.state !== "as-is"
+        ? (originCapability.after_systems ?? space.systems)
+        : space.systems;
+    const parentSys = systemsToCheck.find(
+      (s) =>
+        s.components.some((c) => c.id === selectedMapId) ||
+        s.stores.some((st) => st.id === selectedMapId) ||
+        s.topics.some((t) => t.id === selectedMapId),
+    );
+    if (parentSys) {
+      setExpandedSystems((prev) => (prev.has(parentSys.id) ? prev : new Set([...prev, parentSys.id])));
+    }
+  }, [route, selectedMapId, space, originCapability]);
+
   const handleSearchSelect = (hit: SearchHit) => {
     if (!activeWs) return;
+    if (hit.kind === "initiative") {
+      navigate({
+        kind: "capabilities",
+        ws: activeWs,
+        ...(activeProject ? { project: activeProject } : {}),
+        initiative: hit.targetNodeId.replace(/^initiative:/, ""),
+      });
+      return;
+    }
+    if (hit.kind === "capability") {
+      navigate({
+        kind: "capabilities",
+        ws: activeWs,
+        ...(activeProject ? { project: activeProject } : {}),
+        capability: hit.targetNodeId.replace(/^capability:/, ""),
+      });
+      return;
+    }
     if (hit.kind === "plan") {
       navigate({
         kind: "plans",
@@ -385,28 +499,36 @@ export function App() {
               <nav className="nav-tabs" aria-label="Primary">
                 {navLink(
                   { kind: "map", ws: activeWs, ...(activeProject ? { project: activeProject } : {}) },
-                  route.kind === "map" || route.kind === "entity",
+                  (route.kind === "map" && !route.capability) ||
+                    (route.kind === "entity" && !route.capability && !route.fromCapability && !route.plan),
                   <><MapIcon size={13} /> System Map</>,
                 )}
                 {navLink(
-                  { kind: "flows", ws: activeWs, ...(activeProject ? { project: activeProject } : {}) },
-                  route.kind === "flows",
-                  <><GitBranch size={13} /> Flows {fmtCount(space?.flows.length)}</>,
+                  {
+                    kind: "capabilities",
+                    ws: activeWs,
+                    ...(activeProject ? { project: activeProject } : {}),
+                  },
+                  route.kind === "capabilities" ||
+                    (route.kind === "map" && Boolean(route.capability)) ||
+                    (route.kind === "entity" && Boolean(route.capability || route.fromCapability)),
+                  <><Compass size={13} /> Capabilities {fmtCount(capabilityCount)}</>,
                 )}
                 {navLink(
+                  { kind: "gaps", ws: activeWs, ...(activeProject ? { project: activeProject } : {}) },
+                  route.kind === "gaps",
+                  <><AlertTriangle size={13} /> Gaps {fmtCount(space?.gaps.length)}</>,
+                )}
+                {((planCount ?? 0) > 0 || route.kind === "plans") && navLink(
                   {
                     kind: "plans",
                     ws: activeWs,
                     ...(activeProject ? { project: activeProject } : {}),
                     ...(space?.plans[0] ? { plan: space.plans[0].slug } : {}),
                   },
-                  route.kind === "plans",
-                  <><FileCode2 size={13} /> Plans {fmtCount(planCount)}</>,
-                )}
-                {navLink(
-                  { kind: "gaps", ws: activeWs, ...(activeProject ? { project: activeProject } : {}) },
-                  route.kind === "gaps",
-                  <><AlertTriangle size={13} /> Gaps {fmtCount(space?.gaps.length)}</>,
+                  route.kind === "plans" ||
+                    (route.kind === "entity" && Boolean(route.plan) && !route.capability && !route.fromCapability),
+                  <><FileCode2 size={13} /> Legacy Plans {fmtCount(planCount)}</>,
                 )}
               </nav>
             );
@@ -432,6 +554,9 @@ export function App() {
               onOpen={(wsId, projId) =>
                 navigate({ kind: "map", ws: wsId, ...(projId ? { project: projId } : {}) })
               }
+              onOpenCapabilities={(wsId, projId) =>
+                navigate({ kind: "capabilities", ws: wsId, ...(projId ? { project: projId } : {}) })
+              }
               onOpenPlans={(wsId, projId) =>
                 navigate({ kind: "plans", ws: wsId, ...(projId ? { project: projId } : {}) })
               }
@@ -453,6 +578,7 @@ export function App() {
               initialTable={route.table}
               initialDbView={route.dbview}
               fromPlan={originPlan}
+              fromCapability={originCapability}
               stateMode={route.state ?? "proposed"}
               onRoutePatch={(patch) => {
                 navigate({ ...route, ...patch }, false);
@@ -474,20 +600,58 @@ export function App() {
                     }
                   : undefined
               }
+              onBackToCapability={
+                originCapability
+                  ? () => {
+                      if (route.returnTo) {
+                        navigateRaw(route.returnTo);
+                      } else {
+                        navigate({
+                          kind: "capabilities",
+                          ws: route.ws,
+                          ...(route.project ? { project: route.project } : {}),
+                          capability: originCapability.slug,
+                        });
+                      }
+                    }
+                  : undefined
+              }
               onOpenEntity={(id, t) => openEntity(id, t, route.plan)}
-              onOpenMap={(selId) =>
+              onOpenMap={(selId) => {
+                const capRef = route.fromCapability ?? route.capability;
                 navigate({
                   kind: "map",
                   ws: route.ws,
                   ...(route.project ? { project: route.project } : {}),
                   ...(selId ? { select: selId } : {}),
-                })
-              }
+                  ...(capRef ? { capability: capRef } : {}),
+                  ...(route.state ? { state: route.state } : {}),
+                  ...(route.returnTo ? { returnTo: route.returnTo } : {}),
+                });
+              }}
             />
           ) : route.kind === "map" ? (() => {
+            const mapShowingProposed = Boolean(originCapability && route.state !== "as-is");
+            const effectiveSystems = mapShowingProposed
+              ? (originCapability?.after_systems ?? space.systems)
+              : space.systems;
+            const effectiveEdges = mapShowingProposed
+              ? (originCapability?.after_edges ?? space.edges)
+              : space.edges;
+            const mapDiffByEntity = mapShowingProposed && originCapability?.diff
+              ? new Map(originCapability.diff.map((d) => [d.entity_id, d.kind]))
+              : undefined;
+            const effectiveSpace: SpacePayload = mapShowingProposed
+              ? { ...space, systems: effectiveSystems, edges: effectiveEdges }
+              : space;
+            const mapCapCtx = {
+              ...(route.capability ? { capability: route.capability } : {}),
+              ...(route.state ? { state: route.state } : {}),
+              ...(route.returnTo ? { returnTo: route.returnTo } : {}),
+            };
             const inspectorNode = (
               <InspectorDrawer
-                space={space}
+                space={effectiveSpace}
                 selectedId={selectedMapId}
                 onClose={() =>
                   navigate(
@@ -496,13 +660,14 @@ export function App() {
                       ws: route.ws,
                       ...(route.project ? { project: route.project } : {}),
                       ...(route.focus ? { focus: route.focus } : {}),
+                      ...mapCapCtx,
                     },
                     true,
                   )
                 }
                 onSelect={(id) => {
                   navigate({ ...route, select: id }, false);
-                  const parentSys = space.systems.find(
+                  const parentSys = effectiveSystems.find(
                     (s) =>
                       s.components.some((c) => c.id === id) ||
                       s.stores.some((st) => st.id === id) ||
@@ -513,17 +678,18 @@ export function App() {
                 onOpenFullView={(id, t) => openEntity(id, t)}
               />
             );
-            return (
+            const mapContent = (
               <>
                 <SystemMapCanvas
                   domains={space.domains}
-                  systems={space.systems}
+                  systems={effectiveSystems}
                   externals={space.externals}
                   unassignedStores={space.unassigned_stores}
                   unassignedTopics={space.unassigned_topics}
-                  edges={space.edges}
+                  edges={effectiveEdges}
                   evidence={space.evidence}
                   componentCodeInfo={space.component_code_info}
+                  diffByEntity={mapDiffByEntity}
                   selectedId={selectedMapId}
                   onSelect={(id) => navigate({ ...route, select: id }, false)}
                   onClearSelection={() =>
@@ -533,6 +699,7 @@ export function App() {
                         ws: route.ws,
                         ...(route.project ? { project: route.project } : {}),
                         ...(route.focus ? { focus: route.focus } : {}),
+                        ...mapCapCtx,
                       },
                       true,
                     )
@@ -545,6 +712,7 @@ export function App() {
                         ws: route.ws,
                         ...(route.project ? { project: route.project } : {}),
                         ...(sysId ? { focus: sysId } : {}),
+                        ...mapCapCtx,
                       },
                       false,
                     )
@@ -562,7 +730,7 @@ export function App() {
                   onExpandAll={() =>
                     setExpandedSystems(
                       new Set(
-                        space.systems
+                        effectiveSystems
                           .filter((s) => s.components.length + s.stores.length + s.topics.length > 0)
                           .map((s) => s.id),
                       ),
@@ -574,7 +742,105 @@ export function App() {
                 {inspectorNode}
               </>
             );
-          })() : route.kind === "plans" ? (
+            if (!originCapability) return mapContent;
+            return (
+              <div style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0, minWidth: 0, overflow: "hidden" }}>
+                <div className={`plan-context-bar ${mapShowingProposed ? "is-proposed" : "is-current"}`}>
+                  <div className="plan-context-left">
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      style={{ padding: "4px 10px", fontSize: 12, fontWeight: 600 }}
+                      onClick={() => {
+                        if (route.returnTo) {
+                          navigateRaw(route.returnTo);
+                        } else {
+                          navigate({
+                            kind: "capabilities",
+                            ws: route.ws,
+                            ...(route.project ? { project: route.project } : {}),
+                            capability: originCapability.slug,
+                          });
+                        }
+                      }}
+                    >
+                      <ArrowLeft size={13} /> Back to Capability
+                    </button>
+                    <div className="plan-context-label">
+                      <Compass size={14} color={mapShowingProposed ? "var(--accent)" : "var(--text-muted)"} />
+                      <span style={{ color: "var(--text-muted)" }}>Viewing System Map with Capability:</span>
+                      <strong style={{ color: mapShowingProposed ? "var(--accent-ink)" : "var(--text)" }}>
+                        {originCapability.manifest.title}
+                      </strong>
+                      {!mapShowingProposed && (
+                        <span className="badge" style={{ fontSize: 10.5 }}>Current system only</span>
+                      )}
+                    </div>
+                  </div>
+                  <div className="plan-context-right">
+                    <div className="pill-group plan-context-seg" role="group" aria-label="System map view mode">
+                      <button
+                        type="button"
+                        className={`icon-btn ${mapShowingProposed ? "active" : ""}`}
+                        onClick={() => navigate({ ...route, state: "proposed" }, false)}
+                      >
+                        With Capability Changes
+                      </button>
+                      <button
+                        type="button"
+                        className={`icon-btn ${!mapShowingProposed ? "active" : ""}`}
+                        onClick={() => navigate({ ...route, state: "as-is" }, false)}
+                      >
+                        Current System
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div style={{ flex: 1, display: "flex", minHeight: 0, minWidth: 0, overflow: "hidden", position: "relative" }}>
+                  {mapContent}
+                </div>
+              </div>
+            );
+          })() : route.kind === "capabilities" ? (
+            <CapabilitiesWorkspace
+              space={space}
+              activeCapabilitySlug={route.capability}
+              activeInitiativeSlug={route.initiative}
+              activeTab={route.tab}
+              activeWalkthroughId={route.wt}
+              activeStepIndex={route.step}
+              theme={theme}
+              onSelectInitiative={(initiativeSlug, opts) =>
+                navigate(
+                  {
+                    kind: "capabilities",
+                    ws: route.ws,
+                    ...(route.project ? { project: route.project } : {}),
+                    initiative: initiativeSlug,
+                    ...(opts?.tab && opts.tab !== "brief" ? { tab: opts.tab } : {}),
+                  },
+                  opts?.pushHistory === false,
+                )
+              }
+              onSelectCapability={(capabilitySlug, opts) =>
+                navigate(
+                  {
+                    kind: "capabilities",
+                    ws: route.ws,
+                    ...(route.project ? { project: route.project } : {}),
+                    capability: capabilitySlug,
+                    ...(opts?.initiative ? { initiative: opts.initiative } : {}),
+                    ...(opts?.tab ? { tab: opts.tab } : {}),
+                    ...(opts?.wt ? { wt: opts.wt } : {}),
+                    ...(opts?.step !== undefined ? { step: opts.step } : {}),
+                  },
+                  opts?.pushHistory === false,
+                )
+              }
+              onOpenEntity={(id, navOptions) => openEntity(id, navOptions)}
+              onRefresh={() => loadActiveSpace(route.ws, route.project, false)}
+            />
+          ) : route.kind === "plans" ? (
             activePlan ? (
               <PlanStudio
                 space={space}
@@ -612,8 +878,6 @@ export function App() {
                 No plans in this space yet.
               </div>
             )
-          ) : route.kind === "flows" ? (
-            <FlowsView space={space} onOpenEntity={(id, t) => openEntity(id, t)} />
           ) : (
             <GapsView space={space} onOpenEntity={(id, t) => openEntity(id, t)} />
           )}
@@ -624,8 +888,15 @@ export function App() {
         {cmdOpen && (IS_STATIC_DEMO ? space && (
           <CommandPalette open space={space} onClose={() => setCmdOpen(false)} onSelect={handleSearchSelect} />
         ) : activeWs && (
-          <IndexedCommandPalette key={spaceKey} workspace={activeWs} project={effectiveProject}
-            onClose={() => setCmdOpen(false)} onSelect={handleSearchSelect} />
+          <IndexedCommandPalette
+            key={spaceKey}
+            workspace={activeWs}
+            project={effectiveProject}
+            initiatives={space?.initiatives}
+            capabilities={space?.capabilities}
+            onClose={() => setCmdOpen(false)}
+            onSelect={handleSearchSelect}
+          />
         ))}
         </Suspense>
       </div>

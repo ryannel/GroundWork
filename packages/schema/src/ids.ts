@@ -36,6 +36,19 @@ export const ENTITY_PREFIXES = [
   "question",
   "risk",
   "review",
+  "initiative",
+  "capability",
+  "journey",
+  "walkthrough",
+  "concept",
+  "cache",
+  "projection",
+  "rule",
+  "invariant",
+  "service-test",
+  "contract-test",
+  "e2e",
+  "cr",
 ] as const;
 
 export type EntityPrefix = (typeof ENTITY_PREFIXES)[number];

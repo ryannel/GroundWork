@@ -14,15 +14,19 @@ import {
   checkPlanDrift,
   checkWorkspaceRepos,
   computeBaseLock,
+  computeChangeReadiness,
   computeCompleteness,
   computePlanNext,
   discoverWorkspaces,
+  evaluateCapability,
   evaluateComponentHandlers,
+  evaluateInitiative,
   evaluatePlanGates,
   exportPlanGitHub,
   exportPlanMarkdown,
   exportPlanOrchestrate,
   findNearestWorkspaceDir,
+  initCapability,
   initPlan,
   loadSpace,
   moveId,
@@ -49,6 +53,7 @@ import { exportJsonSchemas, generateSchemaMarkdown, type PlanGate } from "@groun
 import { checkCiteAnchors, scanRepository } from "@groundwork/scanner";
 import { startServer } from "./server.js";
 import { addWorkspace } from "./workspace-add.js";
+import { addProject, enrichRepoStatusWithGitDivergence, formatRepoStatusLine } from "./project-add.js";
 import { printHelp, suggestCommand, TOP_LEVEL_COMMANDS } from "./help.js";
 import { formatInitSummary, initGroundworkRepo } from "./init.js";
 
@@ -71,6 +76,7 @@ const BOOLEAN_FLAGS = new Set([
   "--apply",
   "--skip-install",
   "--skip-build",
+  "--skip-scan",
 ]);
 
 function getFlag(args: string[], name: string): string | undefined {
@@ -286,6 +292,28 @@ function resolveSpaceFromArgs(args: string[], positionalWs?: string) {
   return { ...resolved, space: loadSpace(resolved.spaceDir) };
 }
 
+function resolveSpacesFromArgs(args: string[], positionalWs?: string): Array<{
+  projectId?: string;
+  spaceDir: string;
+  space: ReturnType<typeof loadSpace>;
+}> {
+  const root = findGroundworkRoot();
+  const wsArg = positionalWs ?? getFlag(args, "--workspace");
+  const projectArg = getFlag(args, "--project");
+  if (wsArg && !projectArg) {
+    const all = discoverWorkspaces(root);
+    const found = all.find((w) => w.id === wsArg || w.id === `workspace:${wsArg}`);
+    if (found && found.mode === "multi-project") {
+      return found.projects.map((pid) => {
+        const spaceDir = resolveSpaceDir(found, pid);
+        return { projectId: pid, spaceDir, space: loadSpace(spaceDir) };
+      });
+    }
+  }
+  const single = resolveSpaceFromArgs(args, positionalWs);
+  return [{ projectId: projectArg, spaceDir: single.spaceDir, space: single.space }];
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const pos = getPositionals(args);
@@ -371,9 +399,51 @@ async function main(): Promise<void> {
       return;
     }
 
+    if (cmd === "project") {
+      const sub = pos[1];
+      if (!assertSubcommand("project", sub, ["add"])) {
+        return;
+      }
+      const root = findGroundworkRoot();
+      if (sub === "add") {
+        const source = pos[2];
+        const wsRef = getFlag(args, "--workspace");
+        if (!source || !wsRef) {
+          throw new Error(
+            "Usage: groundwork project add <repo-path-or-url> --workspace <ws> [--id <id>] [--name <name>] [--repo-key <key>] [--branch <branch>] [--skip-scan] [--json]",
+          );
+        }
+        const result = await addProject({
+          groundworkRoot: root,
+          workspaceRef: wsRef,
+          source,
+          id: getFlag(args, "--id"),
+          name: getFlag(args, "--name"),
+          repoKey: getFlag(args, "--repo-key"),
+          branch: getFlag(args, "--branch"),
+          skipScan: hasFlag(args, "--skip-scan"),
+        });
+        if (asJson) {
+          console.log(JSON.stringify(result, null, 2));
+          return;
+        }
+        const verb = result.cloned ? "Cloned & registered" : "Registered";
+        console.log(`${verb} project ${result.project_id} (${result.name}) in ${result.workspace_id}`);
+        console.log(`  Dir:  ${result.project_dir}`);
+        console.log(`  Repo: ${result.repo_key} -> ${result.repo_path}`);
+        console.log(
+          `  Scan: ${result.scanned ? `${result.surfaces_count} surfaces scanned` : "skipped (--skip-scan)"}`,
+        );
+        console.log(
+          `  Next: groundwork workspace check ${result.workspace_id} --project ${result.project_id}`,
+        );
+        return;
+      }
+    }
+
     if (cmd === "workspace") {
       const sub = pos[1];
-      if (!assertSubcommand("workspace", sub, ["list", "add", "init", "check", "status", "refresh"])) {
+      if (!assertSubcommand("workspace", sub, ["list", "add", "init", "project-add", "check", "status", "refresh"])) {
         return;
       }
       const root = findGroundworkRoot();
@@ -455,6 +525,41 @@ async function main(): Promise<void> {
         return;
       }
 
+      if (sub === "project-add") {
+        const source = pos[2];
+        const wsRef = getFlag(args, "--workspace") ?? pos[3];
+        if (!source || !wsRef) {
+          throw new Error(
+            "Usage: groundwork workspace project-add <repo-path-or-url> --workspace <ws> [--id <id>] [--name <name>] [--repo-key <key>] [--branch <branch>] [--skip-scan] [--json]",
+          );
+        }
+        const result = await addProject({
+          groundworkRoot: root,
+          workspaceRef: wsRef,
+          source,
+          id: getFlag(args, "--id"),
+          name: getFlag(args, "--name"),
+          repoKey: getFlag(args, "--repo-key"),
+          branch: getFlag(args, "--branch"),
+          skipScan: hasFlag(args, "--skip-scan"),
+        });
+        if (asJson) {
+          console.log(JSON.stringify(result, null, 2));
+          return;
+        }
+        const verb = result.cloned ? "Cloned & registered" : "Registered";
+        console.log(`${verb} project ${result.project_id} (${result.name}) in ${result.workspace_id}`);
+        console.log(`  Dir:  ${result.project_dir}`);
+        console.log(`  Repo: ${result.repo_key} -> ${result.repo_path}`);
+        console.log(
+          `  Scan: ${result.scanned ? `${result.surfaces_count} surfaces scanned` : "skipped (--skip-scan)"}`,
+        );
+        console.log(
+          `  Next: groundwork workspace check ${result.workspace_id} --project ${result.project_id}`,
+        );
+        return;
+      }
+
       if (sub === "check") {
         const wsArg = pos[2];
         const { space } = resolveSpaceFromArgs(args, wsArg);
@@ -466,6 +571,8 @@ async function main(): Promise<void> {
         const orientationProblems = completeness.components.flatMap((c) => c.orientation?.problems ?? []);
         const allProblems = [...space.problems, ...index.problems, ...orientationProblems];
         const planReports = space.plans.map((p) => evaluatePlanGates(space, p, p.manifest.status));
+        const initiativeReports = space.initiatives.map((init) => evaluateInitiative(space, init));
+        const capabilityReports = space.capabilities.map((cap) => evaluateCapability(space, cap));
 
         const blockingGaps = ledger.entries.filter((g) => g.blocking);
         const scannerErrors = blockingGaps.filter((g) => g.tier === "scanner_error");
@@ -478,7 +585,12 @@ async function main(): Promise<void> {
         }
         const output = {
           space_id: space.config.id,
-          complete: allProblems.every((p) => p.severity !== "error") && blockingGaps.length === 0 && planReports.every((r) => r.passed),
+          complete:
+            allProblems.every((p) => p.severity !== "error") &&
+            blockingGaps.length === 0 &&
+            planReports.every((r) => r.passed) &&
+            initiativeReports.every((r) => r.passed) &&
+            capabilityReports.every((r) => r.passed),
           problems: allProblems,
           gaps_count: ledger.summary.total,
           scanner_findings_by_code: scannerFindings,
@@ -492,6 +604,24 @@ async function main(): Promise<void> {
           by_layer: ledger.summary.by_layer,
           completeness: completeness.summary,
           plans: planReports.map((r) => ({ plan_id: r.plan_id, gate: r.target_gate, passed: r.passed, violations: r.violations.length })),
+          initiatives: initiativeReports.map((r) => ({
+            initiative_id: r.initiative_id,
+            slug: r.slug,
+            passed: r.passed,
+            errors: r.errors.length,
+            warnings: r.warnings.length,
+            rollup: r.rollup,
+          })),
+          capabilities: capabilityReports.map((r) => ({
+            capability_id: r.capability_id,
+            slug: r.slug,
+            disposition: r.disposition,
+            posture: r.posture,
+            passed: r.passed,
+            errors: r.errors.length,
+            warnings: r.warnings.length,
+            failed_projections: r.projections.filter((p) => p.status === "fail").length,
+          })),
         };
         if (asJson) {
           console.log(JSON.stringify(output, null, 2));
@@ -533,11 +663,26 @@ async function main(): Promise<void> {
           for (const pr of planReports) {
             console.log(`  Plan ${pr.plan_id} (gate: ${pr.target_gate}): ${pr.passed ? "PASS" : "FAIL"} (${pr.violations.length} findings)`);
           }
+          for (const ir of initiativeReports) {
+            console.log(
+              `  Initiative ${ir.initiative_id}: ${ir.passed ? "PASS" : "FAIL"} (${ir.rollup.total_capabilities} capabilities, ${ir.errors.length} errors, ${ir.warnings.length} warnings)`,
+            );
+            for (const err of ir.errors) console.log(`    [error] ${err.code}: ${err.message}`);
+          }
+          for (const cr of capabilityReports) {
+            const failedProj = cr.projections.filter((p) => p.status === "fail").length;
+            console.log(
+              `  Capability ${cr.capability_id} [${cr.disposition}/${cr.posture}]: ${cr.passed ? "PASS" : "FAIL"} (${cr.errors.length} errors, ${cr.warnings.length} warnings${failedProj > 0 ? `, ${failedProj} projection leaks` : ""})`,
+            );
+            for (const err of cr.errors) console.log(`    [error] ${err.code}: ${err.message}`);
+          }
         }
         const hasErrors =
           allProblems.some((p) => p.severity === "error") ||
           blockingGaps.length > 0 ||
-          planReports.some((r) => !r.passed);
+          planReports.some((r) => !r.passed) ||
+          initiativeReports.some((r) => !r.passed) ||
+          capabilityReports.some((r) => !r.passed);
         if (hasErrors) process.exit(1);
         return;
       }
@@ -547,19 +692,21 @@ async function main(): Promise<void> {
         const { space } = resolveSpaceFromArgs(args, wsArg);
         const fetch = hasFlag(args, "--fetch");
         const repoFilter = getFlag(args, "--repo");
-        const entries = checkWorkspaceRepos(space, {
+        const rawEntries = checkWorkspaceRepos(space, {
           fetch,
           ...(repoFilter ? { repos: repoFilter.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
         });
+        const entries = rawEntries.map(enrichRepoStatusWithGitDivergence);
         if (asJson) {
           console.log(JSON.stringify({ space_id: space.config.id, repos: entries }, null, 2));
           return;
         }
-        const staleCount = entries.filter((e) => e.status !== "up_to_date").length;
+        const staleCount = entries.filter(
+          (e) => e.status !== "up_to_date" || e.detached_head || e.behind_origin > 0 || e.submodules_detached.length > 0,
+        ).length;
         console.log(`Workspace repo status: ${space.config.id} (${entries.length} repos, ${staleCount} need attention)`);
         for (const e of entries) {
-          const badge = e.status === "up_to_date" ? "✓" : e.status === "missing_path" || e.status === "not_git_repo" ? "✗" : "↻";
-          console.log(`  ${badge} ${e.repo_key} [${e.status}] ${e.reason}`);
+          console.log(formatRepoStatusLine(e));
         }
         return;
       }
@@ -1283,6 +1430,260 @@ async function main(): Promise<void> {
         }
         return;
       }
+    }
+
+    if (cmd === "capability") {
+      const sub = pos[1];
+      if (!assertSubcommand("capability", sub, ["init", "list", "check", "next"])) {
+        return;
+      }
+
+      if (sub === "init") {
+        const slug = pos[2];
+        if (!slug) {
+          throw new Error(
+            "Missing <slug>. Usage: groundwork capability init <slug> [--workspace <ws>] [--project <id>] [--title <title>] [--disposition build|manual|buy|defer] [--initiative <id>] [--json]",
+          );
+        }
+        const { spaceDir } = resolveSpaceFromArgs(args);
+        const disposition = parseEnum(
+          getFlag(args, "--disposition"),
+          ["build", "manual", "buy", "defer"] as const,
+          "--disposition",
+          "build",
+        );
+        const title = getFlag(args, "--title");
+        const initiative = getFlag(args, "--initiative");
+        const res = initCapability(spaceDir, slug, {
+          disposition,
+          ...(title ? { title } : {}),
+          ...(initiative ? { initiative } : {}),
+        });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(
+            `Initialized ${res.disposition} capability ${res.capability_id} at ${res.dir} (${res.files_written.length} files)`,
+          );
+        }
+        return;
+      }
+
+      if (sub === "list") {
+        const targets = resolveSpacesFromArgs(args);
+        const rows = targets.flatMap(({ projectId, space }) =>
+          space.capabilities.map((cap) => {
+            const report = evaluateCapability(space, cap);
+            const readiness = report.change_readiness;
+            return {
+              ...(projectId ? { project_id: projectId } : {}),
+              space_id: space.config.id,
+              id: cap.id,
+              slug: cap.slug,
+              title: cap.manifest.title,
+              posture: cap.manifest.posture,
+              disposition: cap.manifest.approach.disposition,
+              ...(cap.manifest.initiative ? { initiative: cap.manifest.initiative } : {}),
+              changes_count: readiness.length,
+              ready_changes: readiness.filter((r) => r.status === "ready").length,
+              blocked_changes: readiness.filter((r) => r.status === "blocked").length,
+              draft_changes: readiness.filter((r) => r.status === "draft").length,
+              passed: report.passed,
+              errors: report.errors.length,
+              warnings: report.warnings.length,
+            };
+          }),
+        );
+        if (asJson) {
+          console.log(JSON.stringify(rows, null, 2));
+          return;
+        }
+        if (rows.length === 0) {
+          console.log("No capabilities found.");
+          return;
+        }
+        console.log(`Capabilities (${rows.length}):`);
+        for (const r of rows) {
+          const projPrefix = r.project_id ? `[${r.project_id}] ` : "";
+          const status = r.passed ? "PASS" : `FAIL(${r.errors}e)`;
+          const changeInfo =
+            r.changes_count > 0
+              ? ` · changes: ${r.ready_changes} ready, ${r.blocked_changes} blocked${r.draft_changes > 0 ? `, ${r.draft_changes} draft` : ""}`
+              : "";
+          console.log(
+            `  - ${projPrefix}${r.id} [${r.disposition}/${r.posture}] ${status} — ${r.title}${changeInfo}`,
+          );
+        }
+        return;
+      }
+
+      if (sub === "check") {
+        const capArg = pos[2];
+        const targets = resolveSpacesFromArgs(args);
+        const matches: Array<{ projectId?: string; report: ReturnType<typeof evaluateCapability> }> = [];
+        for (const { projectId, space } of targets) {
+          const caps = capArg
+            ? space.capabilities.filter(
+                (c) => c.id === capArg || c.id === `capability:${capArg}` || c.slug === capArg,
+              )
+            : space.capabilities;
+          for (const cap of caps) {
+            matches.push({ projectId, report: evaluateCapability(space, cap) });
+          }
+        }
+        if (capArg && matches.length === 0) {
+          const available = targets.flatMap((t) => t.space.capabilities.map((c) => c.id)).join(", ");
+          throw new Error(
+            `Capability not found: ${capArg}.${available ? ` Available: ${available}` : " No capabilities exist in this workspace."}`,
+          );
+        }
+        const allPassed = matches.every((m) => m.report.passed);
+        if (asJson) {
+          console.log(
+            JSON.stringify(
+              {
+                passed: allPassed,
+                capabilities: matches.map((m) => ({
+                  ...(m.projectId ? { project_id: m.projectId } : {}),
+                  ...m.report,
+                })),
+              },
+              null,
+              2,
+            ),
+          );
+        } else {
+          if (matches.length === 0) {
+            console.log("No capabilities to check.");
+            return;
+          }
+          for (const { projectId, report } of matches) {
+            const projPrefix = projectId ? `[${projectId}] ` : "";
+            const failedProj = report.projections.filter((p) => p.status === "fail").length;
+            console.log(
+              `${projPrefix}Capability ${report.capability_id} [${report.disposition}/${report.posture}]: ${report.passed ? "PASS" : "FAIL"} (${report.errors.length} errors, ${report.warnings.length} warnings, ${report.projections.length} projections${failedProj > 0 ? `, ${failedProj} failed` : ""})`,
+            );
+            for (const err of report.errors) console.log(`  [error] ${err.code}: ${err.message}`);
+            for (const warn of report.warnings) console.log(`  [warning] ${warn.code}: ${warn.message}`);
+          }
+        }
+        if (!allPassed) process.exit(1);
+        return;
+      }
+
+      if (sub === "next") {
+        const capArg = pos[2];
+        if (!capArg) {
+          throw new Error("Missing <id-or-slug>. Usage: groundwork capability next <id-or-slug> [--workspace <ws>] [--project <id>] [--json]");
+        }
+        const targets = resolveSpacesFromArgs(args);
+        let found: { projectId?: string; space: ReturnType<typeof loadSpace>; cap: ReturnType<typeof loadSpace>["capabilities"][number] } | undefined;
+        for (const { projectId, space } of targets) {
+          const cap = space.capabilities.find(
+            (c) => c.id === capArg || c.id === `capability:${capArg}` || c.slug === capArg,
+          );
+          if (cap) {
+            found = { projectId, space, cap };
+            break;
+          }
+        }
+        if (!found) {
+          const available = targets.flatMap((t) => t.space.capabilities.map((c) => c.id)).join(", ");
+          throw new Error(
+            `Capability not found: ${capArg}.${available ? ` Available: ${available}` : " No capabilities exist in this workspace."}`,
+          );
+        }
+        const readiness = computeChangeReadiness(found.space, found.cap);
+        const ready = readiness.filter((r) => r.status === "ready");
+        const blocked = readiness.filter((r) => r.status === "blocked");
+        const draft = readiness.filter((r) => r.status === "draft");
+        if (asJson) {
+          console.log(
+            JSON.stringify(
+              {
+                ...(found.projectId ? { project_id: found.projectId } : {}),
+                capability_id: found.cap.id,
+                slug: found.cap.slug,
+                disposition: found.cap.manifest.approach.disposition,
+                posture: found.cap.manifest.posture,
+                ready,
+                blocked,
+                draft,
+              },
+              null,
+              2,
+            ),
+          );
+          return;
+        }
+        console.log(
+          `Capability ${found.cap.id} [${found.cap.manifest.approach.disposition}/${found.cap.manifest.posture}] — Changes (${readiness.length} total):`,
+        );
+        console.log(`  Ready (${ready.length}):`);
+        for (const r of ready) {
+          console.log(
+            `    ✓ ${r.change_id} [${r.target}${r.repo ? ` · ${r.repo}` : ""}${r.milestone ? ` · ${r.milestone}` : ""}] — ${r.title}`,
+          );
+        }
+        console.log(`  Blocked (${blocked.length}):`);
+        for (const b of blocked) {
+          console.log(
+            `    ✗ ${b.change_id} [${b.target}${b.repo ? ` · ${b.repo}` : ""}] — ${b.title}`,
+          );
+          for (const bl of b.blockers) {
+            console.log(`        (${bl.kind}) ${bl.message}`);
+          }
+        }
+        if (draft.length > 0) {
+          console.log(`  Draft (${draft.length}):`);
+          for (const d of draft) {
+            console.log(`    ○ ${d.change_id} [${d.target}] — ${d.title}`);
+          }
+        }
+        return;
+      }
+    }
+
+    if (cmd === "initiative") {
+      const sub = pos[1];
+      if (!assertSubcommand("initiative", sub, ["list"])) {
+        return;
+      }
+      const targets = resolveSpacesFromArgs(args);
+      const rows = targets.flatMap(({ projectId, space }) =>
+        space.initiatives.map((init) => {
+          const report = evaluateInitiative(space, init);
+          return {
+            ...(projectId ? { project_id: projectId } : {}),
+            space_id: space.config.id,
+            id: init.id,
+            slug: init.slug,
+            title: init.manifest.title,
+            ...(init.manifest.posture ? { posture: init.manifest.posture } : {}),
+            passed: report.passed,
+            errors: report.errors.length,
+            warnings: report.warnings.length,
+            rollup: report.rollup,
+          };
+        }),
+      );
+      if (asJson) {
+        console.log(JSON.stringify(rows, null, 2));
+        return;
+      }
+      if (rows.length === 0) {
+        console.log("No initiatives found.");
+        return;
+      }
+      console.log(`Initiatives (${rows.length}):`);
+      for (const r of rows) {
+        const projPrefix = r.project_id ? `[${r.project_id}] ` : "";
+        const status = r.passed ? "PASS" : `FAIL(${r.errors}e)`;
+        console.log(
+          `  - ${projPrefix}${r.id} ${status} — ${r.title} (${r.rollup.total_capabilities} capabilities · ${r.rollup.ready_changes} ready, ${r.rollup.blocked_changes} blocked changes)`,
+        );
+      }
+      return;
     }
 
     if (cmd === "design") {

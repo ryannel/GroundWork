@@ -6,11 +6,17 @@ import { isApiFixtureFile } from "@groundwork/schema";
 import type { PackageRoot, SurfaceRecord } from "@groundwork/schema";
 import { extractApiSpecSurfaces, isApiSpecExtension } from "./declarative-api-specs.js";
 import {
+  applySqlAlterColumnsToSurfaces,
   applySqlForeignKeysToSurfaces,
+  deduplicateSqlDdlSurfaces,
+  detectSqlDialectFromPath,
   extractAvroSchemaSurfaces,
   extractOcelotGatewaySurfaces,
+  extractPrismaSchemaSurfaces,
+  extractSqlAlterColumns,
   extractSqlAlterForeignKeys,
   extractSqlDdlSurfaces,
+  type SqlAlterColumnClause,
   type SqlForeignKeyClause,
 } from "./declarative-data-and-gateway.js";
 import { extractK8sAndHelmSurfaces } from "./declarative-k8s.js";
@@ -390,19 +396,39 @@ function extractOpenApiSurfaces(
   return surfaces;
 }
 
+function isAsyncApiWsDocument(doc: Record<string, unknown>, relFile: string): boolean {
+  if (/(?:^|[-_./])ws(?:[-_./]|$)/i.test(relFile)) return true;
+  if (doc.servers && typeof doc.servers === "object") {
+    for (const srv of Object.values(doc.servers as Record<string, unknown>)) {
+      if (srv && typeof srv === "object") {
+        const proto = String((srv as Record<string, unknown>).protocol ?? "").toLowerCase();
+        const url = String((srv as Record<string, unknown>).url ?? (srv as Record<string, unknown>).host ?? "").toLowerCase();
+        if (proto === "ws" || proto === "wss" || proto === "websocket" || url.startsWith("ws://") || url.startsWith("wss://")) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+function isWsChannelName(channelName: string): boolean {
+  return /^\/?(?:ws|websocket)(?:\/|$)/i.test(channelName.trim());
+}
+
 function extractAsyncApiSurfaces(
   doc: Record<string, unknown>,
   relFile: string,
   pkgRoot: string,
 ): SurfaceRecord[] {
   if (typeof doc.asyncapi !== "string") return [];
-  const extractor = `asyncapi-${doc.asyncapi}`;
+  const asyncVersion = doc.asyncapi.trim();
+  const isV2 = asyncVersion.startsWith("2.");
+  const extractor = `asyncapi-${asyncVersion}`;
   const channels = doc.channels;
   if (!channels || typeof channels !== "object") return [];
 
-  const isWs =
-    relFile.toLowerCase().includes("ws") ||
-    JSON.stringify(doc.servers ?? {}).toLowerCase().includes("ws");
+  const isWsDoc = isAsyncApiWsDocument(doc, relFile);
 
   const surfaces: SurfaceRecord[] = [];
   const emittedChannels = new Set<string>();
@@ -419,6 +445,23 @@ function extractAsyncApiSurfaces(
         const key = decodeURIComponent(chRef.slice("#/channels/".length));
         const chDef = (channels as Record<string, unknown>)[key] as Record<string, unknown> | undefined;
         channelName = (typeof chDef?.address === "string" && chDef.address) ? chDef.address : key;
+      }
+      if (isWsDoc || isWsChannelName(channelName)) {
+        const id = `ws:${channelName}`;
+        if (!emittedChannels.has(id)) {
+          emittedChannels.add(id);
+          surfaces.push({
+            surface_id: id,
+            kind: "ws_channel",
+            facet: "interfaces",
+            package_root: pkgRoot,
+            denominator: "declarative_spec",
+            extractor,
+            file: relFile,
+            details: { channel: channelName, operation: opName },
+          });
+        }
+        continue;
       }
       if (action === "send") {
         const id = `topic:${channelName}`;
@@ -458,45 +501,93 @@ function extractAsyncApiSurfaces(
   for (const [channelName, chObj] of Object.entries(channels as Record<string, unknown>)) {
     const ch = (chObj && typeof chObj === "object" ? chObj : {}) as Record<string, unknown>;
     const resolvedChannel = (typeof ch.address === "string" && ch.address) ? ch.address : channelName;
-    if (isWs) {
-      surfaces.push({
-        surface_id: `ws:${resolvedChannel}`,
-        kind: "ws_channel",
-        facet: "interfaces",
-        package_root: pkgRoot,
-        denominator: "declarative_spec",
-        extractor,
-        file: relFile,
-        details: {
-          channel: resolvedChannel,
-          has_publish: Boolean(ch.publish),
-          has_subscribe: Boolean(ch.subscribe),
-        },
-      });
-    } else {
-      if (ch.publish || (!ch.publish && !ch.subscribe)) {
+    if (isWsDoc || isWsChannelName(resolvedChannel)) {
+      const id = `ws:${resolvedChannel}`;
+      if (!emittedChannels.has(id)) {
+        emittedChannels.add(id);
         surfaces.push({
-          surface_id: `topic:${resolvedChannel}`,
-          kind: "topic",
-          facet: "messages_published",
+          surface_id: id,
+          kind: "ws_channel",
+          facet: "interfaces",
           package_root: pkgRoot,
           denominator: "declarative_spec",
           extractor,
           file: relFile,
-          details: { channel: resolvedChannel },
+          details: {
+            channel: resolvedChannel,
+            has_publish: Boolean(ch.publish),
+            has_subscribe: Boolean(ch.subscribe),
+          },
         });
       }
+    } else if (isV2) {
+      // AsyncAPI 2.x defines operations from the client's perspective:
+      // - `subscribe`: clients subscribe -> this application PUBLISHES to the channel (`topic`)
+      // - `publish`: clients publish -> this application CONSUMES from the channel (`subscription`)
+      if (ch.subscribe || (!ch.publish && !ch.subscribe)) {
+        const id = `topic:${resolvedChannel}`;
+        if (!emittedChannels.has(id)) {
+          emittedChannels.add(id);
+          surfaces.push({
+            surface_id: id,
+            kind: "topic",
+            facet: "messages_published",
+            package_root: pkgRoot,
+            denominator: "declarative_spec",
+            extractor,
+            file: relFile,
+            details: { channel: resolvedChannel },
+          });
+        }
+      }
+      if (ch.publish) {
+        const id = `subscription:${resolvedChannel}`;
+        if (!emittedChannels.has(id)) {
+          emittedChannels.add(id);
+          surfaces.push({
+            surface_id: id,
+            kind: "subscription",
+            facet: "messages_consumed",
+            package_root: pkgRoot,
+            denominator: "declarative_spec",
+            extractor,
+            file: relFile,
+            details: { channel: resolvedChannel },
+          });
+        }
+      }
+    } else {
+      if (ch.publish || (!ch.publish && !ch.subscribe)) {
+        const id = `topic:${resolvedChannel}`;
+        if (!emittedChannels.has(id)) {
+          emittedChannels.add(id);
+          surfaces.push({
+            surface_id: id,
+            kind: "topic",
+            facet: "messages_published",
+            package_root: pkgRoot,
+            denominator: "declarative_spec",
+            extractor,
+            file: relFile,
+            details: { channel: resolvedChannel },
+          });
+        }
+      }
       if (ch.subscribe) {
-        surfaces.push({
-          surface_id: `subscription:${resolvedChannel}`,
-          kind: "subscription",
-          facet: "messages_consumed",
-          package_root: pkgRoot,
-          denominator: "declarative_spec",
-          extractor,
-          file: relFile,
-          details: { channel: resolvedChannel },
-        });
+        const id = `subscription:${resolvedChannel}`;
+        if (!emittedChannels.has(id)) {
+          emittedChannels.add(id);
+          surfaces.push({
+            surface_id: id,
+            kind: "subscription",
+            facet: "messages_consumed",
+            package_root: pkgRoot,
+            denominator: "declarative_spec",
+            extractor,
+            file: relFile,
+            details: { channel: resolvedChannel },
+          });
+        }
       }
     }
   }
@@ -606,10 +697,18 @@ function normalizeBrokerChannel(raw: string): string {
     .replace(/^(?:dev|test|qa|stg|stage|staging|prod|local)\./i, "");
 }
 
+const NON_STORE_CONN_KEY_RX =
+  /(?:appinsights|applicationinsights|servicebus|eventhub|eventbus|rabbitmq|kafka|masstransit|nats|amqp)/i;
+const NON_STORE_CONN_VAL_RX =
+  /^(?:amqps?|sb|kafka):\/\//i;
+const REDIS_CONN_KEY_RX = /(?:redis|valkey|cache)/i;
+const REDIS_CONN_VAL_RX = /^rediss?:\/\/|\b(?:abortConnect|allowAdmin|syncTimeout)\s*=|:6379\b/i;
+
 function extractDotNetAppSettingsSurfaces(
   doc: Record<string, unknown>,
   relFile: string,
   pkgRoot: string,
+  options?: { storesOnly?: boolean },
 ): SurfaceRecord[] {
   const surfaces: SurfaceRecord[] = [];
   const seen = new Set<string>();
@@ -677,33 +776,35 @@ function extractDotNetAppSettingsSurfaces(
     }
   };
 
-  for (const [k, v] of Object.entries(doc)) {
-    const lk = k.toLowerCase();
-    if (lk.includes("kafka") || lk.includes("servicebus") || lk.includes("eventhub") || lk.includes("rabbitmq") || lk.includes("masstransit")) {
-      hasBrokerSection = true;
-      const extractor = lk.includes("kafka")
-        ? "dotnet-appsettings-kafka"
-        : lk.includes("servicebus")
-          ? "dotnet-appsettings-servicebus"
-          : lk.includes("rabbitmq")
-            ? "dotnet-appsettings-rabbitmq"
-            : "dotnet-appsettings-messaging";
-      walkBrokerSection(v, "unknown", k, extractor);
-    }
-  }
-
-  if (hasBrokerSection) {
+  if (!options?.storesOnly) {
     for (const [k, v] of Object.entries(doc)) {
-      if (k.toLowerCase().includes("notification") && v && typeof v === "object" && !Array.isArray(v)) {
-        const dest = (v as Record<string, unknown>).NotificationDestination;
-        if (typeof dest === "string" && dest.trim()) {
-          emitTopic(dest, "dotnet-appsettings-kafka");
+      const lk = k.toLowerCase();
+      if (lk.includes("kafka") || lk.includes("servicebus") || lk.includes("eventhub") || lk.includes("rabbitmq") || lk.includes("masstransit")) {
+        hasBrokerSection = true;
+        const extractor = lk.includes("kafka")
+          ? "dotnet-appsettings-kafka"
+          : lk.includes("servicebus")
+            ? "dotnet-appsettings-servicebus"
+            : lk.includes("rabbitmq")
+              ? "dotnet-appsettings-rabbitmq"
+              : "dotnet-appsettings-messaging";
+        walkBrokerSection(v, "unknown", k, extractor);
+      }
+    }
+
+    if (hasBrokerSection) {
+      for (const [k, v] of Object.entries(doc)) {
+        if (k.toLowerCase().includes("notification") && v && typeof v === "object" && !Array.isArray(v)) {
+          const dest = (v as Record<string, unknown>).NotificationDestination;
+          if (typeof dest === "string" && dest.trim()) {
+            emitTopic(dest, "dotnet-appsettings-kafka");
+          }
         }
       }
     }
   }
 
-  // Extract configured CosmosDB / MongoDB / Redis / SQL store sections from appsettings.json
+  // Extract configured CosmosDB / MongoDB / SQL store sections from appsettings.json
   for (const [sectionKey, sectionVal] of Object.entries(doc)) {
     if (!sectionVal || typeof sectionVal !== "object" || Array.isArray(sectionVal)) continue;
     const lk = sectionKey.toLowerCase();
@@ -749,10 +850,14 @@ function extractDotNetAppSettingsSurfaces(
     } else if (lk === "connectionstrings") {
       for (const [connKey, connVal] of Object.entries(obj)) {
         if (typeof connVal !== "string" || !connVal.trim()) continue;
+        const trimmedVal = connVal.trim();
         const cl = connKey.toLowerCase();
-        if (cl.includes("appinsights") || cl.includes("applicationinsights") || cl.includes("servicebus") || cl.includes("eventhub")) continue;
-        const mDb = connVal.match(/(?:Database|Initial Catalog)\s*=\s*([^;]+)/i);
+        // Skip telemetry and message brokers (EventBus, RabbitMQ, Kafka, ServiceBus, amqp://)
+        if (NON_STORE_CONN_KEY_RX.test(cl) || NON_STORE_CONN_VAL_RX.test(trimmedVal)) continue;
+        const isRedis = REDIS_CONN_KEY_RX.test(cl) || REDIS_CONN_VAL_RX.test(trimmedVal);
+        const mDb = !isRedis ? trimmedVal.match(/(?:Database|Initial Catalog)\s*=\s*([^;]+)/i) : null;
         const tbl = mDb?.[1]?.trim() || connKey;
+        const storeKind = isRedis ? "redis" : cl.includes("cosmos") ? "cosmosdb" : "sql";
         const surfaceId = `table:${tbl}`;
         if (!seen.has(surfaceId)) {
           seen.add(surfaceId);
@@ -765,12 +870,14 @@ function extractDotNetAppSettingsSurfaces(
             extractor: "dotnet-appsettings-store",
             file: relFile,
             symbol: `ConnectionStrings.${connKey}`,
-            details: { table: tbl, store_kind: cl.includes("redis") ? "redis" : cl.includes("cosmos") ? "cosmosdb" : "sql" },
+            details: { table: tbl, store_kind: storeKind },
           });
         }
       }
     }
   }
+
+  if (options?.storesOnly) return surfaces;
 
   // Extract configured HTTP service client BaseUrl / BaseURL / ServiceUrl / ApiUrl sections
   const ignoredSections = new Set([
@@ -1276,18 +1383,69 @@ export function extractDeclarativeSurfaces(
     return aIsDocs - bIsDocs || a.localeCompare(b);
   });
 
+  // Pre-pass: extract authoritative Prisma schemas (`*.prisma`) so we know which packages/dirs
+  // have an authoritative schema and should skip historical `migrations/*.sql` CREATE TABLE noise.
+  const prismaPkgRoots = new Set<string>();
+  const prismaDirs = new Set<string>();
+  for (const absFile of sortedFiles) {
+    if (path.extname(absFile).toLowerCase() !== ".prisma") continue;
+    const relFile = path.relative(repoDir, absFile);
+    const normRel = relFile.replace(/\\/g, "/");
+    if (TEST_SPEC_DIR_RX.test(normRel)) continue;
+    const pkgRoot = resolvePackageRoot(relFile, packageRoots);
+    const prismaSurfaces = extractPrismaSchemaSurfaces(absFile, relFile, pkgRoot);
+    if (prismaSurfaces.length > 0) {
+      surfaces.push(...prismaSurfaces);
+      prismaPkgRoots.add(pkgRoot);
+      const dir = path.dirname(normRel);
+      prismaDirs.add(dir === "." ? "" : dir);
+    }
+  }
+
+  const isShadowedByPrisma = (normRel: string, pkgRoot: string): boolean => {
+    if (!/(?:^|\/)migrations\//i.test(normRel)) return false;
+    if (prismaPkgRoots.has(pkgRoot)) return true;
+    for (const pDir of prismaDirs) {
+      if (pDir === "" || normRel.startsWith(`${pDir}/`)) return true;
+    }
+    return false;
+  };
+
+  const hasNonRootPackages = packageRoots.some((p) => p.path !== ".");
+  const rootPkg = packageRoots.find((p) => p.path === ".");
+  const rootHasBackendServer = Boolean(
+    rootPkg?.frameworks.some(
+      (f) => f.facet === "interfaces" && f.name !== "next" && f.name !== "cargo-crate" && f.name !== "net/http",
+    ),
+  );
+  const isStaticDocsOrUnmountedSpec = (normRel: string, pkgRoot: string): boolean => {
+    if (/(?:^|\/)(?:public|static)\//i.test(normRel)) return true;
+    if (/^specs?\//i.test(normRel) && pkgRoot === ".") {
+      if (hasNonRootPackages || !rootPkg || !rootHasBackendServer) return true;
+    }
+    return false;
+  };
+
+  const crossFileSqlAlters: SqlAlterColumnClause[] = [];
   const crossFileSqlFks: SqlForeignKeyClause[] = [];
+  const devAppSettingsFiles: Array<{ absFile: string; relFile: string; pkgRoot: string }> = [];
 
   for (const absFile of sortedFiles) {
     const relFile = path.relative(repoDir, absFile);
+    const normRel = relFile.replace(/\\/g, "/");
     const ext = path.extname(absFile).toLowerCase();
     const base = path.basename(absFile).toLowerCase();
     const pkgRoot = resolvePackageRoot(relFile, packageRoots);
 
-    if (ext === ".sql" && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+    if (ext === ".prisma") continue;
+
+    if (ext === ".sql" && !TEST_SPEC_DIR_RX.test(normRel)) {
+      if (isShadowedByPrisma(normRel, pkgRoot)) continue;
       surfaces.push(...extractSqlDdlSurfaces(absFile, relFile, pkgRoot));
       try {
         const rawSql = fs.readFileSync(absFile, "utf8");
+        const dialect = detectSqlDialectFromPath(normRel);
+        crossFileSqlAlters.push(...extractSqlAlterColumns(rawSql, pkgRoot, dialect));
         crossFileSqlFks.push(...extractSqlAlterForeignKeys(rawSql));
       } catch {
         // ignore unreadable SQL file
@@ -1319,17 +1477,17 @@ export function extractDeclarativeSurfaces(
       continue;
     }
 
-    if (ext === ".tf" && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+    if (ext === ".tf" && !TEST_SPEC_DIR_RX.test(normRel)) {
       surfaces.push(...extractTerraformSurfaces(absFile, relFile, pkgRoot));
       continue;
     }
 
-    if (ext === ".avsc" && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+    if (ext === ".avsc" && !TEST_SPEC_DIR_RX.test(normRel)) {
       surfaces.push(...extractAvroSchemaSurfaces(absFile, relFile, pkgRoot));
       continue;
     }
 
-    if ((base === "catalog-info.yaml" || base === "catalog-info.yml") && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+    if ((base === "catalog-info.yaml" || base === "catalog-info.yml") && !TEST_SPEC_DIR_RX.test(normRel)) {
       try {
         const raw = fs.readFileSync(absFile, "utf8");
         const docs = yaml.loadAll(raw);
@@ -1380,12 +1538,12 @@ export function extractDeclarativeSurfaces(
       continue;
     }
 
-    if (ext === ".json" && /^ocelot(?:\.[a-z0-9_-]+)?\.json$/i.test(base) && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+    if (ext === ".json" && /^ocelot(?:\.[a-z0-9_-]+)?\.json$/i.test(base) && !TEST_SPEC_DIR_RX.test(normRel)) {
       surfaces.push(...extractOcelotGatewaySurfaces(absFile, relFile, pkgRoot));
       continue;
     }
 
-    if (base === "sfdx-project.json" && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+    if (base === "sfdx-project.json" && !TEST_SPEC_DIR_RX.test(normRel)) {
       const doc = parseStructuredDoc(absFile);
       const apiVersion = typeof doc?.sourceApiVersion === "string" && doc.sourceApiVersion.trim()
         ? doc.sourceApiVersion.trim()
@@ -1414,7 +1572,7 @@ export function extractDeclarativeSurfaces(
       continue;
     }
 
-    if (/^appsettings(?:\.(?:prod|production))?\.json$/i.test(base) && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+    if (/^appsettings(?:\.(?:prod|production))?\.json$/i.test(base) && !TEST_SPEC_DIR_RX.test(normRel)) {
       const doc = parseStructuredDoc(absFile);
       if (doc) {
         surfaces.push(...extractDotNetAppSettingsSurfaces(doc, relFile, pkgRoot));
@@ -1422,7 +1580,12 @@ export function extractDeclarativeSurfaces(
       continue;
     }
 
-    if (/^(?:application|bootstrap)(?:-[a-z0-9_-]+)?\.(?:yml|yaml|properties)$/i.test(base) && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+    if (/^appsettings\.(?:dev|development)\.json$/i.test(base) && !TEST_SPEC_DIR_RX.test(normRel)) {
+      devAppSettingsFiles.push({ absFile, relFile, pkgRoot });
+      continue;
+    }
+
+    if (/^(?:application|bootstrap)(?:-[a-z0-9_-]+)?\.(?:yml|yaml|properties)$/i.test(base) && !TEST_SPEC_DIR_RX.test(normRel)) {
       const doc = ext === ".properties" ? parseJavaProperties(absFile) : parseStructuredDoc(absFile);
       if (doc) {
         surfaces.push(...extractSpringApplicationConfigSurfaces(doc, relFile, pkgRoot));
@@ -1431,7 +1594,7 @@ export function extractDeclarativeSurfaces(
     }
 
     // NSwag (.nswag) HTTP client generator specs (common in .NET Providers/)
-    if (ext === ".nswag" && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+    if (ext === ".nswag" && !TEST_SPEC_DIR_RX.test(normRel)) {
       const doc = parseStructuredDoc(absFile);
       if (doc) {
         const codeGens = doc.codeGenerators as Record<string, unknown> | undefined;
@@ -1489,7 +1652,7 @@ export function extractDeclarativeSurfaces(
     }
 
     // Apollo Federation Router config (router.yaml / supergraph.yaml)
-    if ((base === "router.yaml" || base === "router.yml" || base === "supergraph.yaml" || base === "supergraph.yml") && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+    if ((base === "router.yaml" || base === "router.yml" || base === "supergraph.yaml" || base === "supergraph.yml") && !TEST_SPEC_DIR_RX.test(normRel)) {
       const doc = parseStructuredDoc(absFile);
       if (doc) {
         const seenSg = new Set<string>();
@@ -1546,8 +1709,11 @@ export function extractDeclarativeSurfaces(
         base.includes("asyncapi") ||
         (isClientOpenApiSpecPath(relFile, absFile) && looksLikeOpenApiOrAsyncApiFile(absFile)))
     ) {
-      const rawBytes = fs.readFileSync(absFile);
       const role = isApiFixtureFile(relFile) ? "fixture" : isClientOpenApiSpecPath(relFile, absFile) ? "client" : "spec";
+      if (role === "spec" && isStaticDocsOrUnmountedSpec(normRel, pkgRoot)) {
+        continue;
+      }
+      const rawBytes = fs.readFileSync(absFile);
       const hashKey = `${pkgRoot}|${role}|${crypto.createHash("sha256").update(rawBytes).digest("hex")}`;
       if (seenSpecHashes.has(hashKey)) continue; // Deduplicate identical copies within the same package & role
       seenSpecHashes.add(hashKey);
@@ -1562,16 +1728,59 @@ export function extractDeclarativeSurfaces(
       continue;
     }
 
-    if ((ext === ".yaml" || ext === ".yml") && !TEST_SPEC_DIR_RX.test(relFile.replace(/\\/g, "/"))) {
+    if ((ext === ".yaml" || ext === ".yml") && !TEST_SPEC_DIR_RX.test(normRel)) {
       surfaces.push(...extractK8sAndHelmSurfaces(absFile, relFile, pkgRoot));
     }
   }
 
-  // Attach cross-file ALTER TABLE ... FOREIGN KEY constraints to SQL DDL tables
+  // Fallback to appsettings.Development.json for packages whose appsettings.json lacked a DB connection
+  if (devAppSettingsFiles.length > 0) {
+    const existingAppSettingsStoreKeys = new Set(
+      surfaces
+        .filter((s) => s.extractor === "dotnet-appsettings-store")
+        .map((s) => `${s.package_root}::${s.surface_id}`),
+    );
+    for (const devFile of devAppSettingsFiles) {
+      const doc = parseStructuredDoc(devFile.absFile);
+      if (!doc) continue;
+      const devStores = extractDotNetAppSettingsSurfaces(doc, devFile.relFile, devFile.pkgRoot, { storesOnly: true });
+      for (const s of devStores) {
+        const key = `${devFile.pkgRoot}::${s.surface_id}`;
+        if (existingAppSettingsStoreKeys.has(key)) continue;
+        existingAppSettingsStoreKeys.add(key);
+        surfaces.push(s);
+      }
+    }
+  }
+
+  // Apply cross-file ALTER TABLE ... ADD COLUMN and FOREIGN KEY constraints, then deduplicate multi-dialect SQL tables
+  applySqlAlterColumnsToSurfaces(surfaces, crossFileSqlAlters);
   applySqlForeignKeysToSurfaces(surfaces, crossFileSqlFks);
+  const dedupedSql = deduplicateSqlDdlSurfaces(surfaces);
+
+  // Deduplicate AsyncAPI 3.x vs 2.x surfaces per package_root (prefer AsyncAPI 3.x when both exist)
+  const asyncV3Channels = new Set<string>();
+  for (const s of dedupedSql) {
+    if (s.extractor.startsWith("asyncapi-3.")) {
+      const ch = String(s.details?.channel ?? s.surface_id);
+      asyncV3Channels.add(`${s.package_root}::${ch}`);
+    }
+  }
+  const seenAsyncSurface = new Set<string>();
+  const finalSurfaces = dedupedSql.filter((s) => {
+    if (!s.extractor.startsWith("asyncapi-")) return true;
+    const ch = String(s.details?.channel ?? s.surface_id);
+    if (s.extractor.startsWith("asyncapi-2.") && asyncV3Channels.has(`${s.package_root}::${ch}`)) {
+      return false;
+    }
+    const key = `${s.package_root}::${s.surface_id}`;
+    if (seenAsyncSurface.has(key)) return false;
+    seenAsyncSurface.add(key);
+    return true;
+  });
 
   // Group Salesforce Custom Metadata (*.md-meta.xml) by type into compact summary surfaces
-  surfaces.push(...extractSalesforceCustomMetadataSummaries(repoDir, allFiles, packageRoots));
+  finalSurfaces.push(...extractSalesforceCustomMetadataSummaries(repoDir, allFiles, packageRoots));
 
-  return surfaces;
+  return finalSurfaces;
 }

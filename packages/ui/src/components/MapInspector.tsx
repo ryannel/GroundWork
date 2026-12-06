@@ -687,17 +687,6 @@ export function MapInspector({
           </div>
           <div className="mi-title-text">
             <h2 className="mi-title">{title}</h2>
-            {!isConnection && (
-              <button
-                type="button"
-                className="mi-id-chip mono"
-                onClick={handleCopyId}
-                title="Copy entity ID"
-              >
-                <span className="mi-id-value">{selection}</span>
-                {copied ? <Check size={11} className="mi-copied-icon" /> : <Copy size={11} className="mi-copy-icon" />}
-              </button>
-            )}
           </div>
         </div>
 
@@ -885,38 +874,32 @@ export function MapInspector({
                 <button
                   type="button"
                   className="mi-kpi-tile"
-                  onClick={() => onOpen(selection, { tab: "entrypoints" })}
+                  onClick={() => showConnectionsTab && setTab("connections")}
+                  disabled={!showConnectionsTab}
                 >
-                  <span className="mi-kpi-value">{totalHandlerCount}</span>
-                  <span className="mi-kpi-label">Handlers</span>
+                  <span className="mi-kpi-value">{incomingLinks.length}</span>
+                  <span className="mi-kpi-label">Callers</span>
                 </button>
-                {detail?.metrics ? (
-                  <div className="mi-kpi-tile static">
-                    <span className={`mi-kpi-value ${detail.metrics.accounted_pct >= 80 ? "emerald" : "amber"}`}>
-                      {detail.metrics.accounted_pct}%
-                    </span>
-                    <span className="mi-kpi-label">Mapped</span>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className="mi-kpi-tile"
-                    onClick={() => showConnectionsTab && setTab("connections")}
-                    disabled={!showConnectionsTab}
-                  >
-                    <span className="mi-kpi-value">{links.length}</span>
-                    <span className="mi-kpi-label">Links</span>
-                  </button>
-                )}
                 <button
                   type="button"
-                  className={`mi-kpi-tile ${gapCount > 0 ? "warn" : ""}`}
-                  onClick={() => showFindingsTab && setTab("findings")}
-                  disabled={!showFindingsTab}
+                  className="mi-kpi-tile"
+                  onClick={() => showConnectionsTab && setTab("connections")}
+                  disabled={!showConnectionsTab}
                 >
-                  <span className={`mi-kpi-value ${gapCount > 0 ? "amber" : ""}`}>{gapCount}</span>
-                  <span className="mi-kpi-label">Findings</span>
+                  <span className="mi-kpi-value">{outgoingLinks.length}</span>
+                  <span className="mi-kpi-label">Depends On</span>
                 </button>
+                {gapCount > 0 && (
+                  <button
+                    type="button"
+                    className="mi-kpi-tile warn"
+                    onClick={() => showFindingsTab && setTab("findings")}
+                    disabled={!showFindingsTab}
+                  >
+                    <span className="mi-kpi-value amber">{gapCount}</span>
+                    <span className="mi-kpi-label">Gaps</span>
+                  </button>
+                )}
               </div>
             )}
 
@@ -1058,8 +1041,7 @@ export function MapInspector({
                     <span className="badge">{detail?.tech ?? component?.component.tech ?? store?.tech ?? topic?.tech}</span>
                   )}
                   {detail?.team && <span className="badge">{detail.team}</span>}
-                  {detail?.depth && <span className="badge indigo">depth: {detail.depth}</span>}
-                  {directSys && !directSys.system.mapped && <span className="badge amber">stub (unmapped)</span>}
+                  {directSys && !directSys.system.mapped && <span className="badge amber">External / unmapped system</span>}
                   {(detail?.owner ?? store?.owner ?? topic?.owner) && (
                     (detail?.owner ?? store?.owner ?? topic?.owner) === "unknown" ? (
                       <span className="badge amber">owner: unknown</span>
@@ -1096,7 +1078,7 @@ export function MapInspector({
             {endpointGroups.length > 0 && (
               <div className="mi-section">
                 <div className="mi-section-head">
-                  <span className="mi-section-label">API Surfaces ({endpoints.length})</span>
+                  <span className="mi-section-label">APIs ({endpoints.length})</span>
                   <button type="button" className="mi-section-action" onClick={() => setTab("surfaces")}>
                     Explore all <ArrowRight size={11} />
                   </button>
@@ -1374,7 +1356,7 @@ export function MapInspector({
                       className={`mi-pill-btn ${surfaceFilter === m ? "active" : ""}`}
                       onClick={() => setSurfaceFilter(m)}
                     >
-                      <span className="mi-method-dot" style={{ background: methodColor(m) }} />
+                      <span className="mi-method-dot" style={{ background: methodColor(m).fg }} />
                       {m} <span>{count}</span>
                     </button>
                   ))}
@@ -1439,7 +1421,7 @@ export function MapInspector({
                             >
                               <span
                                 className="mi-method-tag mono"
-                                style={{ color: methodColor(ep.method) }}
+                                style={{ color: methodColor(ep.method).fg }}
                               >
                                 {ep.method}
                               </span>

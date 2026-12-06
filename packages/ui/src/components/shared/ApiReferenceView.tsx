@@ -101,6 +101,67 @@ function isRouteParamSegment(seg: string): boolean {
   return (seg.startsWith("{") && seg.endsWith("}")) || seg.startsWith(":");
 }
 
+function isRawEndpointId(raw: string): boolean {
+  return /^(?:endpoint|surface|route|op):/i.test(raw.trim());
+}
+
+function humanizeSlugPart(raw: string): string {
+  return raw
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[-_.\s]+/)
+    .filter(Boolean)
+    .map((w) => {
+      const lower = w.toLowerCase();
+      if (lower === "grpc") return "gRPC";
+      if (lower === "api") return "API";
+      if (lower === "http" || lower === "https" || lower === "rpc" || lower === "id" || lower === "url") {
+        return lower.toUpperCase();
+      }
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    })
+    .join(" ");
+}
+
+function cleanRawEndpointId(raw: string): { displayPath: string; title: string; group: string; isGrpc: boolean } {
+  const withoutPrefix = raw.trim().replace(/^(?:endpoint|surface|route|op):/i, "");
+  const slashIdx = withoutPrefix.indexOf("/");
+  const serviceSlug = slashIdx >= 0 ? withoutPrefix.slice(0, slashIdx) : "";
+  const opSlugRaw = slashIdx >= 0 ? withoutPrefix.slice(slashIdx + 1) : withoutPrefix;
+  const isGrpc = /(?:^|[-_/])grpc(?:[-_/]|$)/i.test(opSlugRaw);
+
+  const cleanedOp = opSlugRaw
+    .replace(/^op-route-(?:grpc|http|https|any|get|post|put|patch|delete|ws)-/i, "")
+    .replace(/^op-(?:route-)?/i, "");
+
+  // Handle e.g. "openfgav1-write" or "openfgav1-readchanges" -> "Write", "ReadChanges"
+  const parts = cleanedOp.split(/[-_]+/).filter(Boolean);
+  let opTitle = humanizeSlugPart(cleanedOp);
+  let displayPath = opTitle;
+  if (isGrpc && parts.length >= 2) {
+    const pkg = parts[0]!;
+    const methodPart = parts.slice(1).map((p) => p.charAt(0).toUpperCase() + p.slice(1)).join("");
+    opTitle = humanizeSlugPart(parts.slice(1).join("-"));
+    displayPath = `${pkg}/${methodPart}`;
+  } else if (serviceSlug && !isGrpc) {
+    displayPath = `/${cleanedOp.replace(/^-+/, "")}`;
+    opTitle = humanizeSlugPart(cleanedOp);
+  }
+
+  const group = serviceSlug ? humanizeSlugPart(serviceSlug) : isGrpc ? "gRPC Services" : "Endpoints";
+  return {
+    displayPath: displayPath || humanizeSlugPart(withoutPrefix),
+    title: opTitle || humanizeSlugPart(withoutPrefix),
+    group,
+    isGrpc,
+  };
+}
+
+function isGrpcLikeEndpoint(method: string, routePath: string): boolean {
+  const upper = method.toUpperCase();
+  if (upper === "GRPC" || upper === "RPC") return true;
+  return /^\/?[a-z0-9_.]+\.[A-Za-z0-9_]+\/[A-Za-z0-9_]+$/.test(routePath.trim());
+}
+
 /**
  * Derive a meaningful resource group from an endpoint's OpenAPI tag or URL path.
  * Strips boilerplate leading prefixes like `/api`, `/v1`, `/api/v{version:apiVersion}`,
@@ -110,9 +171,17 @@ function isRouteParamSegment(seg: string): boolean {
 export function extractRouteGroup(routePath: string, tags?: readonly string[]): string {
   if (tags && tags.length > 0 && tags[0]) {
     const t = tags[0].trim();
-    if (t && !GENERIC_ROUTE_PREFIXES.has(t.toLowerCase())) return t;
+    if (t && !GENERIC_ROUTE_PREFIXES.has(t.toLowerCase()) && !isRawEndpointId(t)) return t;
+  }
+  if (isRawEndpointId(routePath)) {
+    return cleanRawEndpointId(routePath).group;
   }
   const clean = routePath.split("?")[0]?.split("#")[0] ?? routePath;
+  const grpcMatch = clean.match(/^\/?([a-z0-9_.]+\.[A-Za-z0-9_]+)\/([A-Za-z0-9_]+)$/);
+  if (grpcMatch) {
+    const svc = grpcMatch[1]!.split(".").pop() ?? grpcMatch[1]!;
+    return humanizeSlugPart(svc);
+  }
   const segments = clean.split("/").filter(Boolean);
   if (segments.length === 0) return "/root";
 
@@ -247,12 +316,23 @@ export function buildRichEndpoints(
   const list: RichEndpointSpec[] = [];
   const seenMethodPath = new Set<string>();
 
-  const normalizeRoutePath = (p: string): string =>
-    p
+  const normalizeMethodForDedupe = (m: string): string => {
+    const upper = m.toUpperCase();
+    return upper === "RPC" ? "GRPC" : upper;
+  };
+
+  const normalizeRoutePath = (p: string, method?: string): string => {
+    const cleaned = isRawEndpointId(p) ? cleanRawEndpointId(p).displayPath : p;
+    const base = cleaned
       .replace(/\/+$/, "")
       .replace(/\{[^}]+\}/g, "{}")
       .replace(/:[a-zA-Z0-9_]+/g, "{}")
-      .toLowerCase() || "/";
+      .toLowerCase();
+    if (method && normalizeMethodForDedupe(method) === "GRPC") {
+      return base.replace(/^\/+/, "") || "/";
+    }
+    return base || "/";
+  };
 
   const normalizeWsPath = (raw: string): string | undefined => {
     const clean = raw.replace(/^ws:/, "").trim();
@@ -278,7 +358,7 @@ export function buildRichEndpoints(
   const implementedKeys = new Set<string>();
   const scannedByMethodPath = new Map<string, ScannedSurface>();
   for (const s of orderedScanned) {
-    const method = s.kind === "ws_channel" ? "WS" : String(s.details?.method ?? "ANY").toUpperCase();
+    const rawMethod = s.kind === "ws_channel" ? "WS" : String(s.details?.method ?? "ANY").toUpperCase();
     const rawPath = String(s.details?.path ?? s.details?.channel ?? s.surface_id);
     if (s.kind === "ws_channel") {
       const wsPath = normalizeWsPath(rawPath);
@@ -287,7 +367,8 @@ export function buildRichEndpoints(
       if (!scannedByMethodPath.has(key)) scannedByMethodPath.set(key, s);
       continue;
     }
-    const key = `${method} ${normalizeRoutePath(rawPath)}`;
+    const normM = normalizeMethodForDedupe(rawMethod);
+    const key = `${normM} ${normalizeRoutePath(rawPath, normM)}`;
     if (apiObservationRole(s) === "implementation") implementedKeys.add(key);
     if (!scannedByMethodPath.has(key)) scannedByMethodPath.set(key, s);
   }
@@ -295,11 +376,17 @@ export function buildRichEndpoints(
   for (const iface of interfaces) {
     for (const ep of iface.entries) {
       const isWs = iface.kind === "websocket" || ep.method?.toUpperCase() === "WS";
-      const method = (isWs ? "WS" : ep.method ?? "RPC").toUpperCase();
-      const fullPath = `${iface.base_path ?? ""}${ep.path ?? ""}` || ep.id;
-      const dedupeKey = `${method} ${normalizeRoutePath(fullPath)}`;
+      const rawFullPath = `${iface.base_path ?? ""}${ep.path ?? ""}` || ep.id;
+      const rawIdCleaned = isRawEndpointId(rawFullPath) ? cleanRawEndpointId(rawFullPath) : null;
+      const rawMethod = (isWs ? "WS" : ep.method ?? (rawIdCleaned?.isGrpc || iface.kind === "grpc" ? "GRPC" : "RPC")).toUpperCase();
+      const method = rawMethod === "RPC" && (rawIdCleaned?.isGrpc || iface.kind === "grpc" || isGrpcLikeEndpoint(rawMethod, rawFullPath))
+        ? "GRPC"
+        : rawMethod;
+      const fullPath = rawIdCleaned ? rawIdCleaned.displayPath : rawFullPath;
+      const dedupeKey = `${normalizeMethodForDedupe(method)} ${normalizeRoutePath(rawFullPath, method)}`;
+      if (seenMethodPath.has(dedupeKey)) continue;
       seenMethodPath.add(dedupeKey);
-      if (isWs) seenMethodPath.add(`ANY ${normalizeRoutePath(fullPath)}`);
+      if (isWs) seenMethodPath.add(`ANY ${normalizeRoutePath(rawFullPath)}`);
 
       const scannedMatch = scannedByMethodPath.get(dedupeKey);
       const scannedParsed = scannedMatch ? parseScannedRoute(scannedMatch, triageRules) : undefined;
@@ -399,14 +486,20 @@ export function buildRichEndpoints(
         reqFields.some((f) => Boolean(f.diffKind)) ||
         resFields.some((f) => Boolean(f.diffKind));
 
+      const fallbackTitle = rawIdCleaned
+        ? rawIdCleaned.title
+        : isGrpcLikeEndpoint(method, fullPath)
+          ? humanizeSlugPart(fullPath.split("/").pop() ?? fullPath)
+          : `${method} ${fullPath}`;
+
       list.push({
         key: ep.id,
         id: ep.id,
         method,
         path: fullPath,
-        title: ep.summary ?? scannedParsed?.summary ?? `${method} ${fullPath}`,
+        title: ep.summary ?? scannedParsed?.summary ?? fallbackTitle,
         description: ep.summary ?? scannedParsed?.description,
-        group: extractRouteGroup(fullPath, scannedParsed?.tags),
+        group: rawIdCleaned ? rawIdCleaned.group : extractRouteGroup(fullPath, scannedParsed?.tags),
         auth: authLabel,
         knownFrom: scannedMatch ? `${iface.known_from} + ${scannedMatch.extractor}` : iface.known_from,
         docUrl,
@@ -421,6 +514,12 @@ export function buildRichEndpoints(
 
   for (const s of orderedScanned) {
     const parsed = parseScannedRoute(s, triageRules);
+    const rawIdCleaned = isRawEndpointId(parsed.routePath) ? cleanRawEndpointId(parsed.routePath) : null;
+    const effectiveMethod =
+      parsed.method === "RPC" || rawIdCleaned?.isGrpc || isGrpcLikeEndpoint(parsed.method, parsed.routePath)
+        ? "GRPC"
+        : parsed.method;
+    const displayPath = rawIdCleaned ? rawIdCleaned.displayPath : parsed.routePath;
     let dedupeKey: string;
     if (s.kind === "ws_channel") {
       const wsPath = normalizeWsPath(parsed.routePath);
@@ -431,20 +530,26 @@ export function buildRichEndpoints(
         dedupeKey = `WS ${wsPath}`;
       }
     } else {
-      dedupeKey = `${parsed.method} ${normalizeRoutePath(parsed.routePath)}`;
+      dedupeKey = `${normalizeMethodForDedupe(effectiveMethod)} ${normalizeRoutePath(parsed.routePath, effectiveMethod)}`;
     }
     if (apiObservationRole(s) === "spec_only" && !implementedKeys.has(dedupeKey)) continue;
     if (seenMethodPath.has(dedupeKey)) continue;
     seenMethodPath.add(dedupeKey);
 
+    const fallbackTitle = rawIdCleaned
+      ? rawIdCleaned.title
+      : isGrpcLikeEndpoint(effectiveMethod, displayPath)
+        ? humanizeSlugPart(displayPath.split("/").pop() ?? displayPath)
+        : `${effectiveMethod} ${displayPath}`;
+
     list.push({
       key: s.surface_id,
       id: s.surface_id,
-      method: parsed.method,
-      path: parsed.routePath,
-      title: parsed.summary ?? `${parsed.method} ${parsed.routePath}`,
+      method: effectiveMethod,
+      path: displayPath,
+      title: parsed.summary ?? fallbackTitle,
       description: parsed.description,
-      group: extractRouteGroup(parsed.routePath, parsed.tags),
+      group: rawIdCleaned ? rawIdCleaned.group : extractRouteGroup(displayPath, parsed.tags),
       auth: parsed.security?.join(", "),
       knownFrom: s.extractor,
       source: "scanned",
@@ -474,6 +579,9 @@ export function methodColor(method: string): { bg: string; fg: string; badge: st
       return { bg: "var(--amber-soft)", fg: "var(--amber)", badge: "amber" };
     case "DELETE":
       return { bg: "var(--rose-soft)", fg: "var(--rose)", badge: "rose" };
+    case "GRPC":
+    case "RPC":
+      return { bg: "var(--violet-soft, #f3e8ff)", fg: "var(--violet, #7c3aed)", badge: "violet" };
     default:
       return { bg: "var(--surface-muted)", fg: "var(--text-muted)", badge: "" };
   }
@@ -516,7 +624,30 @@ export function buildSampleJson(fields: readonly ApiFieldSpec[]): string {
 }
 
 export function buildCurlExample(ep: RichEndpointSpec): string {
-  const lines: string[] = [`curl -X ${ep.method} "https://api.example.com${ep.path}" \\`];
+  const isGrpc = isGrpcLikeEndpoint(ep.method, ep.path);
+  if (isGrpc) {
+    const rawTarget = isRawEndpointId(ep.path) ? cleanRawEndpointId(ep.path).displayPath : ep.path;
+    const grpcTarget = rawTarget.replace(/^\/+/, "");
+    const lines: string[] = ["grpcurl -plaintext \\"];
+    for (const p of ep.parameters.filter((x) => x.in === "header")) {
+      const val = p.name.toLowerCase() === "authorization" ? "Bearer <TOKEN>" : "<VALUE>";
+      lines.push(`  -H "${p.name}: ${val}" \\`);
+    }
+    const sample = buildSampleJson(ep.requestBody?.fields ?? []);
+    lines.push(`  -d '${sample}' \\`);
+    lines.push(`  localhost:50051 ${grpcTarget}`);
+    return lines.join("\n");
+  }
+
+  const httpMethod =
+    ep.method === "ANY" || ep.method === "API"
+      ? ep.requestBody
+        ? "POST"
+        : "GET"
+      : ep.method;
+  const cleanPath = isRawEndpointId(ep.path) ? cleanRawEndpointId(ep.path).displayPath : ep.path;
+  const normalizedPath = cleanPath.startsWith("/") ? cleanPath : `/${cleanPath}`;
+  const lines: string[] = [`curl -X ${httpMethod} "https://api.example.com${normalizedPath}" \\`];
   for (const p of ep.parameters.filter((x) => x.in === "header")) {
     const val = p.name.toLowerCase() === "authorization" ? "Bearer <TOKEN>" : "<VALUE>";
     lines.push(`  -H "${p.name}: ${val}" \\`);
@@ -686,6 +817,62 @@ export function EndpointSpecCard({
   );
 }
 
+const API_REF_RESPONSIVE_CSS = `
+.api-ref-container {
+  container-type: inline-size;
+  container-name: api-ref;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.api-ref-layout {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+.api-ref-layout.single {
+  grid-template-columns: minmax(0, 1fr);
+}
+.api-ref-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 360px;
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+.api-ref-spec {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+.api-ref-code {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  position: sticky;
+  top: 12px;
+  min-width: 0;
+}
+@container api-ref (max-width: 1179px) {
+  .api-ref-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .api-ref-code {
+    position: static;
+  }
+}
+@container api-ref (max-width: 720px) {
+  .api-ref-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+`;
+
 interface Props {
   interfaces: readonly InterfaceDef[];
   schemas?: readonly SchemaDef[];
@@ -696,13 +883,14 @@ interface Props {
   diffByEntity?: ReadonlyMap<string, "added" | "modified" | "removed">;
   selectedEndpointKey?: string;
   onSelectEndpoint?: (endpointKey: string) => void;
+  stakeholderMode?: boolean;
 }
 
 /**
- * Modern 2026 3-Pane API Reference (Scalar / Mintlify / Stripe Docs pattern):
- *  - Left sticky grouped endpoint sidebar with search, method pills, and triage toggle
+ * Modern 2026 Responsive API Reference (Scalar / Mintlify / Stripe Docs pattern):
+ *  - Left sticky grouped endpoint sidebar with search and method pills
  *  - Center detailed specification (URL bar, Auth, Parameters/Headers, Request Body, Status-tabbed Responses)
- *  - Right sticky dark code panel (Copyable curl + Request JSON + Response JSON)
+ *  - Right sticky dark code panel (Copyable curl / grpcurl + Response JSON), stacking cleanly below on narrow containers (< 1180px)
  */
 export function ApiReferenceView({
   interfaces,
@@ -714,6 +902,7 @@ export function ApiReferenceView({
   diffByEntity,
   selectedEndpointKey,
   onSelectEndpoint,
+  stakeholderMode = false,
 }: Props) {
   const [query, setQuery] = useState("");
   const [methodFilter, setMethodFilter] = useState("ALL");
@@ -817,13 +1006,22 @@ export function ApiReferenceView({
   const activeResp = activeEndpoint?.responses[respTab] ?? activeEndpoint?.responses[0];
   const mc = activeEndpoint ? methodColor(activeEndpoint.method) : methodColor("GET");
   const visibleTotal = showTriaged || businessCount === 0 ? endpoints.length : businessCount;
+  const activeIsGrpc = activeEndpoint ? isGrpcLikeEndpoint(activeEndpoint.method, activeEndpoint.path) : false;
+  const methodPills = useMemo(() => {
+    const base = ["ALL", "GET", "POST", "PUT", "PATCH", "DELETE"];
+    const present = new Set(endpoints.map((e) => e.method.toUpperCase()));
+    if (present.has("GRPC") || present.has("RPC")) base.push("GRPC");
+    if (present.has("WS")) base.push("WS");
+    return base;
+  }, [endpoints]);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+    <div className="api-ref-container">
+      <style>{API_REF_RESPONSIVE_CSS}</style>
       {/* Top Filter Bar (only shown when > 2 endpoints) */}
       {endpoints.length > 2 && (
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <div style={{ position: "relative", flex: 1, minWidth: 220 }}>
+          <div style={{ position: "relative", flex: 1, minWidth: 200 }}>
             <Search size={14} style={{ position: "absolute", left: 10, top: 10, color: "var(--text-faint)" }} />
             <input
               className="search-input"
@@ -834,7 +1032,7 @@ export function ApiReferenceView({
             />
           </div>
           <div className="pill-group">
-            {["ALL", "GET", "POST", "PUT", "PATCH", "DELETE", "WS"].map((m) => (
+            {methodPills.map((m) => (
               <button
                 key={m}
                 className={`icon-btn ${methodFilter === m ? "active" : ""}`}
@@ -844,7 +1042,7 @@ export function ApiReferenceView({
               </button>
             ))}
           </div>
-          {triagedCount > 0 && businessCount > 0 && (
+          {!stakeholderMode && triagedCount > 0 && businessCount > 0 && (
             <button
               className={`secondary-btn ${showTriaged ? "active" : ""}`}
               style={{ fontSize: 11.5, padding: "6px 10px" }}
@@ -857,15 +1055,8 @@ export function ApiReferenceView({
         </div>
       )}
 
-      {/* 3-Pane Modern API Reference Layout */}
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: endpoints.length > 1 ? "256px minmax(0, 1fr) 360px" : "minmax(0, 1fr) 380px",
-          gap: 16,
-          alignItems: "start",
-        }}
-      >
+      {/* Responsive 3-Pane / 2-Column Master-Detail API Reference Layout */}
+      <div className={`api-ref-layout ${endpoints.length > 1 ? "" : "single"}`}>
         {/* Pane 1: Left Sticky Endpoint Navigation Rail */}
         {endpoints.length > 1 && (
           <div
@@ -877,6 +1068,7 @@ export function ApiReferenceView({
               overflowY: "auto",
               position: "sticky",
               top: 12,
+              minWidth: 0,
             }}
           >
             {grouped.map(([group, items]) => (
@@ -891,9 +1083,10 @@ export function ApiReferenceView({
                     padding: "4px 8px",
                     display: "flex",
                     justifyContent: "space-between",
+                    gap: 8,
                   }}
                 >
-                  <span>{group}</span>
+                  <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{group}</span>
                   <span>{items.length}</span>
                 </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
@@ -915,6 +1108,7 @@ export function ApiReferenceView({
                           display: "flex",
                           alignItems: "center",
                           gap: 7,
+                          minWidth: 0,
                         }}
                       >
                         <span
@@ -928,6 +1122,7 @@ export function ApiReferenceView({
                             textAlign: "center",
                             background: emc.bg,
                             color: emc.fg,
+                            flexShrink: 0,
                           }}
                         >
                           {ep.method}
@@ -942,6 +1137,7 @@ export function ApiReferenceView({
                             overflow: "hidden",
                             textOverflow: "ellipsis",
                             flex: 1,
+                            minWidth: 0,
                           }}
                           title={ep.path}
                         >
@@ -959,120 +1155,156 @@ export function ApiReferenceView({
           </div>
         )}
 
-        {/* Pane 2: Center Endpoint Specification */}
+        {/* Right Detail Stage: Spec + Code Examples (2-col on >= 1180px, cleanly stacked below 1180px) */}
         {activeEndpoint && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 14, minWidth: 0 }}>
-            <div className="section-card" style={{ padding: 18 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
-                <span className="badge">{activeEndpoint.group}</span>
-                {activeEndpoint.auth && (
-                  <span className="badge indigo"><Lock size={11} /> {activeEndpoint.auth}</span>
-                )}
-                <span className="badge">{activeEndpoint.knownFrom}</span>
-                {activeEndpoint.triageDisposition && (
-                  <span className="badge amber">{activeEndpoint.triageDisposition}</span>
-                )}
-                {(() => {
-                  const matchedHandler = handlerByTrigger.get(activeEndpoint.id);
-                  if (!matchedHandler || !onOpenHandler) return null;
-                  return (
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      style={{ fontSize: 11.5, padding: "3px 9px", marginLeft: "auto" }}
-                      onClick={() => onOpenHandler(matchedHandler.id)}
+          <div className="api-ref-main">
+            {/* Pane 2: Endpoint Specification */}
+            <div className="api-ref-spec">
+              <div className="section-card" style={{ padding: 18, minWidth: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+                  <span className="badge">{activeEndpoint.group}</span>
+                  {activeEndpoint.auth && (
+                    <span className="badge indigo"><Lock size={11} /> {activeEndpoint.auth}</span>
+                  )}
+                  {!stakeholderMode && activeEndpoint.knownFrom && activeEndpoint.knownFrom !== "implementation" && (
+                    <span className="badge">{activeEndpoint.knownFrom}</span>
+                  )}
+                  {activeEndpoint.hasPlanChange && (
+                    <span className="badge emerald">Changed in Capability</span>
+                  )}
+                  {!stakeholderMode && activeEndpoint.triageDisposition && (
+                    <span className="badge amber">{activeEndpoint.triageDisposition}</span>
+                  )}
+                  {(() => {
+                    const matchedHandler = handlerByTrigger.get(activeEndpoint.id);
+                    if (!matchedHandler || !onOpenHandler) return null;
+                    return (
+                      <button
+                        type="button"
+                        className="secondary-btn"
+                        style={{ fontSize: 11.5, padding: "3px 9px", marginLeft: "auto" }}
+                        onClick={() => onOpenHandler(matchedHandler.id)}
+                      >
+                        Inspect Logic ({matchedHandler.steps.length} steps) →
+                      </button>
+                    );
+                  })()}
+                  {activeEndpoint.docUrl && (
+                    <a href={activeEndpoint.docUrl} target="_blank" rel="noreferrer" className="entity-link neutral">
+                      External Docs <ExternalLink size={11} />
+                    </a>
+                  )}
+                </div>
+
+                <h2 style={{ margin: "0 0 8px 0", fontSize: 19, fontWeight: 800, letterSpacing: "-0.02em", overflowWrap: "break-word" }}>
+                  {activeEndpoint.title}
+                </h2>
+
+                {/* Copyable URL / RPC Bar */}
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: 10,
+                    background: "var(--bg)",
+                    border: "1px solid var(--border-strong)",
+                    borderRadius: 8,
+                    padding: "8px 12px",
+                    marginBottom: activeEndpoint.description ? 12 : 0,
+                    minWidth: 0,
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0, flex: 1 }}>
+                    <span
+                      className="mono"
+                      style={{
+                        fontWeight: 800,
+                        fontSize: 11.5,
+                        padding: "3px 8px",
+                        borderRadius: 5,
+                        background: mc.bg,
+                        color: mc.fg,
+                        flexShrink: 0,
+                      }}
                     >
-                      Inspect Logic ({matchedHandler.steps.length} steps) →
-                    </button>
-                  );
-                })()}
-                {activeEndpoint.docUrl && (
-                  <a href={activeEndpoint.docUrl} target="_blank" rel="noreferrer" className="entity-link neutral">
-                    External Docs <ExternalLink size={11} />
-                  </a>
+                      {activeEndpoint.method}
+                    </span>
+                    <span className="mono" style={{ fontSize: 13, fontWeight: 600, color: "var(--text)", overflowWrap: "break-word", wordBreak: "break-word", minWidth: 0 }}>
+                      {activeEndpoint.path}
+                    </span>
+                  </div>
+                  <button
+                    className="icon-btn"
+                    style={{ flexShrink: 0 }}
+                    onClick={() => copyText("url", `${activeEndpoint.method} ${activeEndpoint.path}`)}
+                    title="Copy method & path"
+                  >
+                    {copiedKey === "url" ? <Check size={13} color="#059669" /> : <Copy size={13} />}
+                  </button>
+                </div>
+
+                {activeEndpoint.description && activeEndpoint.description !== activeEndpoint.title && (
+                  <p style={{ margin: 0, fontSize: 13.5, color: "var(--text-muted)", lineHeight: 1.55 }}>
+                    {activeEndpoint.description}
+                  </p>
                 )}
               </div>
 
-              <h2 style={{ margin: "0 0 8px 0", fontSize: 20, fontWeight: 800, letterSpacing: "-0.02em" }}>
-                {activeEndpoint.title}
-              </h2>
+              {/* Parameters & Headers */}
+              {activeEndpoint.parameters.length > 0 && (
+                <div className="section-card" style={{ padding: 0, overflow: "hidden" }}>
+                  <div style={{ padding: "10px 14px", background: "var(--bg)", borderBottom: "1px solid var(--border)" }}>
+                    <span className="section-title" style={{ margin: 0 }}>
+                      Parameters &amp; Headers ({activeEndpoint.parameters.length})
+                    </span>
+                  </div>
+                  {activeEndpoint.parameters.map((p) => (
+                    <div key={`${p.in}:${p.name}`} style={{ padding: "10px 14px", borderBottom: "1px solid var(--border)" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                        <span className="mono" style={{ fontWeight: 700, fontSize: 12.5 }}>{p.name}</span>
+                        <span className="badge">{p.in}</span>
+                        <span className="mono" style={{ fontSize: 11.5, color: "var(--accent)", background: "var(--accent-soft)", padding: "1px 6px", borderRadius: 4 }}>
+                          {p.type}
+                        </span>
+                        {p.required && (
+                          <span style={{ fontSize: 10.5, fontWeight: 700, color: "var(--rose)", textTransform: "uppercase" }}>required</span>
+                        )}
+                      </div>
+                      {p.description && <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>{p.description}</div>}
+                    </div>
+                  ))}
+                </div>
+              )}
 
-              {/* Copyable URL Bar */}
-              <div
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "space-between",
-                  gap: 10,
-                  background: "var(--bg)",
-                  border: "1px solid var(--border-strong)",
-                  borderRadius: 8,
-                  padding: "8px 12px",
-                  marginBottom: activeEndpoint.description ? 12 : 0,
-                }}
-              >
-                <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
-                  <span
-                    className="mono"
+              {/* Request Body */}
+              {activeEndpoint.requestBody && (
+                <div className="section-card" style={{ padding: 0, overflow: "hidden" }}>
+                  <div
                     style={{
-                      fontWeight: 800,
-                      fontSize: 11.5,
-                      padding: "3px 8px",
-                      borderRadius: 5,
-                      background: mc.bg,
-                      color: mc.fg,
+                      padding: "10px 14px",
+                      background: "var(--bg)",
+                      borderBottom: "1px solid var(--border)",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
                     }}
                   >
-                    {activeEndpoint.method}
-                  </span>
-                  <span className="mono" style={{ fontSize: 13, fontWeight: 600, color: "var(--text)", overflowWrap: "anywhere" }}>
-                    {activeEndpoint.path}
-                  </span>
-                </div>
-                <button
-                  className="icon-btn"
-                  onClick={() => copyText("url", `${activeEndpoint.method} ${activeEndpoint.path}`)}
-                  title="Copy method & path"
-                >
-                  {copiedKey === "url" ? <Check size={13} color="#059669" /> : <Copy size={13} />}
-                </button>
-              </div>
-
-              {activeEndpoint.description && activeEndpoint.description !== activeEndpoint.title && (
-                <p style={{ margin: 0, fontSize: 13.5, color: "var(--text-muted)", lineHeight: 1.55 }}>
-                  {activeEndpoint.description}
-                </p>
-              )}
-            </div>
-
-            {/* Parameters & Headers */}
-            {activeEndpoint.parameters.length > 0 && (
-              <div className="section-card" style={{ padding: 0, overflow: "hidden" }}>
-                <div style={{ padding: "10px 14px", background: "var(--bg)", borderBottom: "1px solid var(--border)" }}>
-                  <span className="section-title" style={{ margin: 0 }}>
-                    Parameters &amp; Headers ({activeEndpoint.parameters.length})
-                  </span>
-                </div>
-                {activeEndpoint.parameters.map((p) => (
-                  <div key={`${p.in}:${p.name}`} style={{ padding: "10px 14px", borderBottom: "1px solid var(--border)" }}>
-                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                      <span className="mono" style={{ fontWeight: 700, fontSize: 12.5 }}>{p.name}</span>
-                      <span className="badge">{p.in}</span>
-                      <span className="mono" style={{ fontSize: 11.5, color: "var(--accent)", background: "var(--accent-soft)", padding: "1px 6px", borderRadius: 4 }}>
-                        {p.type}
-                      </span>
-                      {p.required && (
-                        <span style={{ fontSize: 10.5, fontWeight: 700, color: "var(--rose)", textTransform: "uppercase" }}>required</span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <span className="section-title" style={{ margin: 0 }}>Request Body</span>
+                      {activeEndpoint.requestBody.required && (
+                        <span style={{ fontSize: 10.5, fontWeight: 700, color: "#be123c", textTransform: "uppercase" }}>required</span>
                       )}
                     </div>
-                    {p.description && <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 4 }}>{p.description}</div>}
+                    <span className="mono" style={{ fontSize: 11, color: "var(--text-faint)" }}>
+                      {activeEndpoint.requestBody.contentType}
+                    </span>
                   </div>
-                ))}
-              </div>
-            )}
+                  <FieldTable fields={activeEndpoint.requestBody.fields} emptyText="JSON payload (no top-level properties documented)." />
+                </div>
+              )}
 
-            {/* Request Body */}
-            {activeEndpoint.requestBody && (
+              {/* Responses (Status-Code Tabs) */}
               <div className="section-card" style={{ padding: 0, overflow: "hidden" }}>
                 <div
                   style={{
@@ -1082,116 +1314,52 @@ export function ApiReferenceView({
                     display: "flex",
                     justifyContent: "space-between",
                     alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 8,
                   }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                    <span className="section-title" style={{ margin: 0 }}>Request Body</span>
-                    {activeEndpoint.requestBody.required && (
-                      <span style={{ fontSize: 10.5, fontWeight: 700, color: "#be123c", textTransform: "uppercase" }}>required</span>
-                    )}
+                  <span className="section-title" style={{ margin: 0 }}>Responses</span>
+                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                    {activeEndpoint.responses.map((r, idx) => (
+                      <button
+                        key={`${r.status}-${idx}`}
+                        onClick={() => setRespTab(idx)}
+                        className={`badge ${idx === respTab ? statusPillColor(r.status) : ""}`}
+                        style={{
+                          cursor: "pointer",
+                          border: idx === respTab ? "1.5px solid currentColor" : "1px solid var(--border)",
+                          padding: "3px 9px",
+                        }}
+                      >
+                        {r.status} · {r.description}
+                      </button>
+                    ))}
                   </div>
-                  <span className="mono" style={{ fontSize: 11, color: "var(--text-faint)" }}>
-                    {activeEndpoint.requestBody.contentType}
-                  </span>
                 </div>
-                <FieldTable fields={activeEndpoint.requestBody.fields} emptyText="JSON payload (no top-level properties documented)." />
+                {activeResp && (
+                  <>
+                    {activeResp.contentType && (
+                      <div style={{ padding: "6px 14px", fontSize: 11, color: "var(--text-faint)", borderBottom: "1px solid var(--border)" }} className="mono">
+                        Content-Type: {activeResp.contentType}
+                        {activeResp.schemaId ? ` · ${activeResp.schemaId}` : ""}
+                      </div>
+                    )}
+                    <FieldTable
+                      fields={activeResp.fields}
+                      emptyText={
+                        activeIsGrpc
+                          ? `Returns ${activeResp.description} response payload.`
+                          : `Returns HTTP ${activeResp.status} (${activeResp.description}) with no body fields documented.`
+                      }
+                    />
+                  </>
+                )}
               </div>
-            )}
-
-            {/* Responses (Status-Code Tabs) */}
-            <div className="section-card" style={{ padding: 0, overflow: "hidden" }}>
-              <div
-                style={{
-                  padding: "10px 14px",
-                  background: "var(--bg)",
-                  borderBottom: "1px solid var(--border)",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  flexWrap: "wrap",
-                  gap: 8,
-                }}
-              >
-                <span className="section-title" style={{ margin: 0 }}>Responses</span>
-                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  {activeEndpoint.responses.map((r, idx) => (
-                    <button
-                      key={`${r.status}-${idx}`}
-                      onClick={() => setRespTab(idx)}
-                      className={`badge ${idx === respTab ? statusPillColor(r.status) : ""}`}
-                      style={{
-                        cursor: "pointer",
-                        border: idx === respTab ? "1.5px solid currentColor" : "1px solid var(--border)",
-                        padding: "3px 9px",
-                      }}
-                    >
-                      {r.status} · {r.description}
-                    </button>
-                  ))}
-                </div>
-              </div>
-              {activeResp && (
-                <>
-                  {activeResp.contentType && (
-                    <div style={{ padding: "6px 14px", fontSize: 11, color: "var(--text-faint)", borderBottom: "1px solid var(--border)" }} className="mono">
-                      Content-Type: {activeResp.contentType}
-                      {activeResp.schemaId ? ` · ${activeResp.schemaId}` : ""}
-                    </div>
-                  )}
-                  <FieldTable
-                    fields={activeResp.fields}
-                    emptyText={`Returns HTTP ${activeResp.status} (${activeResp.description}) with no body fields documented.`}
-                  />
-                </>
-              )}
-            </div>
-          </div>
-        )}
-
-        {/* Pane 3: Right Sticky Dark Code & Payload Examples (Stripe / Scalar signature!) */}
-        {activeEndpoint && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 12, position: "sticky", top: 12 }}>
-            {/* cURL Request */}
-            <div style={{ background: "#0f172a", color: "#e2e8f0", borderRadius: 10, overflow: "hidden", border: "1px solid #1e293b" }}>
-              <div
-                style={{
-                  padding: "8px 12px",
-                  background: "#1e293b",
-                  display: "flex",
-                  justifyContent: "space-between",
-                  alignItems: "center",
-                  fontSize: 11,
-                  fontWeight: 700,
-                  color: "#94a3b8",
-                  letterSpacing: "0.04em",
-                  textTransform: "uppercase",
-                }}
-              >
-                <span>cURL Request</span>
-                <button
-                  onClick={() => copyText("curl", buildCurlExample(activeEndpoint))}
-                  style={{
-                    border: "none",
-                    background: "transparent",
-                    color: "#cbd5e1",
-                    cursor: "pointer",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: 4,
-                    fontSize: 11,
-                  }}
-                >
-                  {copiedKey === "curl" ? <Check size={12} color="#34d399" /> : <Copy size={12} />}
-                  {copiedKey === "curl" ? "Copied" : "Copy"}
-                </button>
-              </div>
-              <pre className="mono" style={{ margin: 0, padding: 12, fontSize: 11.5, lineHeight: 1.55, overflowX: "auto", color: "#e2e8f0" }}>
-                {buildCurlExample(activeEndpoint)}
-              </pre>
             </div>
 
-            {/* Sample JSON Response */}
-            {activeResp && (
+            {/* Pane 3: Dark Code & Payload Examples (Sticky on >= 1180px, stacked below < 1180px) */}
+            <div className="api-ref-code">
+              {/* cURL / grpcurl Request */}
               <div style={{ background: "#0f172a", color: "#e2e8f0", borderRadius: 10, overflow: "hidden", border: "1px solid #1e293b" }}>
                 <div
                   style={{
@@ -1203,16 +1371,13 @@ export function ApiReferenceView({
                     fontSize: 11,
                     fontWeight: 700,
                     color: "#94a3b8",
+                    letterSpacing: "0.04em",
+                    textTransform: "uppercase",
                   }}
                 >
-                  <span>
-                    RESPONSE EXAMPLE ·{" "}
-                    <span style={{ color: activeResp.status.startsWith("2") ? "#34d399" : "#fbbf24" }}>
-                      {activeResp.status} {activeResp.description}
-                    </span>
-                  </span>
+                  <span>{activeIsGrpc ? "gRPC Request (grpcurl)" : "cURL Request"}</span>
                   <button
-                    onClick={() => copyText("resp", buildSampleJson(activeResp.fields))}
+                    onClick={() => copyText("curl", buildCurlExample(activeEndpoint))}
                     style={{
                       border: "none",
                       background: "transparent",
@@ -1224,15 +1389,59 @@ export function ApiReferenceView({
                       fontSize: 11,
                     }}
                   >
-                    {copiedKey === "resp" ? <Check size={12} color="#34d399" /> : <Copy size={12} />}
-                    {copiedKey === "resp" ? "Copied" : "Copy"}
+                    {copiedKey === "curl" ? <Check size={12} color="#34d399" /> : <Copy size={12} />}
+                    {copiedKey === "curl" ? "Copied" : "Copy"}
                   </button>
                 </div>
-                <pre className="mono" style={{ margin: 0, padding: 12, fontSize: 11.5, lineHeight: 1.55, overflowX: "auto", color: "#a5f3fc" }}>
-                  {buildSampleJson(activeResp.fields)}
+                <pre className="mono" style={{ margin: 0, padding: 12, fontSize: 11.5, lineHeight: 1.55, overflowX: "auto", color: "#e2e8f0" }}>
+                  {buildCurlExample(activeEndpoint)}
                 </pre>
               </div>
-            )}
+
+              {/* Sample JSON Response */}
+              {activeResp && (
+                <div style={{ background: "#0f172a", color: "#e2e8f0", borderRadius: 10, overflow: "hidden", border: "1px solid #1e293b" }}>
+                  <div
+                    style={{
+                      padding: "8px 12px",
+                      background: "#1e293b",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      fontSize: 11,
+                      fontWeight: 700,
+                      color: "#94a3b8",
+                    }}
+                  >
+                    <span>
+                      RESPONSE EXAMPLE ·{" "}
+                      <span style={{ color: activeResp.status.startsWith("2") ? "#34d399" : "#fbbf24" }}>
+                        {activeResp.status} {activeResp.description}
+                      </span>
+                    </span>
+                    <button
+                      onClick={() => copyText("resp", buildSampleJson(activeResp.fields))}
+                      style={{
+                        border: "none",
+                        background: "transparent",
+                        color: "#cbd5e1",
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: 4,
+                        fontSize: 11,
+                      }}
+                    >
+                      {copiedKey === "resp" ? <Check size={12} color="#34d399" /> : <Copy size={12} />}
+                      {copiedKey === "resp" ? "Copied" : "Copy"}
+                    </button>
+                  </div>
+                  <pre className="mono" style={{ margin: 0, padding: 12, fontSize: 11.5, lineHeight: 1.55, overflowX: "auto", color: "#a5f3fc" }}>
+                    {buildSampleJson(activeResp.fields)}
+                  </pre>
+                </div>
+              )}
+            </div>
           </div>
         )}
       </div>

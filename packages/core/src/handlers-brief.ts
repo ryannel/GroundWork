@@ -31,6 +31,13 @@ import {
   normalizePathForMatch,
 } from "./completeness.js";
 import { resolveComponentEvidence } from "./orientation.js";
+import {
+  humanizeIdentifier,
+  humanizeScreenName,
+  synthesizeEndpointSummary,
+  synthesizeJobSummary,
+  synthesizeSubscriptionSummary,
+} from "./plain-english.js";
 import { buildStepGraph } from "./step-graph.js";
 
 export type TriggerKind = "http" | "websocket" | "subscription" | "job" | "interaction" | "screen";
@@ -473,17 +480,18 @@ export function scaffoldComponentHandlers(
     for (const sub of comp.contracts.subscriptions ?? []) {
       const slug = sub.id.split("/").pop() ?? sub.id;
       usedSubSlugs.add(slug);
-      triggerMeta.set(sub.id, { summary: `Handles ${sub.message} subscription events.`, slug });
+      triggerMeta.set(sub.id, { summary: synthesizeSubscriptionSummary(sub.message), slug });
     }
     for (const job of comp.contracts.jobs ?? []) {
       const slug = job.id.split("/").pop() ?? job.id;
       usedJobSlugs.add(slug);
-      triggerMeta.set(job.id, { summary: `Executes scheduled/worker job ${job.id}.`, slug });
+      triggerMeta.set(job.id, { summary: synthesizeJobSummary(job.name ?? job.trigger ?? job.id), slug });
     }
     for (const scr of comp.screens.screens ?? []) {
       const slug = scr.id.split("/").pop() ?? scr.id;
       usedScreenSlugs.add(slug);
-      triggerMeta.set(scr.id, { summary: `Handles interactions and data loading for ${scr.name ?? scr.route ?? scr.id}.`, path: scr.route, slug });
+      const scrName = scr.name ?? (scr.route ? humanizeScreenName(scr.route) : humanizeIdentifier(scr.id));
+      triggerMeta.set(scr.id, { summary: `Loads data and handles user interactions on the ${scrName} screen.`, path: scr.route, slug });
     }
 
     // 1. Deterministically promote unmodeled scanned triggers into contracts.yaml / screens.yaml
@@ -503,7 +511,12 @@ export function scaffoldComponentHandlers(
         const routePath = u.path ?? "/";
         const slug = uniqueSlug(slugifyId(`${method}-${routePath}`, "route"), usedEndpointSlugs);
         const canonicalId = `endpoint:${comp.slug}/${slug}`;
-        const summary = u.summary ?? `Handles ${method} ${routePath}.`;
+        const summary = synthesizeEndpointSummary({
+          scannedSummary: u.summary,
+          method,
+          path: routePath,
+          symbol: u.symbol,
+        });
         const impliedSurface = `route:${method}:${routePath}`;
         newRestEntries.push({
           id: slug,
@@ -530,7 +543,12 @@ export function scaffoldComponentHandlers(
         const wsPath = u.path ?? "/ws";
         const slug = uniqueSlug(slugifyId(`ws-${wsPath}`, "ws-channel"), usedEndpointSlugs);
         const canonicalId = `endpoint:${comp.slug}/${slug}`;
-        const summary = u.summary ?? `WebSocket channel ${wsPath}.`;
+        const summary = synthesizeEndpointSummary({
+          scannedSummary: u.summary,
+          method: "WS",
+          path: wsPath,
+          symbol: u.symbol,
+        });
         newWsEntries.push({
           id: slug,
           method: "ANY",
@@ -555,7 +573,7 @@ export function scaffoldComponentHandlers(
         const route = u.path ?? (u.surface_id.startsWith("screen:") ? u.surface_id.slice("screen:".length) : "/");
         const slug = uniqueSlug(slugifyId(route === "/" ? "home" : route, "screen"), usedScreenSlugs);
         const canonicalId = `screen:${comp.slug}/${slug}`;
-        const name = route === "/" ? "Home" : route.split("/").filter(Boolean).map((s) => s.replace(/^\{|\}$/g, "")).join(" / ");
+        const name = humanizeScreenName(route, u.summary);
         newScreens.push({
           id: slug,
           name,
@@ -564,7 +582,7 @@ export function scaffoldComponentHandlers(
           surface: u.surface_id,
           cites: [cite],
         });
-        triggerMeta.set(canonicalId, { summary: `Handles interactions and data loading for ${name}.`, path: route, slug });
+        triggerMeta.set(canonicalId, { summary: `Loads data and handles user interactions on the ${name} screen.`, path: route, slug });
         promotedTriggers.push({
           id: canonicalId,
           kind: "screen",
@@ -580,16 +598,17 @@ export function scaffoldComponentHandlers(
         const rawLabel = u.surface_id.replace(/^job:/, "").split("@")[0] ?? u.surface_id;
         const slug = uniqueSlug(slugifyId(rawLabel, "job"), usedJobSlugs);
         const canonicalId = `job:${comp.slug}/${slug}`;
+        const jobSummary = synthesizeJobSummary(u.symbol ?? rawLabel, u.summary);
         newJobs.push({
           id: slug,
-          ...(u.symbol ? { name: u.symbol } : { name: rawLabel }),
+          name: humanizeIdentifier(u.symbol ?? rawLabel),
           trigger: rawLabel,
           ...(u.cron ? { cron: u.cron } : {}),
           ...(u.every ? { every: u.every } : {}),
           surface: u.surface_id,
           cites: [cite],
         });
-        triggerMeta.set(canonicalId, { summary: `Executes background job ${rawLabel}.`, slug });
+        triggerMeta.set(canonicalId, { summary: jobSummary, slug });
         promotedTriggers.push({
           id: canonicalId,
           kind: "job",
@@ -605,13 +624,14 @@ export function scaffoldComponentHandlers(
         const rawMsg = u.surface_id.replace(/^subscription:/, "");
         const slug = uniqueSlug(slugifyId(rawMsg, "subscription"), usedSubSlugs);
         const canonicalId = `subscription:${comp.slug}/${slug}`;
+        const subSummary = synthesizeSubscriptionSummary(rawMsg, u.summary);
         newSubs.push({
           id: slug,
           message: rawMsg,
           surface: u.surface_id,
           cites: [cite],
         });
-        triggerMeta.set(canonicalId, { summary: `Handles ${rawMsg} subscription events.`, slug });
+        triggerMeta.set(canonicalId, { summary: subSummary, slug });
         promotedTriggers.push({
           id: canonicalId,
           kind: "subscription",

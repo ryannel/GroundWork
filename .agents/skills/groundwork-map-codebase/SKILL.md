@@ -31,10 +31,11 @@ For each component listed by `orient list --missing`:
 - Spawn parallel workers (or process one by one) using the **`groundwork-orient-component`** skill.
 - Each worker runs `groundwork orient brief <component-id> --workspace <ws> [--project <id>] --json`, reads the top 3–5 highest-LOC/entry source files, writes `<component-dir>/orientation.yaml`, and fixes any mechanical `does` in `component.yaml`.
 
-### 4. Post-parallel coherence pass
-After all workers finish, review the generated `does`, `invariants`, and `orientation.yaml` summaries side by side across the workspace:
+### 4. Post-parallel coherence & plain-English pass
+After all workers finish, review the generated `system.purpose`, `component.does`, `invariants`, `store.notes`, `topic.messages[].summary`, and `orientation.yaml` summaries side by side across the workspace:
+- Write every `system.purpose` and `component.does` in **plain English for a first-time viewer** who has never opened the codebase. Never leave mechanical crate boilerplate (e.g. `Rust crate (...) — N engine deps`) or scraped SPDX/Copyright license headers in any description.
+- Ensure `store.notes` explains what domain data the database/cache holds in plain English, and every `topic.messages[]` entry has a human-readable `name` and plain-English `summary` (never raw `message:...` IDs or `Subscribed channel ...` stubs).
 - Ensure consistent domain terminology across sibling components (e.g., where `*-model` pure CPU crates end and GPU/runtime crates begin).
-- Verify no component retains a mechanical template `does` (e.g. `Rust crate (...) — N engine deps`).
 - Ensure traps are distinct, non-obvious, and cited — never generic advice.
 
 ### 5. Deterministic sync & closure (Zero-LLM first, then LLM enrichment)

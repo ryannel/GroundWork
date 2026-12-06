@@ -1,4 +1,8 @@
-import { connectionDiagnostics } from "./connection-diagnostics.js";
+import {
+  connectionDiagnostics,
+  isGeneratedClientSdkPath,
+  isNonProductionPath,
+} from "./connection-diagnostics.js";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "node:zlib";
@@ -37,6 +41,7 @@ import { readGitPin, resolveSubmodule } from "./git-pin.js";
 import { extractHeuristicSurfaces } from "./heuristics.js";
 import { detectPackageRoots, walkFiles } from "./package-roots.js";
 import { buildScreenBlueprints } from "./screens.js";
+import { extractLeadingDocSummary } from "./doc-extract.js";
 import { buildStructureEvidence } from "./structure.js";
 import { ensureTreeSitterLanguages } from "./tree-sitter.js";
 
@@ -281,6 +286,7 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
     initialSurfaces,
     readFileCached,
     (pkg, file) => {
+      if (isNonProductionPath(file) || isGeneratedClientSdkPath(file)) return;
       const files = partialFiles.get(pkg) ?? [];
       files.push(file);
       partialFiles.set(pkg, files);
@@ -298,23 +304,139 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
       (span) => span.file === s.file && (line === undefined || (line >= span.startLine && line <= span.endLine)),
     );
   };
-  const mergedSurfaces = [
-    ...initialSurfaces.filter((s) => !isCoveredByResolvedWrapper(s)),
-    ...propagatedOutbounds,
+  const isNonProdFilteredSurface = (s: SurfaceRecord): boolean => {
+    const norm = s.file.replace(/\\/g, "/");
+    if (s.kind === "outbound_call" && (isNonProductionPath(norm) || isGeneratedClientSdkPath(norm))) {
+      return true;
+    }
+    if (
+      s.kind === "table" &&
+      s.denominator === "source_heuristic" &&
+      (/(?:^|\/)(?:testutils|testfixtures)(?:\/|$)/i.test(norm) || /(?:^|\/).*testsetup.*\.go$/i.test(norm))
+    ) {
+      return true;
+    }
+    return false;
+  };
+  const rawMergedSurfaces = [
+    ...initialSurfaces.filter((s) => !isCoveredByResolvedWrapper(s) && !isNonProdFilteredSurface(s)),
+    ...propagatedOutbounds.filter((s) => !isNonProdFilteredSurface(s)),
   ];
-  const attributed = mergedSurfaces.map((s) => {
+  // Cross-extractor table hygiene: drop generic DB handles, EF Core *EntityTypeConfiguration classes,
+  // and C# *Entity pseudo-table duplicates when a matching SQL table exists (e.g. OrderEntity vs order).
+  const canonicalTableNorms = new Set<string>();
+  const normSqlTable = (name: string) => name.toLowerCase().replace(/^[^.]+\./, "").replace(/[^a-z0-9]/g, "");
+  for (const s of rawMergedSurfaces) {
+    if (s.kind !== "table") continue;
+    const raw = String(s.details?.table ?? s.surface_id.replace(/^table:/, ""));
+    if (!/Entity$/i.test(raw) && !/EntityTypeConfiguration$/i.test(raw) && !/^(?:postgres-db|sql-db)$/i.test(raw)) {
+      const n = normSqlTable(raw);
+      canonicalTableNorms.add(n);
+      if (n.endsWith("s") && n.length > 3) canonicalTableNorms.add(n.slice(0, -1));
+    }
+  }
+  const mergedSurfaces = rawMergedSurfaces.filter((s) => {
+    if (s.kind !== "table") return true;
+    const raw = String(s.details?.table ?? s.surface_id.replace(/^table:/, ""));
+    if (/^(?:postgres-db|sql-db)$/i.test(raw)) return false;
+    if (/EntityTypeConfiguration$/i.test(raw) || (s.symbol && /EntityTypeConfiguration$/i.test(s.symbol))) {
+      return false;
+    }
+    if (/Entity$/i.test(raw) && raw.length > 6) {
+      const stem = normSqlTable(raw.replace(/Entity$/i, ""));
+      if (canonicalTableNorms.has(stem)) return false;
+    }
+    return true;
+  });
+  const DOC_SUMMARY_KINDS = new Set(["route", "job", "subscription", "topic"]);
+  const attributeSurface = (s: SurfaceRecord): SurfaceRecord => {
     const computed = deriveSurfaceKeyFromRecord(s);
     const role = apiObservationRole(s);
+    let docSummary: string | undefined;
+    if (
+      DOC_SUMMARY_KINDS.has(s.kind) &&
+      typeof s.details?.summary !== "string" &&
+      s.lines?.[0] &&
+      s.file
+    ) {
+      const content = readFileCached(path.join(absRepo, s.file));
+      if (content) {
+        docSummary = extractLeadingDocSummary(content, s.lines[0], s.file);
+      }
+    }
+    const nextDetails =
+      role || docSummary
+        ? {
+            ...s.details,
+            ...(role ? { api_role: role } : {}),
+            ...(docSummary ? { summary: docSummary } : {}),
+          }
+        : s.details;
     const withKey: SurfaceRecord = {
       ...s,
-      ...(role ? { details: { ...s.details, api_role: role } } : {}),
+      ...(nextDetails ? { details: nextDetails } : {}),
       surface_key: computed.surface_key,
       ...(computed.match_keys.length > 0 ? { match_keys: computed.match_keys } : {}),
     };
     if (withKey.repo_name) return withKey;
     const sm = resolveSubmodule(withKey.file, git.submodules);
     return { ...withKey, repo_name: sm ? sm.name : git.repo_name };
-  });
+  };
+  const attributed = mergedSurfaces.map(attributeSurface);
+
+  // Build screen blueprints before finalizing inventory so non-TS screens (e.g. Blazor .razor, Remix routes)
+  // are mirrored uniformly into inventory.surfaces for Sitemaps, sync, ScreensExplorer, and diagnostics.
+  const screens = buildScreenBlueprints(
+    absRepo,
+    allFiles,
+    git.repo_name,
+    git.commit,
+    scanned_at,
+    attributed,
+    callGraph,
+    readFileCached,
+  );
+  const existingScreenKeys = new Set<string>();
+  for (const s of attributed) {
+    if (s.kind !== "screen") continue;
+    existingScreenKeys.add(`${s.package_root}|${s.surface_id}`);
+    if (s.surface_key) existingScreenKeys.add(`${s.package_root}|${s.surface_key}`);
+    existingScreenKeys.add(`${s.package_root}|${s.file.replace(/\\/g, "/")}`);
+  }
+  for (const sb of screens.screens) {
+    const normFile = sb.file.replace(/\\/g, "/");
+    if (
+      existingScreenKeys.has(`${sb.package_root}|${sb.surface_id}`) ||
+      existingScreenKeys.has(`${sb.package_root}|${normFile}`)
+    ) {
+      continue;
+    }
+    const extractor = normFile.toLowerCase().endsWith(".razor")
+      ? "blazor-razor"
+      : sb.framework === "react-router"
+        ? "react-router-screen"
+        : `${sb.framework}-screen`;
+    const mirrored: SurfaceRecord = attributeSurface({
+      surface_id: sb.surface_id,
+      kind: "screen",
+      facet: "screens",
+      package_root: sb.package_root,
+      denominator: "source_heuristic",
+      extractor,
+      file: normFile,
+      lines: [1, 1],
+      details: {
+        route: sb.route,
+        title: sb.title,
+        framework: sb.framework,
+        rendering: sb.rendering,
+      },
+    });
+    attributed.push(mirrored);
+    existingScreenKeys.add(`${sb.package_root}|${sb.surface_id}`);
+    existingScreenKeys.add(`${sb.package_root}|${normFile}`);
+  }
+
   const surfaces = sortSurfaces(attributed);
   const cross_checks = crossCheckRoutes(surfaces);
 
@@ -349,20 +471,15 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
 
   const anchors = buildCiteAnchors(absRepo, git.repo_name, git.commit, surfaces, readFileCached);
   const structure = buildStructureEvidence(absRepo, allFiles, repository, readFileCached);
-  const screens = buildScreenBlueprints(
-    absRepo,
-    allFiles,
-    git.repo_name,
-    git.commit,
-    scanned_at,
-    surfaces,
-    callGraph,
-    readFileCached,
-  );
-  fileCache.clear();
 
   // Compute deterministic scan quality red-flag warnings (zero LLM)
-  issues.push(...connectionDiagnostics(package_roots, surfaces, structure.packages));
+  issues.push(
+    ...connectionDiagnostics(package_roots, surfaces, structure.packages, {
+      absRepo,
+      readFile: readFileCached,
+    }),
+  );
+  fileCache.clear();
   const warnings: string[] = [...treeSitterWarnings, ...issues.map(issue => `${issue.code} [${issue.file}] ${issue.message}`)];
   if (git.sparse_checkout) {
     warnings.push(
@@ -411,10 +528,27 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
     "go-azblob",
     "go-postgres",
     "go-sql",
+    "otel-collector-exporter",
   ]);
-  const relTableSurfaces = surfaces.filter(
-    (s) => s.kind === "table" && !NON_TABLE_EXTRACTORS.has(s.extractor),
-  );
+  const NON_RELATIONAL_STORE_KINDS = new Set([
+    "opensearch",
+    "elasticsearch",
+    "search",
+    "redis",
+    "valkey",
+    "mongodb",
+    "cosmosdb",
+    "dynamodb",
+    "blob",
+    "kv",
+    "cache",
+  ]);
+  const relTableSurfaces = surfaces.filter((s) => {
+    if (s.kind !== "table" || NON_TABLE_EXTRACTORS.has(s.extractor)) return false;
+    const storeKind = typeof s.details?.store_kind === "string" ? s.details.store_kind.toLowerCase() : undefined;
+    if (storeKind && NON_RELATIONAL_STORE_KINDS.has(storeKind)) return false;
+    return true;
+  });
   const emptyTables = relTableSurfaces.filter((s) => {
     if (s.details?.external_entity === true) return false;
     const colDefs = s.details?.column_defs;

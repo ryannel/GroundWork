@@ -674,3 +674,242 @@ it("distinguishes a disconnected service, a scheduled worker and an unreadable o
   expect(ledger.entries.filter(e => e.blocking).map(e => e.code)).toEqual(expect.arrayContaining(["missing_scan_inventory", "missing_scan_artifact"]));
   expect(ledger.entries.some(e => e.code === "no_observed_api_connections")).toBe(false);
 });
+
+describe("Dogfooding root-cause fixes (binding, screen widgets, non-prod filtering, diagnostics)", () => {
+  it("clears outbound:dynamic:* unmodeled_connection once concrete outbound call steps are modeled on the component", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-dyn-bind-"));
+    tmpDirs.push(ws);
+
+    writeFiles(ws, {
+      "workspace.yaml": `schema_version: 1\nid: dyn-demo\nname: Dyn Demo\nrepos:\n  shipping:\n    path: ./repos/shipping\n`,
+      "domains.yaml": `domains:\n  - id: domain:core\n    name: Core\n`,
+      "systems/core/system.yaml": `id: core\nname: Core\npurpose: Core\ndomain: domain:core\nmapped: true\nhomes:\n  shipping:\n    repo: shipping\n`,
+      "systems/core/components/quote/component.yaml": `id: quote\nname: Quote\nkind: service\ndepth: contract-only\ndoes: Calculates quotes.\n`,
+      "systems/core/components/quote/contracts.yaml": `interfaces:\n  - id: interface:quote/http\n    kind: rest\n    known_from: implementation\n    entries:\n      - id: endpoint:quote/get-quote\n        method: POST\n        path: /getquote\n`,
+      "systems/core/components/shipping/component.yaml": `id: shipping\nname: Shipping\nkind: service\ndepth: full\ndoes: Ships orders.\nhome: shipping\n`,
+      "systems/core/components/shipping/contracts.yaml": `interfaces:\n  - id: interface:shipping/http\n    kind: rest\n    known_from: implementation\n    entries:\n      - id: endpoint:shipping/get-quote\n        method: POST\n        path: /get-quote\n`,
+      "evidence/shipping/repository.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "shipping",
+        commit: "111aaaa",
+        branch: "main",
+        dirty: false,
+        scanned_at: "2026-12-05T00:00:00.000Z",
+        scanner_version: "0.6.1-gitops-wiring",
+        package_roots: [{ path: ".", name: "shipping", language: "rust", manifest: "Cargo.toml", frameworks: [], capabilities: { interfaces: "supported", stores: "unsupported", messages_published: "unsupported", messages_consumed: "unsupported", jobs: "unsupported", screens: "unsupported", outbound_calls: "supported" }, key_dependencies: [] }],
+      }),
+      "evidence/shipping/inventory.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "shipping",
+        commit: "111aaaa",
+        scanned_at: "2026-12-05T00:00:00.000Z",
+        summary: { total_surfaces: 1, by_kind: { outbound_call: 1 }, by_denominator: { declarative_spec: 0, source_heuristic: 1, infra_manifest: 0 }, by_package: { ".": 1 } },
+        surfaces: [
+          {
+            surface_id: "outbound:reqwest:src/quote.rs#L68",
+            surface_key: "outbound:dynamic:rust-reqwest:src/quote.rs#L68",
+            kind: "outbound_call",
+            facet: "outbound_calls",
+            package_root: ".",
+            denominator: "source_heuristic",
+            extractor: "rust-reqwest",
+            file: "src/quote.rs",
+            lines: [68, 68],
+            details: { method: "POST", dynamic: true },
+          },
+        ],
+        cross_checks: [],
+      }),
+    });
+
+    // Before modeling a concrete call step, outbound:dynamic:* is still unaccounted
+    const before = evaluateWorkspace(ws);
+    expect(before.ledger.entries.some((e) => e.code === "unmodeled_connection" && e.subject.component_id === "service:shipping")).toBe(true);
+
+    // After modeling a concrete call step in handlers.yaml, outbound:dynamic:* binds cleanly
+    writeFiles(ws, {
+      "systems/core/components/shipping/handlers.yaml": `handlers:\n  - id: handler:shipping/get-quote\n    trigger: endpoint:shipping/get-quote\n    summary: Calls quote service\n    steps:\n      - id: call-quote\n        call: endpoint:quote/get-quote\n`,
+    });
+    const after = evaluateWorkspace(ws);
+    expect(after.ledger.entries.some((e) => e.code === "unmodeled_connection" && e.subject.component_id === "service:shipping")).toBe(false);
+  });
+
+  it("avoids false screen_without_api_or_nav for embedded auth/docs widgets and child nav blocks", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-screen-widgets-"));
+    tmpDirs.push(ws);
+
+    writeFiles(ws, {
+      "workspace.yaml": `schema_version: 1\nid: widget-demo\nname: Widget Demo\nrepos:\n  web:\n    path: ./repos/web\n`,
+      "domains.yaml": `domains:\n  - id: domain:core\n    name: Core\n`,
+      "systems/core/system.yaml": `id: core\nname: Core\npurpose: Core\ndomain: domain:core\nmapped: true\nhomes:\n  web:\n    repo: web\n`,
+      "systems/core/components/web/component.yaml": `id: web\nname: Web\nkind: app\nform: web\ndepth: module-boundary\ndoes: Web app.\nhome: web\n`,
+      "evidence/web/repository.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "web",
+        commit: "222bbbb",
+        branch: "main",
+        dirty: false,
+        scanned_at: "2026-12-05T00:00:00.000Z",
+        scanner_version: "0.6.1-gitops-wiring",
+        package_roots: [{ path: ".", name: "web", language: "typescript", manifest: "package.json", frameworks: [], capabilities: { interfaces: "unsupported", stores: "unsupported", messages_published: "unsupported", messages_consumed: "unsupported", jobs: "unsupported", screens: "supported", outbound_calls: "supported" }, key_dependencies: [] }],
+      }),
+      "evidence/web/inventory.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "web",
+        commit: "222bbbb",
+        scanned_at: "2026-12-05T00:00:00.000Z",
+        summary: { total_surfaces: 0, by_kind: {}, by_denominator: { declarative_spec: 0, source_heuristic: 0, infra_manifest: 0 }, by_package: {} },
+        surfaces: [],
+        cross_checks: [],
+      }),
+      "evidence/web/screens.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "web",
+        commit: "222bbbb",
+        scanned_at: "2026-12-05T00:00:00.000Z",
+        screens: [
+          {
+            surface_id: "screen:/sign-in/{...sign-in}",
+            route: "/sign-in/{...sign-in}",
+            file: "app/(auth)/sign-in/[[...sign-in]]/page.tsx",
+            package_root: ".",
+            framework: "nextjs-app",
+            rendering: "client",
+            title: "Sign In",
+            blocks: [{ kind: "component", label: "SignIn", component: "SignIn", line: 5 }],
+            nav_links: [],
+            api_calls: [],
+            child_components: [{ name: "SignIn" }],
+          },
+          {
+            surface_id: "screen:/docs/{...slug}",
+            route: "/docs/{...slug}",
+            file: "app/docs/[[...slug]]/page.tsx",
+            package_root: ".",
+            framework: "nextjs-app",
+            rendering: "server",
+            title: "Docs",
+            blocks: [{ kind: "component", label: "DocsPage", component: "DocsPage", line: 10 }, { kind: "component", label: "MDX", component: "MDX", line: 12 }],
+            nav_links: [],
+            api_calls: [],
+            child_components: [],
+          },
+          {
+            surface_id: "screen:/blank",
+            route: "/blank",
+            file: "app/blank/page.tsx",
+            package_root: ".",
+            framework: "nextjs-app",
+            rendering: "server",
+            title: "Blank",
+            blocks: [{ kind: "header", label: "Hello", component: "h1", line: 3 }],
+            nav_links: [],
+            api_calls: [],
+            child_components: [],
+          },
+        ],
+      }),
+    });
+
+    const { ledger } = evaluateWorkspace(ws);
+    const screenGaps = ledger.entries.filter((e) => e.code === "screen_without_api_or_nav").map((e) => e.id);
+    expect(screenGaps).toEqual(["gap:screen_without_api_or_nav:app:web:/blank"]);
+  });
+
+  it("filters non-production paths and suppresses false no_observed_inbound_api / only_dynamic_api_calls diagnostics", async () => {
+    const { scanRepository } = await import("@groundwork/scanner");
+    const { connectionDiagnostics } = await import("../../scanner/src/connection-diagnostics.js");
+
+    // 1. Non-production paths (load-generator, testutils, examples, preview, generated OpenAPI SDK) emit no outbound_call or only_dynamic_api_calls
+    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-nonprod-scan-"));
+    tmpDirs.push(repoDir);
+    writeFiles(repoDir, {
+      "package.json": JSON.stringify({ name: "demo-app", scripts: { start: "node src/index.js" } }),
+      "src/index.js": 'export async function loadConfig() { return fetch("config.json"); }\n',
+      "load-generator/locustfile.py": 'import requests\ndef run(u): requests.get(u)\n',
+      "pkg/testutils/helper.go": 'package testutils\nimport "net/http"\nfunc ping(u string) { http.Get(u) }\n',
+      "examples/demo.ts": 'export function demo(url: string) { return fetch(url); }\n',
+      "preview/playground.tsx": 'export function play(url: string) { return fetch(url); }\n',
+      "providers/core/client/api/list.py": 'import httpx\ndef call(u): return httpx.get(u)\n',
+    });
+
+    const scanRes = await scanRepository(repoDir);
+    const nonProdOutbounds = scanRes.inventory.surfaces.filter(
+      (s) => s.kind === "outbound_call" && /(?:load-generator|testutils|examples|preview|providers\/core\/client\/api)/.test(s.file),
+    );
+    expect(nonProdOutbounds).toEqual([]);
+    const diagCodes = (scanRes.repository.diagnostics?.issues ?? []).map((i) => i.code);
+    expect(diagCodes).not.toContain("only_dynamic_api_calls");
+
+    // 2. UI client/host (Blazor screens > 0, MAUI, Expo) & background worker suppress no_observed_inbound_api
+    const diagIssues = connectionDiagnostics(
+      [
+        {
+          path: "src/WebApp",
+          name: "WebApp",
+          language: "csharp",
+          manifest: "src/WebApp/WebApp.csproj",
+          frameworks: [{ name: "aspnetcore", facet: "interfaces", support: "supported", source: "manifest" }],
+          capabilities: { interfaces: "supported", stores: "unsupported", messages_published: "unsupported", messages_consumed: "unsupported", jobs: "unsupported", screens: "supported", outbound_calls: "supported" },
+          key_dependencies: [],
+        },
+        {
+          path: "src/PaymentProcessor",
+          name: "PaymentProcessor",
+          language: "csharp",
+          manifest: "src/PaymentProcessor/PaymentProcessor.csproj",
+          frameworks: [{ name: "aspnetcore", facet: "interfaces", support: "supported", source: "manifest" }],
+          capabilities: { interfaces: "supported", stores: "unsupported", messages_published: "unsupported", messages_consumed: "supported", jobs: "unsupported", screens: "unsupported", outbound_calls: "unsupported" },
+          key_dependencies: [],
+        },
+        {
+          path: "src/MobileApp",
+          name: "MobileApp",
+          language: "typescript",
+          manifest: "src/MobileApp/package.json",
+          frameworks: [{ name: "express", facet: "interfaces", support: "supported", source: "manifest" }, { name: "expo", facet: "screens", support: "supported", source: "manifest" }],
+          capabilities: { interfaces: "supported", stores: "unsupported", messages_published: "unsupported", messages_consumed: "unsupported", jobs: "unsupported", screens: "supported", outbound_calls: "supported" },
+          key_dependencies: ["expo-router"],
+        },
+      ],
+      [
+        {
+          surface_id: "screen:/",
+          kind: "screen",
+          facet: "screens",
+          package_root: "src/WebApp",
+          denominator: "source_heuristic",
+          extractor: "blazor-razor",
+          file: "src/WebApp/Components/Pages/Catalog.razor",
+          details: { route: "/" },
+        },
+        {
+          surface_id: "sub:orders",
+          kind: "subscription",
+          facet: "messages_consumed",
+          package_root: "src/PaymentProcessor",
+          denominator: "source_heuristic",
+          extractor: "eventbus",
+          file: "src/PaymentProcessor/Program.cs",
+          details: { channel: "orders" },
+        },
+        {
+          surface_id: "outbound:dynamic:1",
+          kind: "outbound_call",
+          facet: "outbound_calls",
+          package_root: "src/MobileApp",
+          denominator: "source_heuristic",
+          extractor: "ts-fetch",
+          file: "src/MobileApp/api.ts",
+          details: { dynamic: true, path: "/v1/segments" },
+        },
+      ],
+      [
+        { package_root: "src/WebApp", name: "WebApp", language: "csharp", total_files: 12, source_files: 10, total_loc: 200, tier: "compact", tech_stack: [], entrypoints: [{ kind: "binary", name: "WebApp", path: "src/WebApp/Program.cs" }], modules: [] },
+        { package_root: "src/PaymentProcessor", name: "PaymentProcessor", language: "csharp", total_files: 6, source_files: 5, total_loc: 100, tier: "compact", tech_stack: [], entrypoints: [{ kind: "binary", name: "PaymentProcessor", path: "src/PaymentProcessor/Program.cs" }], modules: [] },
+        { package_root: "src/MobileApp", name: "MobileApp", language: "typescript", total_files: 10, source_files: 8, total_loc: 150, tier: "compact", tech_stack: [], entrypoints: [{ kind: "script", name: "start", path: "src/MobileApp/package.json" }], modules: [] },
+      ],
+    );
+    expect(diagIssues).toEqual([]);
+  });
+});

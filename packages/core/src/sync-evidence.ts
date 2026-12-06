@@ -8,6 +8,11 @@ import { scaffoldComponentHandlers, type UnmodeledScannedTrigger } from "./handl
 import { loadSpace } from "./loader.js";
 import type { LoadedComponent, LoadedSystem, SpaceModel } from "./model.js";
 import { resolveComponentEvidence } from "./orientation.js";
+import {
+  humanizeIdentifier,
+  humanizeMessageName,
+  synthesizeTopicMessageSummary,
+} from "./plain-english.js";
 
 export interface ComponentSyncResult {
   readonly component_id: string;
@@ -98,6 +103,8 @@ function syncComponentStoresAndTopics(
     const tbl = (typeof s.details?.table === "string" ? s.details.table : s.surface_id.replace(/^table:/, "")).trim();
     const key = tbl.toLowerCase();
     if (!key || ownedTables.has(key)) continue;
+    if (key === "postgres-db" || key === "sql-db" || /entitytypeconfiguration$/i.test(key)) continue;
+    if (s.symbol && /entitytypeconfiguration$/i.test(s.symbol)) continue;
     if (isTriaged([s.surface_id, `table:${tbl}`])) continue;
     const columns = s.details?.column_defs;
     if (!Array.isArray(columns) || !columns.length) continue;
@@ -135,8 +142,10 @@ function syncComponentStoresAndTopics(
           : [];
       newRecords.push({
         id: tbl,
+        name: humanizeIdentifier(tbl),
         kind: "record",
         table: tbl,
+        summary: `Stores ${humanizeIdentifier(tbl).toLowerCase()} records.`,
         fields,
       });
       tables_added.push(tbl);
@@ -241,13 +250,14 @@ function syncComponentStoresAndTopics(
     const newMessages: Array<Record<string, unknown>> = [];
     for (const [slug, s] of [...missingTopicSurfaces.entries()].sort(([a], [b]) => a.localeCompare(b))) {
       const channel = (typeof s.details?.channel === "string" ? s.details.channel : s.surface_id.replace(/^topic:/, "")).trim();
-      const summary =
-        typeof s.details?.summary === "string" && s.details.summary.trim()
-          ? s.details.summary.trim()
-          : `Events published on ${channel}.`;
+      const summary = synthesizeTopicMessageSummary(
+        channel,
+        typeof s.details?.summary === "string" ? s.details.summary : undefined,
+      );
       const cite = buildCite(s.file, s.lines, resolved, comp.slug);
       newMessages.push({
         id: slug,
+        name: humanizeMessageName(channel),
         semantics: "event",
         surface: s.surface_id,
         summary,
@@ -341,9 +351,9 @@ function linkSubscriptionsToTopicMessages(
       seenIds.add(nm.slug);
       existingMsgs.push({
         id: nm.slug,
-        name: nm.rawChannel,
+        name: humanizeMessageName(nm.rawChannel),
         semantics: "event",
-        summary: `Subscribed channel ${nm.rawChannel}`,
+        summary: synthesizeTopicMessageSummary(nm.rawChannel),
       });
     }
     doc.messages = existingMsgs;

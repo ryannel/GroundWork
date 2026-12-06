@@ -7,6 +7,7 @@ import {
   Database,
   ExternalLink,
   GitBranch,
+  GitCompare,
   Layers,
   ListTree,
   Lock,
@@ -94,6 +95,38 @@ function PathTokens({ path }: { path: string }) {
   );
 }
 
+function renderInlineBackticks(text: string) {
+  if (!text.includes("`")) return text;
+  const parts = text.split(/(`[^`]+`)/g);
+  return parts.map((part, idx) =>
+    part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
+      <code key={idx} className="inline-code">
+        {part.slice(1, -1)}
+      </code>
+    ) : (
+      <span key={idx}>{part}</span>
+    ),
+  );
+}
+
+function endpointDiffMeta(kind?: "added" | "modified" | "removed"): {
+  label: string;
+  shortLabel: string;
+  badgeClass: string;
+  accentColor: string;
+} | null {
+  if (kind === "added") {
+    return { label: "+ Added", shortLabel: "+ Added", badgeClass: "emerald", accentColor: "var(--emerald)" };
+  }
+  if (kind === "modified") {
+    return { label: "~ Updated", shortLabel: "~ Updated", badgeClass: "amber", accentColor: "var(--amber)" };
+  }
+  if (kind === "removed") {
+    return { label: "- Removed", shortLabel: "- Removed", badgeClass: "rose", accentColor: "var(--rose)" };
+  }
+  return null;
+}
+
 export function EntrypointsExplorer({
   comp,
   space,
@@ -107,6 +140,7 @@ export function EntrypointsExplorer({
   const [query, setQuery] = useState("");
   const [typeFilter, setTypeFilter] = useState<EntrypointTypeFilter>("all");
   const [effectFilter, setEffectFilter] = useState<EntrypointEffectFilter>("all");
+  const [onlyChangedInPlan, setOnlyChangedInPlan] = useState(false);
   const [showTriaged, setShowTriaged] = useState(false);
   const [showProcedures, setShowProcedures] = useState(false);
   const [activeKey, setActiveKey] = useState<string | null>(selectedEntryKey ?? null);
@@ -116,7 +150,6 @@ export function EntrypointsExplorer({
   const [activeStatus, setActiveStatus] = useState<string>("");
   const [highlightStatus, setHighlightStatus] = useState<string | null>(null);
   const [copiedSig, setCopiedSig] = useState(false);
-  const [copiedCmd, setCopiedCmd] = useState(false);
 
   const searchRef = useRef<HTMLInputElement>(null);
   const railScrollRef = useRef<HTMLDivElement>(null);
@@ -156,9 +189,46 @@ export function EntrypointsExplorer({
     [mainItems, showTriaged, data.triggerCount],
   );
 
+  const changedInPlanCount = useMemo(
+    () => visibleMain.filter((it) => Boolean(it.diffKind)).length,
+    [visibleMain],
+  );
+
+  const planAutoInitRef = useRef<string>("");
+
+  useEffect(() => {
+    if (changedInPlanCount === 0) {
+      if (onlyChangedInPlan) setOnlyChangedInPlan(false);
+      planAutoInitRef.current = `${comp?.id ?? "ext"}:0`;
+      return;
+    }
+    const initKey = `${comp?.id ?? "ext"}:1`;
+    if (planAutoInitRef.current === initKey) return;
+    planAutoInitRef.current = initKey;
+
+    // Auto-activate "Changed in Plan" unless an explicit selectedEntryKey points to an unchanged item
+    const requestedHit = selectedEntryKey
+      ? data.items.find(
+          (i) =>
+            i.key === selectedEntryKey ||
+            i.triggerId === selectedEntryKey ||
+            i.handler?.id === selectedEntryKey ||
+            i.richEndpoint?.key === selectedEntryKey,
+        )
+      : undefined;
+    if (!requestedHit || Boolean(requestedHit.diffKind)) {
+      setOnlyChangedInPlan(true);
+      if (!requestedHit) {
+        const firstChanged = visibleMain.find((it) => Boolean(it.diffKind));
+        if (firstChanged) setActiveKey(firstChanged.key);
+      }
+    }
+  }, [changedInPlanCount, comp?.id, selectedEntryKey, data.items, visibleMain, onlyChangedInPlan]);
+
   const filteredMain = useMemo(() => {
     const q = query.trim().toLowerCase();
     return visibleMain.filter((it) => {
+      if (onlyChangedInPlan && !it.diffKind) return false;
       if (!matchesTypeFilter(it, typeFilter)) return false;
       if (!matchesEffectFilter(it, effectFilter)) return false;
       if (!q) return true;
@@ -171,7 +241,7 @@ export function EntrypointsExplorer({
         it.touches.some((t) => t.owner.toLowerCase().includes(q))
       );
     });
-  }, [visibleMain, query, typeFilter, effectFilter]);
+  }, [visibleMain, query, typeFilter, effectFilter, onlyChangedInPlan]);
 
   const filteredProcs = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -208,11 +278,9 @@ export function EntrypointsExplorer({
     [groupedSections, showProcedures, filteredProcs],
   );
 
-  const activeItem =
-    data.items.find((i) => i.key === activeKey) ??
-    flatSelectable[0] ??
-    data.items[0] ??
-    null;
+  const activeItem = onlyChangedInPlan
+    ? (flatSelectable.find((i) => i.key === activeKey) ?? flatSelectable[0] ?? data.items[0] ?? null)
+    : (data.items.find((i) => i.key === activeKey) ?? flatSelectable[0] ?? data.items[0] ?? null);
 
   // Reset per-item ephemeral state on switch
   useEffect(() => {
@@ -327,7 +395,7 @@ export function EntrypointsExplorer({
               </span>
               {comp && (
                 <span className={`badge ${data.modeledTriggerCount === data.triggerCount ? "emerald" : "indigo"}`} style={{ fontSize: 10, fontVariantNumeric: "tabular-nums" }}>
-                  {data.modeledTriggerCount}/{data.triggerCount} logic
+                  {data.modeledTriggerCount}/{data.triggerCount} traced
                 </span>
               )}
             </div>
@@ -345,6 +413,21 @@ export function EntrypointsExplorer({
               />
             </div>
 
+            {changedInPlanCount > 0 && (
+              <button
+                type="button"
+                className={`ep-plan-filter-chip ${onlyChangedInPlan ? "active" : ""}`}
+                onClick={() => setOnlyChangedInPlan((v) => !v)}
+                title="Show only endpoints added, updated, or removed in this capability"
+              >
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                  <GitCompare size={12} />
+                  <span>Changed in Capability</span>
+                </span>
+                <span className="ep-plan-filter-count">{changedInPlanCount}</span>
+              </button>
+            )}
+
             <EntrypointFilterBar
               items={visibleMain}
               filteredCount={filteredMain.length}
@@ -353,9 +436,11 @@ export function EntrypointsExplorer({
               onTypeChange={setTypeFilter}
               onEffectChange={setEffectFilter}
               hasSearchQuery={query.trim().length > 0}
+              onlyChangedInPlan={onlyChangedInPlan}
               onResetAll={() => {
                 setTypeFilter("all");
                 setEffectFilter("all");
+                setOnlyChangedInPlan(false);
                 setQuery("");
               }}
               showEffects={Boolean(comp)}
@@ -368,7 +453,7 @@ export function EntrypointsExplorer({
                 style={{ fontSize: 10.5, padding: "2px 6px", justifyContent: "space-between", color: "var(--text-faint)" }}
                 onClick={() => setShowTriaged((v) => !v)}
               >
-                <span>{showTriaged ? "Hide triaged routes" : `Show ${data.triagedCount} triaged`}</span>
+                <span>{showTriaged ? "Hide internal/health routes" : `Show ${data.triagedCount} internal/health routes`}</span>
               </button>
             )}
 
@@ -397,6 +482,8 @@ export function EntrypointsExplorer({
                     </div>
                     {g.items.map((it) => {
                       const isActive = activeItem?.key === it.key;
+                      const diffMeta = endpointDiffMeta(it.diffKind);
+                      const isRemoved = it.diffKind === "removed";
                       const rawDisplay =
                         sharedPrefix && it.pathOrName.startsWith(sharedPrefix)
                           ? it.pathOrName.slice(sharedPrefix.length) || "/"
@@ -413,18 +500,28 @@ export function EntrypointsExplorer({
                           }}
                           type="button"
                           className={`ep-rail-item ${isActive ? "active" : ""}`}
-                          style={{ alignItems: "flex-start" }}
+                          style={{
+                            alignItems: "flex-start",
+                            borderLeft: diffMeta ? `3px solid ${diffMeta.accentColor}` : undefined,
+                          }}
                           onClick={() => selectEntry(it.key)}
                           title={it.signature}
                         >
                           <div style={{ display: "flex", alignItems: "flex-start", gap: 7, minWidth: 0, flex: 1 }}>
-                            <span className={`ep-verb ${verbClass(it.verb, it.kind)}`} style={{ marginTop: 1 }}>{it.verb}</span>
+                            <span
+                              className={`ep-verb ${verbClass(it.verb, it.kind)}`}
+                              style={{ marginTop: 1, opacity: isRemoved ? 0.65 : 1 }}
+                            >
+                              {it.verb}
+                            </span>
                             <span
                               className="mono"
                               style={{
                                 fontSize: 11.5,
                                 fontWeight: isActive ? 700 : 500,
-                                color: isActive ? "var(--text)" : "var(--text-muted)",
+                                color: isRemoved ? "var(--rose-ink)" : isActive ? "var(--text)" : "var(--text-muted)",
+                                textDecoration: isRemoved ? "line-through" : undefined,
+                                opacity: isRemoved ? 0.8 : 1,
                                 lineHeight: 1.35,
                                 wordBreak: "break-word",
                                 overflowWrap: "anywhere",
@@ -435,7 +532,15 @@ export function EntrypointsExplorer({
                             </span>
                           </div>
                           <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0, marginTop: 1 }}>
-                            <EntrypointEffectIcons item={it} showUnmodeled={Boolean(comp)} showDiff />
+                            {diffMeta && (
+                              <span
+                                className={`badge ${diffMeta.badgeClass}`}
+                                style={{ fontSize: 9.5, padding: "1px 5px", lineHeight: 1.2 }}
+                              >
+                                {diffMeta.shortLabel}
+                              </span>
+                            )}
+                            <EntrypointEffectIcons item={it} showUnmodeled={Boolean(comp)} showDiff={false} />
                           </div>
                         </button>
                       );
@@ -506,13 +611,18 @@ export function EntrypointsExplorer({
           <div className="ep-center">
             {/* Unified Header Card */}
             <div className="ep-card">
+              {(() => {
+                const activeDiffMeta = endpointDiffMeta(activeItem.diffKind);
+                return (
               <div style={{ display: "flex", alignItems: "center", gap: 7, flexWrap: "wrap", marginBottom: 8 }}>
+                {activeDiffMeta && (
+                  <span className={`badge ${activeDiffMeta.badgeClass}`} style={{ fontWeight: 700 }}>
+                    {activeDiffMeta.label}
+                  </span>
+                )}
                 <span className="badge">{activeItem.group}</span>
                 {activeItem.richEndpoint?.auth && (
                   <span className="badge indigo"><Lock size={10} /> {activeItem.richEndpoint.auth}</span>
-                )}
-                {activeItem.richEndpoint?.knownFrom && (
-                  <span className="badge">{activeItem.richEndpoint.knownFrom}</span>
                 )}
                 {activeItem.triageDisposition && (
                   <span className="badge amber">{activeItem.triageDisposition}</span>
@@ -560,20 +670,50 @@ export function EntrypointsExplorer({
                   </div>
                 )}
               </div>
+                );
+              })()}
 
               {activeItem.title &&
                 activeItem.title.trim().replace(/\.$/, "").toLowerCase() !==
                   `handles ${activeItem.signature}`.toLowerCase() && (
                   <h2 style={{ margin: "0 0 8px 0", fontSize: 16, fontWeight: 600, letterSpacing: "-0.015em", color: "var(--text)" }}>
-                    {activeItem.title}
+                    {renderInlineBackticks(activeItem.title)}
                   </h2>
                 )}
 
               {/* Copyable Signature Bar */}
-              <div className="ep-header-bar">
+              <div
+                className="ep-header-bar"
+                style={
+                  activeItem.diffKind === "removed"
+                    ? { borderColor: "var(--rose-border)", background: "var(--rose-soft)" }
+                    : activeItem.diffKind === "added"
+                      ? { borderColor: "var(--emerald-border)" }
+                      : activeItem.diffKind === "modified"
+                        ? { borderColor: "var(--amber-border)" }
+                        : undefined
+                }
+              >
                 <div style={{ display: "flex", alignItems: "center", gap: 9, minWidth: 0, flex: 1 }}>
-                  <span className={`ep-verb ${verbClass(activeItem.verb, activeItem.kind)}`}>{activeItem.verb}</span>
-                  <span className="mono" style={{ fontSize: 13, fontWeight: 600, color: "var(--text)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                  <span
+                    className={`ep-verb ${verbClass(activeItem.verb, activeItem.kind)}`}
+                    style={{ opacity: activeItem.diffKind === "removed" ? 0.7 : 1 }}
+                  >
+                    {activeItem.verb}
+                  </span>
+                  <span
+                    className="mono"
+                    style={{
+                      fontSize: 13,
+                      fontWeight: 600,
+                      color: activeItem.diffKind === "removed" ? "var(--rose-ink)" : "var(--text)",
+                      textDecoration: activeItem.diffKind === "removed" ? "line-through" : undefined,
+                      opacity: activeItem.diffKind === "removed" ? 0.85 : 1,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
                     <PathTokens path={activeItem.pathOrName} />
                   </span>
                 </div>
@@ -594,7 +734,7 @@ export function EntrypointsExplorer({
 
               {activeItem.summary && (
                 <p style={{ margin: "10px 0 0 0", fontSize: 13, lineHeight: 1.55, color: "var(--text-muted)" }}>
-                  {activeItem.summary}
+                  {renderInlineBackticks(activeItem.summary)}
                 </p>
               )}
 
@@ -689,7 +829,17 @@ export function EntrypointsExplorer({
               )}
 
               {activeItem.handler?.cite_base && (
-                <div className="mono" style={{ marginTop: 8, fontSize: 11, color: "var(--text-faint)" }}>
+                <div
+                  className="mono"
+                  style={{
+                    marginTop: 8,
+                    fontSize: 11,
+                    color: "var(--text-faint)",
+                    overflowWrap: "anywhere",
+                    wordBreak: "break-word",
+                    minWidth: 0,
+                  }}
+                >
                   {activeItem.handler.cite_base}
                   {activeItem.handler.cites?.[0] && typeof activeItem.handler.cites[0] === "string"
                     ? activeItem.handler.cites[0]
@@ -709,10 +859,10 @@ export function EntrypointsExplorer({
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
                     <div className="section-title" style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: 6 }}>
                       <Network size={12} />
-                      AST Call Graph
+                      Call Graph
                     </div>
                     <span style={{ fontSize: 11, color: "var(--text-faint)" }}>
-                      Click any node to inspect DI deps &amp; control flow
+                      Click any function to inspect dependencies &amp; execution flow
                     </span>
                   </div>
                   {(() => {
@@ -744,8 +894,9 @@ export function EntrypointsExplorer({
                       tFile = parts.length > 1 ? parts.slice(1).join(":") : parts[0];
                     }
                     // 2. Try richEndpoint cites
-                    if (!tFile && activeItem.richEndpoint?.cites?.[0]) {
-                      const c = parseCite(activeItem.richEndpoint.cites[0]);
+                    const richCites = (activeItem.richEndpoint as { readonly cites?: readonly unknown[] } | undefined)?.cites;
+                    if (!tFile && richCites?.[0]) {
+                      const c = parseCite(richCites[0]);
                       tFile = c.file;
                       tLine = c.line;
                     }
@@ -819,41 +970,12 @@ export function EntrypointsExplorer({
               ) : (
                 <div
                   className="ep-card"
-                  style={{ borderStyle: "dashed", borderColor: "var(--border-strong)", background: "var(--bg)" }}
+                  style={{ background: "var(--bg)", borderColor: "var(--border)" }}
                 >
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" }}>
-                    <div>
-                      <div style={{ fontSize: 12.5, fontWeight: 700, color: "var(--text)", marginBottom: 3 }}>
-                        {activeItem.handler ? "Handler scaffolded with 0 execution steps" : "No execution logic modeled yet"}
-                      </div>
-                      <div style={{ fontSize: 12, color: "var(--text-muted)" }}>
-                        {activeItem.handler ? (
-                          <>
-                            Handler <code className="mono">{activeItem.handler.id}</code> is currently an empty scaffold (<code className="mono">steps: []</code>). Trace its logic with:
-                          </>
-                        ) : (
-                          <>
-                            Contract known from <code className="mono">{activeItem.richEndpoint?.knownFrom ?? "source"}</code>. Scaffold deterministically with:
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="secondary-btn"
-                      style={{ fontSize: 11.5 }}
-                      onClick={() => {
-                        const cmd = activeItem.handler
-                          ? `npm run groundwork -- handlers brief ${comp.id}`
-                          : `npm run groundwork -- handlers scaffold ${comp.id} --write`;
-                        navigator.clipboard?.writeText(cmd).catch(() => {});
-                        setCopiedCmd(true);
-                        setTimeout(() => setCopiedCmd(false), 1200);
-                      }}
-                    >
-                      {copiedCmd ? <Check size={12} color="var(--emerald)" /> : <Copy size={12} />}
-                      {copiedCmd ? "Copied command" : activeItem.handler ? "Copy brief cmd" : "Copy scaffold cmd"}
-                    </button>
+                  <div style={{ fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.5 }}>
+                    {activeItem.diffKind === "added"
+                      ? "Planned new endpoint — internal handler steps will be added when this capability is built."
+                      : "Endpoint contract detected from source code."}
                   </div>
                 </div>
               )

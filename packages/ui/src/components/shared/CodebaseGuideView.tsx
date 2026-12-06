@@ -79,6 +79,9 @@ function cleanDocSummary(raw?: string): string | null {
   const trimmed = raw.trim();
   // Skip raw setup checklist lines like "1. **Clone the repository**"
   if (/^\d+\.\s+/.test(trimmed)) return null;
+  // Skip scraped license / copyright headers
+  if (/^(copyright\b|spdx-license-identifier|licensed under|all rights reserved)/i.test(trimmed)) return null;
+  if (/spdx-license-identifier/i.test(trimmed) && trimmed.length < 180) return null;
   return trimmed.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/`([^`]+)`/g, "$1");
 }
 
@@ -180,7 +183,13 @@ export function CodebaseGuideView({ comp, codeInfo, orientationStats }: Props) {
                 <>
                   <span className="badge emerald">{pkgStruct.source_files} source files</span>
                   <span className="badge">{formatLoc(pkgStruct.total_loc)}</span>
-                  <span className="badge">{pkgStruct.tier} tier</span>
+                  <span className="badge">
+                    {pkgStruct.tier === "deep"
+                      ? "Detailed module map"
+                      : pkgStruct.tier === "standard"
+                        ? "Standard module map"
+                        : "Compact module map"}
+                  </span>
                 </>
               )}
             </div>
@@ -258,11 +267,6 @@ export function CodebaseGuideView({ comp, codeInfo, orientationStats }: Props) {
               <Layers size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />
               Architecture Map — {zones.length} Zones
             </div>
-            {orientationStats && (
-              <span className="badge emerald">
-                {orientationStats.covered_modules}/{orientationStats.significant_modules} modules mapped ({orientationStats.coverage_pct}%)
-              </span>
-            )}
           </div>
 
           <div className="grid-2">
@@ -397,9 +401,9 @@ export function CodebaseGuideView({ comp, codeInfo, orientationStats }: Props) {
                               {m.source_files || m.file_count} files · {formatLoc(m.loc)}
                             </span>
                           </div>
-                          {m.doc_summary && (
+                          {cleanDocSummary(m.doc_summary) && (
                             <div style={{ fontSize: 11.5, color: "var(--text-muted)", marginTop: 3 }}>
-                              {m.doc_summary}
+                              {cleanDocSummary(m.doc_summary)}
                             </div>
                           )}
                           {sc && (sc.routes > 0 || sc.tables > 0 || sc.topics > 0) && (
@@ -572,7 +576,7 @@ export function CodebaseGuideView({ comp, codeInfo, orientationStats }: Props) {
           <div className="section-card" style={{ borderLeft: "4px solid #d97706" }}>
             <div className="section-title" style={{ color: "#b45309" }}>
               <AlertTriangle size={13} style={{ verticalAlign: "-2px", marginRight: 5 }} />
-              Traps &amp; Non-Obvious Boundaries ({traps.length})
+              Key Rules &amp; Gotchas ({traps.length})
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
               {traps.map((trap, i) => (

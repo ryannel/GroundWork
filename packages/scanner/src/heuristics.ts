@@ -67,8 +67,55 @@ function isTestFile(relFile: string): boolean {
     lower.includes("/mocks/") ||
     lower.startsWith("mock-server/") ||
     lower.includes("/mock-server/") ||
+    base === "locustfile.py" ||
+    lower.startsWith("load-generator/") ||
+    lower.includes("/load-generator/") ||
+    lower.startsWith("testutils/") ||
+    lower.includes("/testutils/") ||
+    lower.startsWith("testfixtures/") ||
+    lower.includes("/testfixtures/") ||
+    lower.endsWith("testsetup.go") ||
     base.startsWith("test_")
   );
+}
+
+/**
+ * Extract the first top-level argument from a call expression starting at `openParenIdx`,
+ * respecting nested parentheses, brackets, braces, and string/template quotes.
+ */
+function extractFirstCallArg(expr: string, openParenIdx: number): string | undefined {
+  if (openParenIdx < 0 || expr[openParenIdx] !== "(") return undefined;
+  let depth = 0;
+  let inQuote: string | undefined;
+  let i = openParenIdx + 1;
+  while (i < expr.length && /\s/.test(expr[i]!)) i++;
+  const start = i;
+  for (; i < expr.length; i++) {
+    const ch = expr[i]!;
+    const prev = i > 0 ? expr[i - 1] : "";
+    if (inQuote) {
+      if (ch === inQuote && prev !== "\\") inQuote = undefined;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      inQuote = ch;
+      continue;
+    }
+    if (ch === "(" || ch === "[" || ch === "{") {
+      depth++;
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      if (depth === 0 && ch === ")") {
+        const arg = expr.slice(start, i).trim();
+        return arg || undefined;
+      }
+      depth = Math.max(0, depth - 1);
+    } else if (ch === "," && depth === 0) {
+      const arg = expr.slice(start, i).trim();
+      return arg || undefined;
+    }
+  }
+  const rest = expr.slice(start).trim();
+  return rest || undefined;
 }
 
 function extractUrlHost(raw: string): string | undefined {
@@ -85,7 +132,7 @@ function resolveLocalUrlVar(lines: readonly string[], lineIdx: number, varName: 
   const rootVar = varName.split(/[.([]/)[0]!;
   if (!rootVar || rootVar.length < 2) return undefined;
   const escaped = rootVar.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const assignRx = new RegExp(`(?:\\b(?:const|let|var|val|final\\s+String|readonly\\s+string|string)\\s+)?\\b${escaped}\\b\\s*(?::[^=]+)?=\\s*(.+)`);
+  const assignRx = new RegExp(`(?:\\b(?:const|let|var|val|final\\s+String|readonly\\s+string|string)\\s+)?\\b${escaped}\\b\\s*(?::[^=\\n]*)?=\\s*(.+)`);
   const start = Math.max(0, lineIdx - 40);
   for (let j = lineIdx - 1; j >= start; j--) {
     const prev = lines[j]!;
@@ -96,13 +143,23 @@ function resolveLocalUrlVar(lines: readonly string[], lineIdx: number, varName: 
     // Direct string/template literal: `const url = \`${base}/v2/...\`` or `const url = "https://..."`
     const lit = rhs.match(/^(?:f|\$@?|\$)?[`"']([^`"'\n]+)[`"']/);
     if (lit?.[1]) return lit[1];
-    // `new URL('/path', base)` or `new URL(\`${base}/path\`)` or `URI.create(...)`
+    // `formatPath('/api/...')`
+    const fmtPath = rhs.match(/^formatPath\(\s*[`"']([^`"'\n]+)[`"']/);
+    if (fmtPath?.[1]) return fmtPath[1];
+    // `new URL('/path', base)` or `new URL('api/license', base).toString()` or `URI.create(...)`
     const newUrl = rhs.match(/^(?:new\s+URL|URI\.create|new\s+Uri)\(\s*(?:f|\$@?|\$)?[`"']([^`"'\n]+)[`"']/);
-    if (newUrl?.[1]) return newUrl[1];
-    // `fmt.Sprintf("%s/v1/...", base)` or `format!("{}/v1/...", base)`
+    if (newUrl?.[1]) return newUrl[1].startsWith("/") || /^https?:\/\//i.test(newUrl[1]) ? newUrl[1] : `/${newUrl[1]}`;
+    // `fmt.Sprintf("%s/v1/...", base)` or `format!("{}/v1/...", base)` or `format!("{}{}", ..., "/getquote")`
     const fmt = rhs.match(/^(?:fmt\.Sprintf|format!)\(\s*"([^"\n]+)"/);
-    if (fmt?.[1]) return fmt[1];
-    // String concatenation: `baseUrl + "/v1/orders"`
+    if (fmt?.[1]) {
+      if (/^(?:\{\}|%[sv])+$/.test(fmt[1])) {
+        const joinedFmt = lines.slice(j, Math.min(j + 6, lineIdx)).join(" ");
+        const trailingPath = joinedFmt.match(/,\s*"(\/[^"\n]+)"/);
+        if (trailingPath?.[1]) return trailingPath[1];
+      }
+      return fmt[1];
+    }
+    // String concatenation: `baseUrl + "/v1/orders"` or `strings.TrimSuffix(x, "/") + "/.well-known/..."`
     const concat = rhs.match(/\+\s*(?:f|\$@?|\$)?[`"'](\/[^`"'\n]+)[`"']/);
     if (concat?.[1]) return concat[1];
     // Multiline template or expression on next line
@@ -171,21 +228,37 @@ function collectMultiLineExpr(
 
 /** Extract a static URL/path from a string literal, template literal, f-string, format!, fmt.Sprintf, or concatenation. */
 function extractUrlFromExpr(expr: string, lines: readonly string[], lineIdx: number, constants?: ReadonlyMap<string, string>): string | undefined {
-  const s = expr.trim();
+  const s = expr.trim().replace(/\.toString\(\s*\)$|\.href$/, "");
   if (!s) return undefined;
+  // Unwrap formatPath(...) helper (e.g. `formatPath('/api/locale')` or `formatPath(CSC_PATH)`)
+  const fmtPathWrap = s.match(/^formatPath\s*\(\s*([^)]+)\s*\)$/);
+  if (fmtPathWrap?.[1]) {
+    return extractUrlFromExpr(fmtPathWrap[1], lines, lineIdx, constants);
+  }
   // Direct quoted/template/f-string/C# interpolated/verbatim literal
   const direct = s.match(/^(?:f|r|\$@|@\$|\$|@)?(["'`])((?:\\.|(?!\1)[^\\])+)\1/);
   if (direct?.[2]) {
     let val = direct[2];
+    // Unwrap `${formatPath('/api/...')}` or `${formatPath(CONST)}` inside template literals
+    val = val.replace(/\$\{formatPath\(([^)]+)\)\}/g, (m, inner: string) => {
+      const resolved = extractUrlFromExpr(inner.trim(), lines, lineIdx, constants);
+      return resolved ?? m;
+    });
     if (constants && constants.size > 0) {
       val = val.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, k: string) => constants.get(k) ?? m);
       val = val.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (m, k: string) => constants.get(k) ?? m);
     }
     return val;
   }
-  // fmt.Sprintf("%s/v1/orders", ...) or format!("{}/v1/orders", ...)
+  // fmt.Sprintf("%s/v1/orders", ...) or format!("{}/v1/orders", ...) or format!("{}{}", ..., "/getquote")
   const fmt = s.match(/^(?:fmt\.Sprintf|format!|String\.format)\(\s*"([^"]+)"/);
-  if (fmt?.[1]) return fmt[1];
+  if (fmt?.[1]) {
+    if (/^(?:\{\}|%[sv])+$/.test(fmt[1])) {
+      const trailingPath = s.match(/,\s*"(\/[^"\n]+)"/);
+      if (trailingPath?.[1]) return trailingPath[1];
+    }
+    return fmt[1];
+  }
   // C# new Uri(baseUri, relativeUri): relative path is the 2nd argument when 1st doesn't resolve
   const csUriTwoArg = s.match(/^new\s+Uri\s*\(\s*([^,]+)\s*,\s*([^)]+)\)/);
   if (csUriTwoArg?.[1] && csUriTwoArg?.[2]) {
@@ -194,9 +267,19 @@ function extractUrlFromExpr(expr: string, lines: readonly string[], lineIdx: num
     const first = extractUrlFromExpr(csUriTwoArg[1], lines, lineIdx, constants);
     if (first) return first;
   }
-  // new URL("/path", base) / URI.create("...") / new Uri("...")
-  const wrapped = s.match(/^(?:new\s+URL|URI\.create|new\s+Uri)\(\s*(.+?)(?:,|\))/);
-  if (wrapped?.[1]) return extractUrlFromExpr(wrapped[1], lines, lineIdx, constants);
+  // new URL("/path", base) / new URL("api/license", base) / URI.create("...") / new Uri("...")
+  const wrappedStart = s.match(/^(?:new\s+URL|URI\.create|new\s+Uri)\s*\(/);
+  if (wrappedStart) {
+    const firstArg = extractFirstCallArg(s, wrappedStart[0].length - 1);
+    if (firstArg) {
+      const inner = extractUrlFromExpr(firstArg, lines, lineIdx, constants);
+      if (inner) {
+        if (inner.startsWith("/") || /^https?:\/\//i.test(inner) || inner.includes("${")) return inner;
+        if (/^[a-zA-Z0-9_.-]+\//.test(inner)) return `/${inner}`;
+        return inner;
+      }
+    }
+  }
   // Concatenation: baseUrl + "/v1/orders" + id + "/items"
   if (s.includes("+")) {
     const segs = s.split("+").map((p) => p.trim());
@@ -291,14 +374,49 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
     }
   }
 
-  // Collect Go package-level / local string constants for URL resolution
+  // Collect Go package-level / local string constants for URL & topic resolution
   const goConsts = new Map<string, string>();
+  const goStringConsts = new Map<string, string>();
   for (const l of lines) {
-    const cm = l.match(/^\s*(?:const\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"\n]+)"/);
-    if (cm?.[1] && cm[2] && (cm[2].startsWith("/") || /^https?:\/\//i.test(cm[2]))) {
-      goConsts.set(cm[1], cm[2]);
+    const cm = l.match(/^\s*(?:const\s+|var\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:string\s*)?=\s*"([^"\n]+)"/);
+    if (cm?.[1] && cm[2]) {
+      goStringConsts.set(cm[1], cm[2]);
+      if (cm[2].startsWith("/") || /^https?:\/\//i.test(cm[2])) {
+        goConsts.set(cm[1], cm[2]);
+      }
     }
   }
+  // Collect fallback string literals returned from `getTopic()` / `os.Getenv(...)` helpers in this file
+  const goEnvFallbackTopic =
+    content.match(/os\.Getenv\(\s*"[^"]*TOPIC[^"]*"\s*\)[\s\S]{0,160}?return\s+"([a-zA-Z0-9_.-]+)"/)?.[1] ??
+    content.match(/topic\s*:?=\s*"([a-zA-Z0-9_.-]+)"/i)?.[1];
+
+  // Detect generated Go protobuf/codegen files and whether this file has gRPC context
+  const lowerRelGo = relFile.replace(/\\/g, "/").toLowerCase();
+  const isGeneratedGoFile =
+    lowerRelGo.endsWith(".pb.go") ||
+    lowerRelGo.endsWith("_grpc.pb.go") ||
+    lowerRelGo.endsWith("_gen.go");
+  const hasGoGrpcContext =
+    !isGeneratedGoFile &&
+    (content.includes("google.golang.org/grpc") ||
+      content.includes("grpc.ClientConnInterface") ||
+      /\bgrpc\.NewServer\b|\bgrpc\.Dial\b|\bgrpc\.NewClient\b|\bRegister[A-Z]\w+Server\b|\bUnimplemented[A-Z]\w+Server\b/.test(content));
+  const NON_GRPC_GO_CLIENT_RX =
+    /^(?:Default|Http|HTTP|Rest|REST|Redis|Sql|SQL|Postgres|Mongo|Kafka|S3|OAuth2?|Flag|FeatureFlag|OpenFeature|Metrics|Tracer|Otel|Config|Vault|Consul|Etcd|Docker|K8s|Kubernetes|Auth|Mail|Smtp|GraphQL|Apollo|Ws|WebSocket|Socket|Nats|Amqp|PubSub|Storage|Blob|Cache|Search|Elastic|OpenSearch|ClickHouse|Influx|Prom|Prometheus)$/i;
+
+  // Track Go gRPC client variables: `c := pb.NewProductCatalogServiceClient(conn)`
+  const goGrpcClients = new Map<string, string>();
+  if (hasGoGrpcContext) {
+    for (const l of lines) {
+      const gm = l.match(/\b([a-zA-Z_][a-zA-Z0-9_.]*)\s*:?=\s*(?:[a-zA-Z_][a-zA-Z0-9_]*\.)?New([A-Z][a-zA-Z0-9_]+)Client\s*\(/);
+      if (gm?.[1] && gm[2] && !NON_GRPC_GO_CLIENT_RX.test(gm[2])) {
+        goGrpcClients.set(gm[1], gm[2]);
+      }
+    }
+  }
+  const seenGoGrpc = new Set<string>();
+  const registeredGrpcServices = new Set<string>();
 
   const injectedChiRouters = new Set([...content.matchAll(/\b(\w+)\s+chi\.Router\b/g)].map(m => m[1]));
   const go122Mux = /\.(?:HandleFunc|Handle)\(\s*"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+([^"]+)"/i;
@@ -533,6 +651,209 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
       });
     }
 
+    // Go Sarama Kafka producer: `sarama.ProducerMessage{ Topic: ... }`
+    if (/\bsarama\.ProducerMessage\s*\{/.test(line)) {
+      const block = lines.slice(i, Math.min(i + 10, lines.length)).join(" ");
+      const mSaramaTopic = block.match(/\bTopic\s*:\s*(?:"([a-zA-Z0-9_.-]+)"|([a-zA-Z_][a-zA-Z0-9_.]*))/);
+      if (mSaramaTopic) {
+        const rawTopic = mSaramaTopic[1] ?? mSaramaTopic[2]!;
+        const constKey = rawTopic.split(".").pop()!;
+        const resolvedTopic =
+          mSaramaTopic[1] ?? goStringConsts.get(rawTopic) ?? goStringConsts.get(constKey) ?? goEnvFallbackTopic;
+        // Ignore bare unresolved struct field / generic identifier `Topic` (e.g. `Topic: kafka.Topic`)
+        if (resolvedTopic || !/^(?:Topic|TopicName|KafkaTopic)$/i.test(constKey)) {
+          const topic = resolvedTopic ?? constKey;
+          surfaces.push({
+            surface_id: `topic:${topic}`,
+            kind: "topic",
+            facet: "messages_published",
+            package_root: pkgRoot,
+            denominator: "source_heuristic",
+            extractor: "go-sarama",
+            file: relFile,
+            lines: [i + 1, i + 1],
+            details: { channel: topic, ...(mSaramaTopic[1] ? {} : { topic_expr: rawTopic }) },
+          });
+        }
+      }
+    }
+    // Go Sarama Kafka consumer: `ConsumePartition("topic", ...)` or `Consume(ctx, []string{"topic"}, ...)`
+    const mSaramaConsPart = line.match(/\.ConsumePartition\(\s*(?:"([a-zA-Z0-9_.-]+)"|([a-zA-Z_][a-zA-Z0-9_.]*))/);
+    if (mSaramaConsPart) {
+      const rawTopic = mSaramaConsPart[1] ?? mSaramaConsPart[2]!;
+      const constKey = rawTopic.split(".").pop()!;
+      const resolvedTopic =
+        mSaramaConsPart[1] ?? goStringConsts.get(rawTopic) ?? goStringConsts.get(constKey) ?? goEnvFallbackTopic;
+      if (resolvedTopic || !/^(?:Topic|TopicName|KafkaTopic)$/i.test(constKey)) {
+        const topic = resolvedTopic ?? rawTopic;
+        surfaces.push({
+          surface_id: `subscription:${topic}`,
+          kind: "subscription",
+          facet: "messages_consumed",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "go-sarama",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: { channel: topic },
+        });
+      }
+    }
+    const mSaramaGroup = line.match(/\.Consume\(\s*[^,]+,\s*\[\]string\{([^}]+)\}/);
+    if (mSaramaGroup?.[1]) {
+      for (const tm of mSaramaGroup[1].matchAll(/"([a-zA-Z0-9_.-]+)"/g)) {
+        surfaces.push({
+          surface_id: `subscription:${tm[1]!}`,
+          kind: "subscription",
+          facet: "messages_consumed",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "go-sarama",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: { channel: tm[1]! },
+        });
+      }
+    }
+
+    // Go gRPC server registration: `pb.RegisterCheckoutServiceServer(s, srv)` & grpc-gateway `pb.Register*Handler(ctx, mux, conn)`
+    const mGrpcReg = !isGeneratedGoFile
+      ? line.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\.Register([A-Z][a-zA-Z0-9_]+)(Server|Handler)\s*\(/)
+      : null;
+    if (mGrpcReg) {
+      const svcName = mGrpcReg[2]!;
+      const regKind = mGrpcReg[3]!;
+      registeredGrpcServices.add(svcName);
+      const regKey = `grpc-reg:${svcName}:${regKind}`;
+      if (!seenGoGrpc.has(regKey)) {
+        seenGoGrpc.add(regKey);
+        surfaces.push({
+          surface_id: `route:gRPC:/${svcName}`,
+          kind: "route",
+          facet: "interfaces",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: regKind === "Handler" ? "go-grpc-gateway" : "go-grpc-server",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          symbol: svcName,
+          details: { method: "gRPC", path: `/${svcName}`, service: svcName, registration: `Register${svcName}${regKind}` },
+        });
+      }
+    }
+
+    // Go gRPC RPC handler method: `func (s *Server) Check(ctx context.Context, req *pb.CheckRequest) (*pb.CheckResponse, error)`
+    // or server-streaming: `func (s *Server) StreamedListObjects(req *pb.Req, srv pb.Service_StreamServer) error`
+    if (hasGoGrpcContext && /^\s*func\s*\(\s*\w+\s+\*?[A-Za-z_]\w*\s*\)\s*[A-Z]/.test(line)) {
+      const sig = collectMultiLineExpr(lines, i, 4, false);
+      const mUnary = sig.match(
+        /^func\s*\(\s*\w+\s+\*?([A-Za-z_]\w*)\s*\)\s*([A-Z][A-Za-z0-9_]*)\s*\(\s*\w+\s+context\.Context\s*,\s*\w+\s+\*([a-zA-Z_]\w*)\.([A-Z]\w*)\s*\)\s*\(\s*\*([a-zA-Z_]\w*)\.([A-Z]\w*)\s*,\s*error\s*\)/,
+      );
+      const mStream = !mUnary
+        ? sig.match(
+            /^func\s*\(\s*\w+\s+\*?([A-Za-z_]\w*)\s*\)\s*([A-Z][A-Za-z0-9_]*)\s*\(\s*\w+\s+\*([a-zA-Z_]\w*)\.([A-Z]\w*)\s*,\s*\w+\s+[a-zA-Z_]\w*\.[A-Z]\w*Server\s*\)\s*error/,
+          )
+        : null;
+      const mRpc = mUnary ?? mStream;
+      if (mRpc) {
+        const recvType = mRpc[1]!;
+        const rpcName = mRpc[2]!;
+        const pbPkg = mRpc[3]!;
+        const isLocalHelperReceiver =
+          registeredGrpcServices.size === 0 &&
+          /(?:Command|Datastore|Repository|Repo|Cache|Client)$/i.test(recvType);
+        if (!isLocalHelperReceiver) {
+          const svcHint =
+            registeredGrpcServices.size === 1
+              ? [...registeredGrpcServices][0]!
+              : recvType === "Server" || recvType === "server"
+                ? pbPkg
+                : recvType;
+          const rpcPath = `/${svcHint}/${rpcName}`;
+          const key = `grpc-rpc:${rpcPath}`;
+          if (!seenGoGrpc.has(key)) {
+            seenGoGrpc.add(key);
+            surfaces.push({
+              surface_id: `route:gRPC:${rpcPath}`,
+              kind: "route",
+              facet: "interfaces",
+              package_root: pkgRoot,
+              denominator: "source_heuristic",
+              extractor: "go-grpc-server",
+              file: relFile,
+              lines: [i + 1, i + 1],
+              symbol: `${svcHint}.${rpcName}`,
+              details: {
+                method: "gRPC",
+                path: rpcPath,
+                service: svcHint,
+                rpc: rpcName,
+                receiver: recvType,
+                ...(mStream ? { streaming: "server" } : {}),
+              },
+            });
+          }
+        }
+      }
+    }
+
+    // Go gRPC client calls: `pb.NewCartServiceClient(conn).GetCart(...)` or `pb.NewCartServiceClient(conn)`
+    const mGrpcClientInline = hasGoGrpcContext
+      ? line.match(
+          /\b(?:[a-zA-Z_][a-zA-Z0-9_]*\.)?New([A-Z][a-zA-Z0-9_]+)Client\s*\([^)]*\)(?:\s*\.\s*([A-Z][a-zA-Z0-9_]*)\s*\()?/
+        )
+      : null;
+    if (mGrpcClientInline && !NON_GRPC_GO_CLIENT_RX.test(mGrpcClientInline[1]!)) {
+      const svcName = mGrpcClientInline[1]!;
+      const rpcName = mGrpcClientInline[2];
+      const rpcPath = rpcName ? `/${svcName}/${rpcName}` : `/${svcName}`;
+      surfaces.push({
+        surface_id: `outbound:gRPC:${rpcPath}@${relFile}#L${i + 1}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "go-grpc-client",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        ...(rpcName ? { symbol: `${svcName}.${rpcName}` } : { symbol: svcName }),
+        details: {
+          method: "gRPC",
+          path: rpcPath,
+          service: svcName,
+          ...(rpcName ? { rpc: rpcName } : {}),
+          client_kind: "grpc-client",
+        },
+      });
+    } else if (hasGoGrpcContext && goGrpcClients.size > 0) {
+      for (const [varName, svcName] of goGrpcClients) {
+        const escaped = varName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const mCall = line.match(new RegExp(`\\b${escaped}\\.([A-Z][a-zA-Z0-9_]*)\\s*\\(`));
+        if (mCall?.[1]) {
+          const rpcName = mCall[1];
+          const rpcPath = `/${svcName}/${rpcName}`;
+          surfaces.push({
+            surface_id: `outbound:gRPC:${rpcPath}@${relFile}#L${i + 1}`,
+            kind: "outbound_call",
+            facet: "outbound_calls",
+            package_root: pkgRoot,
+            denominator: "source_heuristic",
+            extractor: "go-grpc-client",
+            file: relFile,
+            lines: [i + 1, i + 1],
+            symbol: `${svcName}.${rpcName}`,
+            details: {
+              method: "gRPC",
+              path: rpcPath,
+              service: svcName,
+              rpc: rpcName,
+              client_kind: "grpc-client",
+            },
+          });
+        }
+      }
+    }
+
     // Multiline retryablehttp.NewRequestWithContext / retryablehttp.NewRequest
     if (/retryablehttp\.NewRequest(?:WithContext)?\(\s*$/.test(trimmed)) {
       const joined = lines.slice(i, Math.min(i + 5, lines.length)).join(" ");
@@ -611,18 +932,17 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
         lines: [i + 1, i + 1],
         details: { table: "azure-blob-storage", store_kind: "blob" },
       });
-    } else if (/\b(?:pgxpool\.New(?:WithConfig)?|sql\.Open|sqlx\.Connect|mongo\.Connect)\(/.test(line)) {
-      const storeKind = line.includes("mongo.") ? "mongodb" : line.includes("pgx") ? "postgres" : "sql";
+    } else if (/\bmongo\.Connect\(/.test(line)) {
       surfaces.push({
-        surface_id: `table:${storeKind}-db`,
+        surface_id: `table:mongodb-db`,
         kind: "table",
         facet: "stores",
         package_root: pkgRoot,
         denominator: "source_heuristic",
-        extractor: `go-${storeKind}`,
+        extractor: "go-mongodb",
         file: relFile,
         lines: [i + 1, i + 1],
-        details: { table: `${storeKind}-db`, store_kind: storeKind },
+        details: { table: "mongodb-db", store_kind: "mongodb" },
       });
     }
 
@@ -749,10 +1069,11 @@ function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string
 
   const fastApiDecorator = /^\s*@([a-zA-Z_][a-zA-Z0-9_]*)\.(get|post|put|patch|delete|websocket)\(\s*["']([^"']+)["']/i;
   const fastApiMultiStart = /^\s*@([a-zA-Z_][a-zA-Z0-9_]*)\.(get|post|put|patch|delete|websocket)\(\s*$/i;
+  const fastApiProgrammatic = /\b(?:self\.)?(?:app|router)\.(get|post|put|patch|delete)\(\s*["']([^"']+)["']\s*\)\s*\(\s*([a-zA-Z_][a-zA-Z0-9_.]*)\s*\)/i;
   const flaskDecorator = /^\s*@([a-zA-Z_][a-zA-Z0-9_]*)\.route\(\s*["']([^"']+)["']([^)]*)\)/;
   const djangoPathRx = /\b(?:path|re_path)\(\s*r?["']([^"']+)["']\s*,/;
   const drfRouterRx = /\b[a-zA-Z_][a-zA-Z0-9_]*\.register\(\s*r?["']([^"']+)["']\s*,/;
-  const outboundPyStart = /\b(?:httpx|requests|client|session|aiohttp|(?:Async)?Client\(\))\.(get|post|put|patch|delete|request)\s*\(/i;
+  const outboundPyStart = /\b(?:(?:self\.)?_?(?:httpx|requests|client|session|aiohttp|http_client)|(?:Async)?Client\(\))\.(get|post|put|patch|delete|request)\s*\(/i;
   const urllibCallStart = /\burllib\.request\.(?:urlopen|Request)\s*\(/;
   const pyTableRx = /^\s*(?:__tablename__|db_table)\s*=\s*["']([^"']+)["']/;
 
@@ -787,17 +1108,25 @@ function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string
     const trimmed = name.trim();
     if (!/^[a-zA-Z_]\w*$/.test(trimmed)) return undefined;
     const indent = lines[callLine]!.match(/^\s*/)?.[0] ?? "";
+    let minIndent = indent.length;
     const assignment = new RegExp(`^\\s*${trimmed}\\s*(?::[^=]+)?(?:=|\\+=|-=|\\*=|/=)`);
     const literal = new RegExp(`^(\\s*)${trimmed}\\s*(?::[^=]+)?=\\s*f?(["'])([^"'\\\\]+)\\2\\s*(?:#.*)?$`);
     for (let j = callLine - 1; j >= 0; j--) {
       const previous = lines[j]!;
       if (!previous.trim() || previous.trimStart().startsWith("#")) continue;
       const previousIndent = previous.match(/^\s*/)?.[0] ?? "";
-      if (previousIndent.length < indent.length) break;
       if (/^\s*(?:async\s+)?(?:def|class)\s+/.test(previous)) break;
+      if (previousIndent.length < minIndent) {
+        minIndent = previousIndent.length;
+      }
       if (!assignment.test(previous)) continue;
+      if (previousIndent.length > minIndent) {
+        // Assignment inside a sibling or nested branch: if same or deeper than call's enclosing block, treat as ambiguous
+        if (previousIndent.length === indent.length) continue;
+        return undefined;
+      }
       const match = previous.match(literal);
-      if (match && match[1] === indent) return match[3];
+      if (match && match[1]!.length <= minIndent) return match[3];
       return undefined;
     }
     return pyConstants.get(trimmed);
@@ -846,12 +1175,14 @@ function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string
       const prefix = routerPrefixes.get(routerVar) ?? (routerPrefixes.size === 0 ? fallbackRouterPrefix : "");
       const fullPath = prefix && !rawPath.startsWith(prefix) ? joinPaths(prefix, rawPath) : rawPath;
       let symbol: string | undefined;
-      for (let j = i + 1; j < Math.min(i + 5, lines.length); j++) {
-        const defMatch = lines[j]!.match(/^\s*(?:async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)/);
+      for (let j = i + 1; j < Math.min(i + 25, lines.length); j++) {
+        const l = lines[j]!;
+        const defMatch = l.match(/^\s*(?:async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)/);
         if (defMatch) {
           symbol = defMatch[1];
           break;
         }
+        if (/^\s*class\s+/.test(l)) break;
       }
       if (verb === "websocket") {
         surfaces.push({
@@ -966,15 +1297,112 @@ function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string
       });
     }
 
-    // Multi-line Python HTTP client calls (requests, httpx, aiohttp, client, session)
+    const mProgFastApi = line.match(fastApiProgrammatic);
+    if (mProgFastApi) {
+      const method = mProgFastApi[1]!.toUpperCase();
+      const fullPath = mProgFastApi[2]!;
+      const sym = mProgFastApi[3]!.split(".").pop();
+      surfaces.push({
+        surface_id: `route:${method}:${fullPath}`,
+        kind: "route",
+        facet: "interfaces",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "fastapi",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        ...(sym ? { symbol: sym } : {}),
+        details: { method, path: fullPath },
+      });
+      continue;
+    }
+
+    // FastMCP tools: `@mcp.tool(...)` decorator or programmatic `self.mcp.tool("name")(fn)`
+    const mMcpProg = line.match(/\b(?:self\.)?[a-zA-Z_][a-zA-Z0-9_]*\.tool\(\s*["']([^"']+)["']\s*\)\s*\(\s*([a-zA-Z_][a-zA-Z0-9_.]*)\s*\)/);
+    if (mMcpProg?.[1]) {
+      const toolName = mMcpProg[1];
+      const sym = mMcpProg[2]?.split(".").pop();
+      surfaces.push({
+        surface_id: `route:MCP:/mcp/tools/${toolName}`,
+        kind: "route",
+        facet: "interfaces",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "fastmcp",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        ...(sym ? { symbol: sym } : {}),
+        details: { method: "MCP", path: `/mcp/tools/${toolName}`, tool: toolName },
+      });
+      continue;
+    }
+    const mMcpDec = line.match(/^\s*@[a-zA-Z_][a-zA-Z0-9_]*\.tool(?:\(\s*(?:name\s*=\s*)?(?:["']([^"']+)["'])?[^)]*\))?\s*$/);
+    if (mMcpDec) {
+      let fnSym: string | undefined;
+      for (let j = i + 1; j < Math.min(i + 15, lines.length); j++) {
+        const dm = lines[j]!.match(/^\s*(?:async\s+)?def\s+([a-zA-Z_][a-zA-Z0-9_]*)/);
+        if (dm) {
+          fnSym = dm[1];
+          break;
+        }
+        if (/^\s*class\s+/.test(lines[j]!)) break;
+      }
+      const toolName = mMcpDec[1] ?? fnSym;
+      if (toolName) {
+        surfaces.push({
+          surface_id: `route:MCP:/mcp/tools/${toolName}`,
+          kind: "route",
+          facet: "interfaces",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "fastmcp",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          ...(fnSym ? { symbol: fnSym } : {}),
+          details: { method: "MCP", path: `/mcp/tools/${toolName}`, tool: toolName },
+        });
+      }
+      continue;
+    }
+
+    // Gradio inbound UI / web routes: `gr.Blocks(...)`, `gr.ChatInterface(...)`, `gr.Interface(...)`
+    const mGradio = line.match(/\b(?:gr|gradio)\.(Blocks|ChatInterface|Interface)\s*\(/);
+    if (mGradio) {
+      if (!surfaces.some(s => s.extractor === "gradio" && s.kind === "route")) {
+        surfaces.push({
+          surface_id: `route:GET:/`,
+          kind: "route",
+          facet: "interfaces",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "gradio",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: { method: "GET", path: "/", gradio_component: mGradio[1]! },
+        });
+        surfaces.push({
+          surface_id: `screen:/`,
+          kind: "screen",
+          facet: "screens",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "gradio",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: { route: "/", gradio_component: mGradio[1]! },
+        });
+      }
+    }
+
+    // Multi-line Python HTTP client calls (requests, httpx, self._httpx, aiohttp, client, session)
     if (outboundPyStart.test(line)) {
       const expr = collectMultiLineExpr(lines, i, 10, false);
-      const mReq = expr.match(/\b(?:httpx|requests|client|session|aiohttp|(?:Async)?Client\(\))\.request\(\s*(?:method\s*=\s*)?["']([A-Z]+)["']\s*,\s*(?:url\s*=\s*)?([^,)]+)/i);
+      const mReq = expr.match(/\b(?:(?:self\.)?_?(?:httpx|requests|client|session|aiohttp|http_client)|(?:Async)?Client\(\))\.request\(\s*(?:method\s*=\s*)?["']([A-Z]+)["']\s*,\s*(?:url\s*=\s*)?([^,)]+)/i);
       if (mReq) {
         emitPyOutbound(mReq[1]!.toUpperCase(), mReq[2]!, i + 1);
         continue;
       }
-      const mOut = expr.match(/\b(?:httpx|requests|client|session|aiohttp|(?:Async)?Client\(\))\.(get|post|put|patch|delete)\(\s*([^,)]+)/i);
+      const mOut = expr.match(/\b(?:(?:self\.)?_?(?:httpx|requests|client|session|aiohttp|http_client)|(?:Async)?Client\(\))\.(get|post|put|patch|delete)\(\s*([^,)]+)/i);
       if (mOut) {
         emitPyOutbound(mOut[1]!.toUpperCase(), mOut[2]!, i + 1);
         continue;
@@ -1125,6 +1553,15 @@ function extractTsJsSurfaces(
     for (const ev of content.matchAll(/export\s+(?:const|let|var)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b/g)) {
       verbs.set(ev[1]!, { line: lineAt(ev.index!), symbol: ev[1]! });
     }
+    for (const ev of content.matchAll(/export\s+(?:const|let|var)\s*\{([^}]+)\}\s*=/g)) {
+      for (const part of ev[1]!.split(",")) {
+        const alias = part.trim().split(/\s*:\s*/);
+        const exported = (alias[1] ?? alias[0] ?? "").trim();
+        if (/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$/.test(exported)) {
+          verbs.set(exported, { line: lineAt(ev.index!), symbol: exported });
+        }
+      }
+    }
     for (const ev of content.matchAll(/export\s*\{([^}]+)\}/g)) {
       for (const part of ev[1]!.split(",")) {
         const alias = part.trim().split(/\s+as\s+/);
@@ -1173,17 +1610,27 @@ function extractTsJsSurfaces(
   if (nextPackage && exportsDefault && pagesApiMatch) {
     const rawApi = pagesApiMatch[1]!.replace(/\/index$|^index$/, "");
     const apiPath = rawApi ? formatNextSegments(`/api/${rawApi}`) : "/api";
-    surfaces.push({
-      surface_id: `route:ANY:${apiPath}`,
-      kind: "route",
-      facet: "interfaces",
-      package_root: pkgRoot,
-      denominator: "source_heuristic",
-      extractor: "nextjs-pages-router",
-      file: relFile,
-      lines: [1, 1],
-      details: { method: "ANY", path: apiPath },
-    });
+    const detectedMethods = new Set<string>();
+    for (const mm of content.matchAll(/\bcase\s+["'](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)["']\s*:/g)) {
+      detectedMethods.add(mm[1]!.toUpperCase());
+    }
+    for (const mm of content.matchAll(/\b(?:req\.)?method\s*===?\s*["'](GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)["']/g)) {
+      detectedMethods.add(mm[1]!.toUpperCase());
+    }
+    const methods = detectedMethods.size > 0 ? [...detectedMethods] : ["ANY"];
+    for (const method of methods) {
+      surfaces.push({
+        surface_id: `route:${method}:${apiPath}`,
+        kind: "route",
+        facet: "interfaces",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "nextjs-pages-router",
+        file: relFile,
+        lines: [1, 1],
+        details: { method, path: apiPath },
+      });
+    }
   } else {
     // Next.js Pages Router screens: pages/**/*.{tsx,jsx,ts,js} (excluding _app, _document, _error, _* internals
     // and non-screen subcomponent/helper/hook/test directories commonly colocated under src/pages/ in React apps)
@@ -1286,17 +1733,166 @@ function extractTsJsSurfaces(
 
   const reactRoute = /<Route\b[^>]*\bpath\s*=\s*["']([^"']+)["']/;
   const expressRoute = /\b([a-zA-Z_$][a-zA-Z0-9_$]*)\.(get|post|put|patch|delete|all|use)\(\s*["'](\/[^"']*)["']/i;
-  const fetchCallStart = /\bfetch(?:<[^()\n]+>)?\s*\(/;
+  // Match only global/browser/undici fetch calls, excluding member `.fetch()` on tRPC utils or Hono apps (`utils.*.fetch`, `app.fetch`)
+  const fetchCallStart = /(?:^|[^\w$.])(?:(?:globalThis|window|self|undici)\.)?fetch(?:<[^()\n]+>)?\s*\(/;
   const fetchMethodDef = /(?:^|[\s.])(?:async\s+)?function\s+fetch\b|\bfetch\s*\([^)]*\)\s*(?::\s*[^={\n]+)?\{/;
   const axiosKyStart = /\b(?:axios|ky|got|superagent|apiClient|httpClient|httpService|this\.httpService|this\.http)\.(get|post|put|patch|delete)(?:<[^()\n]+>)?\s*\(/i;
   const axiosConfigStart = /\baxios(?:\.request)?(?:<[^()\n]+>)?\s*\(\s*\{/;
   const restDataSourceStart = /\bthis\.(get|post|put|patch|delete)(?:<[^()\n]+>)?\s*\(/;
   const wsCall = /\bnew\s+WebSocket\(/;
 
+  // Hono router & basePath tracking
+  const isHonoFile = /\bnew\s+Hono\b|from\s+['"]hono(?:\/[^'"]*)?['"]/.test(content);
+  const honoBasePaths = new Map<string, string>();
+  const honoMounts = new Map<string, string>();
+  if (isHonoFile) {
+    for (const hm of content.matchAll(/\b(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*new\s+Hono(?:<[^()]*>)?\s*\([^)]*\)(?:\s*\.basePath\(\s*["']([^"']+)["']\s*\))?/g)) {
+      honoBasePaths.set(hm[1]!, hm[2] ?? "");
+    }
+    for (const bm of content.matchAll(/\b([\w$]+)\s*=\s*([\w$]+)\.basePath\(\s*["']([^"']+)["']\s*\)/g)) {
+      const parent = honoBasePaths.get(bm[2]!) ?? "";
+      honoBasePaths.set(bm[1]!, parent ? joinPaths(parent, bm[3]!) : bm[3]!);
+    }
+    for (const rm of content.matchAll(/\b([\w$]+)\.route\(\s*["']([^"']+)["']\s*,\s*([\w$]+)/g)) {
+      const parentPrefix = honoBasePaths.get(rm[1]!) ?? "";
+      const fullMount = parentPrefix ? joinPaths(parentPrefix, rm[2]!) : rm[2]!;
+      honoMounts.set(rm[3]!, fullMount);
+    }
+  }
+  let activeHonoVar: string | undefined;
+  const hasTsGrpcImport =
+    /(?:from\s+|require\s*\(\s*)["'](?:@grpc\/|@connectrpc\/|nice-grpc|grpc(?=["'/-])|[^"']*[_/-]grpc(?:[_/-]|(?=["'])))/.test(content);
+  const NON_GRPC_TS_CLIENT_RX =
+    /^(?:Query|TRPC|Trpc|GraphQL|Apollo|S3|SES|Plain|Stripe|Http|HTTP|WebSocket|Prisma|Redis|Mongo|Cosmos|Storage|PubSub|OAuth2?|Api|API|Fetch|Axios|Supabase|Firebase|OpenAI|Anthropic|Socket|Mqtt|Amqp|Kafka|Nats|Elasticsearch|OpenSearch|Elastic|ClickHouse|Sql|Db|Database|Cache|Auth|Mail|Email|Smtp)$/i;
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     const trimmed = line.trim();
     if (trimmed.startsWith("//") || trimmed.startsWith("*")) continue;
+
+    // Hono routes: `app.get("/path", ...)`, `new Hono().post("/path", ...)`, chained `.get("/path", ...)`, and `.route("/prefix", sub)`
+    if (isHonoFile) {
+      const mHonoAssign = line.match(/\b(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*new\s+Hono\b/);
+      if (mHonoAssign) activeHonoVar = mHonoAssign[1];
+
+      const mHonoRoute =
+        line.match(/\b([\w$]+)\.(get|post|put|patch|delete|all)\(\s*([`"'][^`"'\n]+[`"'])/i) ??
+        (activeHonoVar ? line.match(/^\s*\.(get|post|put|patch|delete|all)\(\s*([`"'][^`"'\n]+[`"'])/i) : null);
+      if (mHonoRoute) {
+        const isChained = mHonoRoute.length === 3;
+        const receiver = isChained ? activeHonoVar! : mHonoRoute[1]!;
+        const rawVerb = (isChained ? mHonoRoute[1]! : mHonoRoute[2]!).toUpperCase();
+        const rawPathExpr = isChained ? mHonoRoute[2]! : mHonoRoute[3]!;
+        if (isChained || honoBasePaths.has(receiver) || honoMounts.has(receiver) || /^(?:app|router|hono)$/i.test(receiver)) {
+          const resolvedRaw = extractUrlFromExpr(rawPathExpr, lines, i, tsConstants) ?? rawPathExpr.replace(/^[`"']|[`"']$/g, "");
+          const normSub = normalizeRouteTarget(resolvedRaw) ?? (resolvedRaw.startsWith("/") ? resolvedRaw : `/${resolvedRaw}`);
+          const prefix = honoMounts.get(receiver) ?? honoBasePaths.get(receiver) ?? "";
+          const routePath = prefix ? joinPaths(prefix, normSub) : normSub;
+          const method = rawVerb === "ALL" ? "ANY" : rawVerb;
+          surfaces.push({
+            surface_id: `route:${method}:${routePath}`,
+            kind: "route",
+            facet: "interfaces",
+            package_root: pkgRoot,
+            denominator: "source_heuristic",
+            extractor: "hono",
+            file: relFile,
+            lines: [i + 1, i + 1],
+            details: { method, path: routePath },
+          });
+          continue;
+        }
+      }
+
+      // Hono `.route("/api/auth", authRouter)` mount registration when subRouter is imported from another file
+      const mHonoMount = line.match(/\b([\w$]+)\.route\(\s*["'](\/[^"']*)["']\s*,\s*([\w$]+)/);
+      if (mHonoMount && !honoBasePaths.has(mHonoMount[3]!)) {
+        const parentPrefix = honoBasePaths.get(mHonoMount[1]!) ?? "";
+        const mountPath = parentPrefix ? joinPaths(parentPrefix, mHonoMount[2]!) : mHonoMount[2]!;
+        surfaces.push({
+          surface_id: `route:ANY:${mountPath}`,
+          kind: "route",
+          facet: "interfaces",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "hono",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          symbol: mHonoMount[3]!,
+          details: { method: "ANY", path: mountPath, mount_target: mHonoMount[3]! },
+        });
+      }
+    }
+
+    // Node.js @grpc/grpc-js server: `server.addService(pkg.PaymentService.service, { charge, ... })`
+    if (/\.addService\s*\(/.test(line)) {
+      const expr = collectMultiLineExpr(lines, i, 8, true);
+      const mAddSvc = expr.match(/\.addService\s*\(\s*([a-zA-Z0-9_.$]+?)\.service\s*,\s*(\{[^}]*\}|[a-zA-Z_$][\w$.]*)/);
+      if (mAddSvc?.[1]) {
+        const svcName = mAddSvc[1].split(".").pop()!;
+        const implArg = mAddSvc[2] ?? "";
+        const rpcNames: string[] = [];
+        if (implArg.startsWith("{")) {
+          const inner = implArg.slice(1, -1);
+          for (const part of inner.split(",")) {
+            const key = part.trim().split(":")[0]?.trim();
+            if (key && /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(key)) rpcNames.push(key);
+          }
+        }
+        if (rpcNames.length > 0) {
+          for (const rpc of rpcNames) {
+            const rpcPath = `/${svcName}/${rpc}`;
+            surfaces.push({
+              surface_id: `route:gRPC:${rpcPath}`,
+              kind: "route",
+              facet: "interfaces",
+              package_root: pkgRoot,
+              denominator: "source_heuristic",
+              extractor: "ts-grpc-server",
+              file: relFile,
+              lines: [i + 1, i + 1],
+              symbol: `${svcName}.${rpc}`,
+              details: { method: "gRPC", path: rpcPath, service: svcName, rpc },
+            });
+          }
+        } else {
+          surfaces.push({
+            surface_id: `route:gRPC:/${svcName}`,
+            kind: "route",
+            facet: "interfaces",
+            package_root: pkgRoot,
+            denominator: "source_heuristic",
+            extractor: "ts-grpc-server",
+            file: relFile,
+            lines: [i + 1, i + 1],
+            symbol: svcName,
+            details: { method: "gRPC", path: `/${svcName}`, service: svcName },
+          });
+        }
+      }
+    }
+
+    // Node.js @grpc/grpc-js client: `new AdServiceClient(AD_ADDR, ...)`
+    const mGrpcJsClient = line.match(/\bnew\s+(?:[a-zA-Z_$][\w$.]*\.)?([A-Z][a-zA-Z0-9_]+)Client\s*\(/);
+    if (
+      mGrpcJsClient?.[1] &&
+      !NON_GRPC_TS_CLIENT_RX.test(mGrpcJsClient[1]) &&
+      (hasTsGrpcImport || /(?:Service|Grpc)$/.test(mGrpcJsClient[1]))
+    ) {
+      const svcName = mGrpcJsClient[1];
+      surfaces.push({
+        surface_id: `outbound:gRPC:/${svcName}@${relFile}#L${i + 1}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "ts-grpc-client",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        symbol: svcName,
+        details: { method: "gRPC", path: `/${svcName}`, service: svcName, client_kind: "grpc-client" },
+      });
+    }
 
     if (ctrlMatch) {
       const mNest = line.match(nestRouteRx);
@@ -1380,13 +1976,18 @@ function extractTsJsSurfaces(
 
     if (!fetchMethodDef.test(line) && fetchCallStart.test(line)) {
       const expr = collectMultiLineExpr(lines, i, 15, true);
-      const mFetchArg = expr.match(/\bfetch(?:<[^()]+>)?\s*\(\s*([^,)]+)/);
-      if (mFetchArg?.[1]) {
-        const arg = mFetchArg[1].trim();
+      const mFetchStart = expr.match(/(?:^|[^\w$.])(?:(?:globalThis|window|self|undici)\.)?fetch(?:<[^()]+>)?\s*\(/);
+      const openParenIdx = mFetchStart ? mFetchStart.index! + mFetchStart[0].length - 1 : -1;
+      const arg = openParenIdx >= 0 ? extractFirstCallArg(expr, openParenIdx) : undefined;
+      if (arg) {
         const mMethod = expr.match(/\bmethod\s*:\s*["']([A-Z]+)["']/i);
         const method = mMethod?.[1]?.toUpperCase();
         const resolvedRaw = extractUrlFromExpr(arg, lines, i, tsConstants);
-        const normPath = resolvedRaw ? normalizeRouteTarget(resolvedRaw) : undefined;
+        let normPath = resolvedRaw ? normalizeRouteTarget(resolvedRaw) : undefined;
+        // Resolve relative static asset paths like `'config.json'` or `'./images.json'`
+        if (!normPath && resolvedRaw && /^(?:\.\/)?[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*\.[a-z0-9]{2,5}$/i.test(resolvedRaw)) {
+          normPath = `/${resolvedRaw.replace(/^\.\//, "")}`;
+        }
         const host = resolvedRaw ? extractUrlHost(resolvedRaw) : undefined;
         if (resolvedRaw && (normPath || host)) {
           const effMethod = method ?? "GET";
@@ -1555,6 +2156,92 @@ function extractTsJsSurfaces(
     }
   }
 
+  // @trpc/server procedures (`.query(...)` / `.mutation(...)` and `.meta({ openapi: { method, path } })`)
+  if (
+    /\b(?:Procedure|publicProcedure|protectedProcedure|authenticatedProcedure|adminProcedure|procedure)\b/.test(content) &&
+    /\.(?:query|mutation)\s*\(/.test(content)
+  ) {
+    const lineAt = (offset: number) => content.slice(0, offset).split("\n").length;
+    // 1. OpenAPI-exposed tRPC procedures via `.meta({ openapi: { method, path } })`
+    const openApiRx = /openapi\s*:\s*\{[^}]*?\bmethod\s*:\s*['"]([A-Z]+)['"][^}]*?\bpath\s*:\s*['"]([^'"]+)['"]|openapi\s*:\s*\{[^}]*?\bpath\s*:\s*['"]([^'"]+)['"][^}]*?\bmethod\s*:\s*['"]([A-Z]+)['"]/g;
+    const seenTrpcOpenApi = new Set<string>();
+    let om: RegExpExecArray | null;
+    while ((om = openApiRx.exec(content)) !== null) {
+      const method = (om[1] ?? om[4] ?? "POST").toUpperCase();
+      const rawPath = om[2] ?? om[3] ?? "";
+      if (!rawPath) continue;
+      const routePath = rawPath.startsWith("/") ? rawPath : `/${rawPath}`;
+      const key = `${method}:${routePath}`;
+      if (seenTrpcOpenApi.has(key)) continue;
+      seenTrpcOpenApi.add(key);
+      const lineNum = lineAt(om.index);
+      surfaces.push({
+        surface_id: `route:${method}:${routePath}`,
+        kind: "route",
+        facet: "interfaces",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "trpc-openapi",
+        file: relFile,
+        lines: [lineNum, lineNum],
+        details: { method, path: routePath },
+      });
+    }
+    // 2. Named tRPC procedures: `export const createDoc = authenticatedProcedure...mutation(` or `getUser: publicProcedure...query(`
+    const procRx = /(?:export\s+const\s+([a-zA-Z_$][\w$]*)\s*=|([a-zA-Z_$][\w$]*)\s*:)\s*[a-zA-Z_$][\w$]*[Pp]rocedure\b[\s\S]{0,600}?\.(query|mutation)\s*\(/g;
+    const seenTrpcProc = new Set<string>();
+    let pm: RegExpExecArray | null;
+    while ((pm = procRx.exec(content)) !== null) {
+      const procName = pm[1] ?? pm[2];
+      const procKind = pm[3]!;
+      if (!procName || seenTrpcProc.has(procName)) continue;
+      seenTrpcProc.add(procName);
+      const method = procKind === "mutation" ? "POST" : "GET";
+      const routePath = `/trpc/${procName}`;
+      const lineNum = lineAt(pm.index);
+      surfaces.push({
+        surface_id: `route:${method}:${routePath}`,
+        kind: "route",
+        facet: "interfaces",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "trpc-server",
+        file: relFile,
+        lines: [lineNum, lineNum],
+        symbol: procName,
+        details: { method, path: routePath, procedure: procName, procedure_kind: procKind },
+      });
+    }
+  }
+
+  // @ts-rest contracts & routers (`@ts-rest/core`, `initContract()`, `c.router({ ... })`)
+  if (/@ts-rest\/|initContract\s*\(/.test(content)) {
+    const lineAt = (offset: number) => content.slice(0, offset).split("\n").length;
+    const tsRestRx = /\bmethod\s*:\s*['"](GET|POST|PUT|PATCH|DELETE)['"][\s\S]{0,160}?\bpath\s*:\s*['"](\/[^'"]+)['"]|\bpath\s*:\s*['"](\/[^'"]+)['"][\s\S]{0,160}?\bmethod\s*:\s*['"](GET|POST|PUT|PATCH|DELETE)['"]/g;
+    const seenTsRest = new Set<string>();
+    let tm: RegExpExecArray | null;
+    while ((tm = tsRestRx.exec(content)) !== null) {
+      const method = (tm[1] ?? tm[4] ?? "GET").toUpperCase();
+      const routePath = tm[2] ?? tm[3] ?? "";
+      if (!routePath) continue;
+      const key = `${method}:${routePath}`;
+      if (seenTsRest.has(key)) continue;
+      seenTsRest.add(key);
+      const lineNum = lineAt(tm.index);
+      surfaces.push({
+        surface_id: `route:${method}:${routePath}`,
+        kind: "route",
+        facet: "interfaces",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "ts-rest",
+        file: relFile,
+        lines: [lineNum, lineNum],
+        details: { method, path: routePath },
+      });
+    }
+  }
+
   // Mappersmith / HttpServiceDataSource resource definitions:
   // { path: `api/v1/market-settings/{market}`, method: 'GET' }
   if (content.includes("mappersmith") || content.includes("HttpServiceDataSource") || content.includes("createService")) {
@@ -1592,6 +2279,9 @@ function extractRustSurfaces(absFile: string, relFile: string, pkgRoot: string, 
   const surfaces: SurfaceRecord[] = [];
 
   const isLibRs = relFile.endsWith("/src/lib.rs") || relFile === "src/lib.rs";
+  const isAwcFile = /\bawc::/.test(content);
+  const httpExtractor = isAwcFile ? "rust-awc" : "rust-reqwest";
+  const httpFallbackPrefix = isAwcFile ? "awc" : "reqwest";
   const pubModRx = /^\s*pub\s+mod\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*;/;
   const actixRocketAttr = /^\s*#\[(get|post|put|patch|delete)\(\s*"([^"]+)"/i;
   const axumRouteStart = /\.route\s*\(/;
@@ -1691,12 +2381,12 @@ function extractRustSurfaces(absFile: string, relFile: string, pkgRoot: string, 
         surfaces.push({
           surface_id: normPath
             ? `outbound:${method}:${normPath}@${relFile}#L${i + 1}`
-            : `outbound:reqwest:${relFile}#L${i + 1}`,
+            : `outbound:${httpFallbackPrefix}:${relFile}#L${i + 1}`,
           kind: "outbound_call",
           facet: "outbound_calls",
           package_root: pkgRoot,
           denominator: "source_heuristic",
-          extractor: "rust-reqwest",
+          extractor: httpExtractor,
           file: relFile,
           lines: [i + 1, i + 1],
           details: {
@@ -1718,12 +2408,12 @@ function extractRustSurfaces(absFile: string, relFile: string, pkgRoot: string, 
         surfaces.push({
           surface_id: normPath
             ? `outbound:${method}:${normPath}@${relFile}#L${i + 1}`
-            : `outbound:reqwest:${relFile}#L${i + 1}`,
+            : `outbound:${httpFallbackPrefix}:${relFile}#L${i + 1}`,
           kind: "outbound_call",
           facet: "outbound_calls",
           package_root: pkgRoot,
           denominator: "source_heuristic",
-          extractor: "rust-reqwest",
+          extractor: httpExtractor,
           file: relFile,
           lines: [i + 1, i + 1],
           details: {
@@ -1827,9 +2517,16 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
   // Collect class-level string constants (e.g. `private static final String CHECK_PATH = "/check";`, Kotlin `const val`)
   const stringConsts = new Map<string, string>();
   for (const l of lines) {
-    const cm = l.match(/\b(?:final\s+String|(?:const\s+)?val)\s+([A-Z_][A-Z0-9_]*)\s*(?::\s*String)?\s*=\s*["']([^"']+)["']/);
+    const cm = l.match(/\b(?:final\s+String|(?:const\s+)?val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String)?\s*=\s*(?:[^\n]*?\?:\s*)?["']([^"'\n]+)["']/);
     if (cm) stringConsts.set(cm[1]!, cm[2]!);
   }
+
+  // Java/Kotlin gRPC server ImplBase detection
+  const grpcImplBaseMatch =
+    content.match(/\bextends\s+(?:[a-zA-Z0-9_.]+\.)?([A-Z][a-zA-Z0-9_]*)ImplBase\b/) ??
+    content.match(/:\s*(?:[a-zA-Z0-9_.]+\.)?([A-Z][a-zA-Z0-9_]*)ImplBase\s*\(/);
+  const grpcServerService = grpcImplBaseMatch?.[1];
+  const seenJavaGrpc = new Set<string>();
 
   const emitJavaOutbound = (method: string, rawPath: string | undefined, lineNum: number, extractor: string, extra?: Record<string, unknown>) => {
     const normPath = rawPath ? normalizeRouteTarget(rawPath) : undefined;
@@ -2193,6 +2890,125 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
         emitJavaOutbound(mAp[1]!.toUpperCase(), resolved, i + 1, "java-apache-http");
       }
     }
+
+    // Java/Kotlin gRPC server RPC methods inside `*ImplBase` subclasses
+    if (grpcServerService) {
+      const mJavaRpc =
+        line.match(/\bpublic\s+void\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\([^)]*StreamObserver\b/) ??
+        line.match(/\boverride\s+(?:suspend\s+)?fun\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/);
+      if (!mJavaRpc && /\bpublic\s+void\s+[a-zA-Z_][a-zA-Z0-9_]*\s*\(/.test(line)) {
+        const sig = collectMultiLineExpr(lines, i, 4, false);
+        const mMultiRpc = sig.match(/\bpublic\s+void\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*\([^)]*StreamObserver\b/);
+        if (mMultiRpc?.[1]) {
+          const rpcName = mMultiRpc[1];
+          const rpcPath = `/${grpcServerService}/${rpcName}`;
+          if (!seenJavaGrpc.has(rpcPath)) {
+            seenJavaGrpc.add(rpcPath);
+            surfaces.push({
+              surface_id: `route:gRPC:${rpcPath}`,
+              kind: "route",
+              facet: "interfaces",
+              package_root: pkgRoot,
+              denominator: "source_heuristic",
+              extractor: "java-grpc-server",
+              file: relFile,
+              lines: [i + 1, i + 1],
+              symbol: `${grpcServerService}.${rpcName}`,
+              details: { method: "gRPC", path: rpcPath, service: grpcServerService, rpc: rpcName },
+            });
+          }
+        }
+      } else if (mJavaRpc?.[1]) {
+        const rpcName = mJavaRpc[1];
+        const rpcPath = `/${grpcServerService}/${rpcName}`;
+        if (!seenJavaGrpc.has(rpcPath)) {
+          seenJavaGrpc.add(rpcPath);
+          surfaces.push({
+            surface_id: `route:gRPC:${rpcPath}`,
+            kind: "route",
+            facet: "interfaces",
+            package_root: pkgRoot,
+            denominator: "source_heuristic",
+            extractor: "java-grpc-server",
+            file: relFile,
+            lines: [i + 1, i + 1],
+            symbol: `${grpcServerService}.${rpcName}`,
+            details: { method: "gRPC", path: rpcPath, service: grpcServerService, rpc: rpcName },
+          });
+        }
+      }
+    }
+
+    // Java/Kotlin gRPC clients: `@ImportGrpcClients(... types = FooBlockingStub.class)` & `FooGrpc.newBlockingStub(...)`
+    const mImportGrpc = line.match(/@ImportGrpcClients\b/);
+    if (mImportGrpc) {
+      const expr = collectMultiLineExpr(lines, i, 5, false);
+      for (const sm of expr.matchAll(/\b([A-Z][a-zA-Z0-9_]*?)(?:Blocking|Future|Async)?Stub\.class\b/g)) {
+        const svcName = sm[1]!;
+        surfaces.push({
+          surface_id: `outbound:gRPC:/${svcName}@${relFile}#L${i + 1}`,
+          kind: "outbound_call",
+          facet: "outbound_calls",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "java-grpc-client",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          symbol: svcName,
+          details: { method: "gRPC", path: `/${svcName}`, service: svcName, client_kind: "grpc-client" },
+        });
+      }
+    }
+    const mGrpcStub = line.match(/\b([A-Z][a-zA-Z0-9_]*)Grpc\.new(?:Blocking|Future|Async)?Stub\s*\(/);
+    if (mGrpcStub?.[1]) {
+      const svcName = mGrpcStub[1];
+      surfaces.push({
+        surface_id: `outbound:gRPC:/${svcName}@${relFile}#L${i + 1}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "java-grpc-client",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        symbol: svcName,
+        details: { method: "gRPC", path: `/${svcName}`, service: svcName, client_kind: "grpc-client" },
+      });
+    }
+
+    // Raw org.apache.kafka:kafka-clients consumer `.subscribe(listOf(topic))` & producer `new ProducerRecord<>(topic, ...)`
+    const mRawKafkaSub = line.match(/\bsubscribe\(\s*(?:listOf|Collections\.singletonList|Arrays\.asList|List\.of)\(\s*(?:"([a-zA-Z0-9_.-]+)"|([a-zA-Z_][a-zA-Z0-9_]*))\s*\)/);
+    if (mRawKafkaSub) {
+      const rawTopic = mRawKafkaSub[1] ?? mRawKafkaSub[2]!;
+      const topic = mRawKafkaSub[1] ?? stringConsts.get(rawTopic) ?? resolveLocalUrlVar(lines, i, rawTopic) ?? rawTopic;
+      surfaces.push({
+        surface_id: `subscription:${topic}`,
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "kafka-clients",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: topic },
+      });
+    }
+    const mRawKafkaPub = line.match(/\b(?:new\s+)?ProducerRecord(?:<[^>]*>)?\(\s*(?:"([a-zA-Z0-9_.-]+)"|([a-zA-Z_][a-zA-Z0-9_]*))\s*,/);
+    if (mRawKafkaPub) {
+      const rawTopic = mRawKafkaPub[1] ?? mRawKafkaPub[2]!;
+      const topic = mRawKafkaPub[1] ?? stringConsts.get(rawTopic) ?? resolveLocalUrlVar(lines, i, rawTopic) ?? rawTopic;
+      surfaces.push({
+        surface_id: `topic:${topic}`,
+        kind: "topic",
+        facet: "messages_published",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "kafka-clients",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: topic },
+      });
+    }
   }
 
   return surfaces;
@@ -2259,10 +3075,13 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
 
       const propRx = /b\.Property<([^>]+)>\(\s*"([^"]+)"\s*\)([\s\S]*?);/g;
       const columnDefs: SnapshotCol[] = [];
+      const seenProps = new Set<string>();
       let pm: RegExpExecArray | null;
       while ((pm = propRx.exec(block)) !== null) {
         const clrType = pm[1]!.trim();
         const propName = pm[2]!;
+        if (seenProps.has(propName.toLowerCase())) continue;
+        seenProps.add(propName.toLowerCase());
         const chain = pm[3]!;
         const colNameOverride = chain.match(/\.HasColumnName\(\s*"([^"]+)"\s*\)/)?.[1];
         const colTypeOverride = chain.match(/\.HasColumnType\(\s*"([^"]+)"\s*\)/)?.[1];
@@ -2390,16 +3209,38 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
     ? routeAttrMatch[1].replace(/\[controller\]/i, (ctrlNameMatch?.[1] ?? "").toLowerCase())
     : "";
 
-  // Collect class-level string constants for C# URL resolution (resolving interpolated const references)
+  // Collect class-level string constants & readonly fields for C# URL & Kafka topic resolution
   const csConsts = new Map<string, string>();
   for (const l of lines) {
-    const cm = l.match(/\b(?:const|static\s+readonly)\s+string\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\$@|@\$|\$|@)?"([^"\n]+)"/);
-    if (cm?.[1] && cm[3]) {
-      const isInterp = cm[2]?.includes("$") ?? false;
+    const cm =
+      l.match(/\b(?:const|(?:static\s+)?readonly)\s+string\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(\$@|@\$|\$|@)?"([^"\n]+)"/) ??
+      l.match(/\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*Environment\.GetEnvironmentVariable\([^)]+\)\s*\?\?\s*"([^"\n]+)"/);
+    if (cm?.[1]) {
+      const rawVal = cm[3] ?? cm[2];
+      if (!rawVal) continue;
+      const isInterp = cm[3] ? (cm[2]?.includes("$") ?? false) : false;
       const val = isInterp
-        ? cm[3].replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (full, ident: string) => csConsts.get(ident) ?? full)
-        : cm[3];
+        ? rawVal.replace(/\{([A-Za-z_][A-Za-z0-9_]*)\}/g, (full, ident: string) => csConsts.get(ident) ?? full)
+        : rawVal;
       csConsts.set(cm[1], val);
+    }
+  }
+
+  // Detect C# gRPC server implementation class (`class CartService : CartService.CartServiceBase` or `: Basket.BasketBase`)
+  const csGrpcBaseMatch = content.match(/\bclass\s+([A-Za-z_]\w*)(?:\s*\([^)]*\))?\s*:[^{]*\b(?:[A-Za-z_]\w*\.)?([A-Za-z_]\w*)Base\b/);
+  const csGrpcService = csGrpcBaseMatch?.[2];
+
+  // Detect injected/field gRPC clients (`Basket.BasketClient client` or `Grpc.*Client`)
+  const csGrpcClientVars = new Map<string, string>();
+  const fileUsesGrpc = /\b(?:Grpc|ServerCallContext|CallOptions|GrpcChannel|AsyncUnaryCall)\b/.test(content);
+  for (const cm of content.matchAll(/\b(([A-Za-z_]\w*\.)?([A-Z][A-Za-z0-9_]*)Client)\s+([a-zA-Z_][a-zA-Z0-9_]*)\b/g)) {
+    const hasQualifier = Boolean(cm[2]);
+    const svc = cm[3]!;
+    const varName = cm[4]!;
+    if (!hasQualifier && !fileUsesGrpc) continue;
+    if (/^I[A-Z]/.test(svc)) continue;
+    if (!/^(?:Http|Rest|Web|GraphQL|Cosmos|Redis|S3|Blob|Queue|Table|ServiceBus|EventHub|SignalR|OAuth|OpenAI)$/.test(svc)) {
+      csGrpcClientVars.set(varName, svc);
     }
   }
 
@@ -2408,7 +3249,7 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
   const azHttpTriggerStart = /\[HttpTrigger\s*\(/i;
   const minimalApiStart = /\b([a-zA-Z_][a-zA-Z0-9_]*)\.(MapGet|MapPost|MapPut|MapPatch|MapDelete)\s*\(/i;
   const refitAttr = /\[(Get|Post|Put|Patch|Delete)\(\s*"([^"]+)"\s*\)\]/i;
-  const httpClientStart = /\b([a-zA-Z_][a-zA-Z0-9_]*)\.(GetAsync|GetFromJsonAsync|GetStringAsync|GetStreamAsync|PostAsync|PostAsJsonAsync|PutAsync|PutAsJsonAsync|PatchAsync|DeleteAsync)\s*\(/;
+  const httpClientStart = /\b([a-zA-Z_][a-zA-Z0-9_]*)\.(GetAsync|GetFromJsonAsync|GetStringAsync|GetStreamAsync|PostAsync|PostAsJsonAsync|PutAsync|PutAsJsonAsync|PatchAsync|DeleteAsync)(?:<[^()\n]+>)?\s*\(/;
   const httpReqMsgStart = /\bnew\s+HttpRequestMessage\s*\(/;
   const restRequestStart = /\bnew\s+RestRequest\s*\(/;
   const nonHttpReceiverRx = /(?:repo|repository|store|db|context|collection|container|cache|redis|blob|table|queue|cosmos|mongo|set|dao|dal|storage)$/i;
@@ -2439,8 +3280,9 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
   const cosmosClientCtor = /\bnew\s+CosmosClient\(/;
 
   // Messaging: Confluent.Kafka, MassTransit, WolverineFx, Azure Service Bus, RabbitMQ, CAP, NServiceBus, Azure Functions
-  const kafkaProduce = /\.Produce(?:Async)?\(\s*"([a-zA-Z0-9_.-]+)"/;
-  const kafkaSubscribe = /\.Subscribe\(\s*"([a-zA-Z0-9_.-]+)"/;
+  const kafkaProduce = /\.Produce(?:Async)?\(\s*(?:"([a-zA-Z0-9_.-]+)"|([A-Za-z_][A-Za-z0-9_.]*))/;
+  const kafkaSubscribe = /\.Subscribe\(\s*(?:"([a-zA-Z0-9_.-]+)"|([A-Za-z_][A-Za-z0-9_.]*))/;
+  const eventBusAddSub = /\.AddSubscription<\s*([A-Za-z0-9_.]+)\s*,\s*([A-Za-z0-9_.]+)\s*>\s*\(/;
   // Custom Kafka consumer wrappers: MessageConsumerBase<TKey, TMsg>, DynamicMessageConsumerBase, *KafkaConsumerBase, IKafkaConsumer, IMessageConsumer
   const csharpCustomKafkaConsumer =
     /\bclass\s+([A-Za-z0-9_]+)\s*:[^{]*\b((?:Dynamic)?(?:Message|Kafka)ConsumerBase|I(?:Kafka|Message)Consumer)\b(?:<([^>]+)>)?/;
@@ -2453,8 +3295,8 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
   const serviceBusSender = /\.CreateSender\(\s*"([a-zA-Z0-9_.-]+)"/;
   const serviceBusSub = /(?:\.CreateProcessor|\[ServiceBusTrigger)\(\s*(?:(?:queueName|topicName)\s*:\s*)?"([a-zA-Z0-9_.-]+)"/;
   const azFuncQueueSub = /\[(?:QueueTrigger|EventHubTrigger|CosmosDBTrigger)\(\s*(?:(?:queueName|eventHubName|databaseName)\s*:\s*)?"([a-zA-Z0-9_.-]+)"/;
-  const rabbitPublish = /\.BasicPublish\([^)]*routingKey\s*:\s*"([a-zA-Z0-9_.-]+)"/;
-  const rabbitConsume = /\.BasicConsume\([^)]*queue\s*:\s*"([a-zA-Z0-9_.-]+)"/;
+  const rabbitPublish = /\.BasicPublish(?:Async)?\([^)]*routingKey\s*:\s*"([a-zA-Z0-9_.-]+)"/;
+  const rabbitConsume = /\.BasicConsume(?:Async)?\([^)]*queue\s*:\s*"([a-zA-Z0-9_.-]+)"/;
   const capSubscribe = /\[CapSubscribe\(\s*"([a-zA-Z0-9_.-]+)"/;
   const capPublish = /\.PublishAsync\(\s*"([a-zA-Z0-9_.-]+)"/;
 
@@ -2498,7 +3340,7 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
         actionPath.startsWith("/") || actionPath.startsWith("~/")
           ? actionPath.replace(/^~/, "")
           : joinPaths(ctrlPrefix, actionPath);
-      if (/\[action\]/i.test(routePath)) {
+      const findActionName = (): string | undefined => {
         const nextSig = lines
           .slice(i + 1, Math.min(i + 12, lines.length))
           .filter((l) => {
@@ -2510,9 +3352,17 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
           /\b(?:public|private|protected|internal|async|virtual|override|static|sealed|new)\s+(?:[\w<>,?.\[\]\s]+?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*\(/,
         ) ?? nextSig.match(/\b([A-Za-z_][A-Za-z0-9_]*)\s*(?:<[^>]+>)?\s*\(/);
         const actionName = actionMatch?.[1];
-        if (actionName && !/^(if|for|while|switch|catch|return|new|await)$/i.test(actionName)) {
+        return actionName && !/^(if|for|while|switch|catch|return|new|await)$/i.test(actionName) ? actionName : undefined;
+      };
+      if (/\[action\]/i.test(routePath)) {
+        const actionName = findActionName();
+        if (actionName) {
           routePath = routePath.replace(/\[action\]/gi, actionName);
         }
+      } else if (!ctrlPrefix && !actionPath && ctrlNameMatch?.[1]) {
+        // Conventional MVC routing (app.MapDefaultControllerRoute()): /{Controller}/{Action}
+        const actionName = findActionName();
+        routePath = actionName ? `/${ctrlNameMatch[1]}/${actionName}` : `/${ctrlNameMatch[1]}`;
       }
       surfaces.push({
         surface_id: `route:${method}:${routePath}`,
@@ -2594,9 +3444,147 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
       continue;
     }
 
+    // YARP MapForwarder(pattern, destinationPrefix, transformerPath?)
+    const mFwd = line.match(/\.MapForwarder\(\s*"([^"]+)"\s*,\s*"([^"]+)"(?:\s*,\s*"([^"]+)")?/);
+    if (mFwd) {
+      const inPath = mFwd[1]!.startsWith("/") ? mFwd[1]! : `/${mFwd[1]!}`;
+      const destHost = mFwd[2]!;
+      const destPath = mFwd[3] ? (mFwd[3].startsWith("/") ? mFwd[3] : `/${mFwd[3]}`) : inPath;
+      pushUnique({
+        surface_id: `route:ANY:${inPath}`,
+        kind: "route",
+        facet: "interfaces",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "yarp-forwarder",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { method: "ANY", path: inPath, forward_to: destHost },
+      });
+      pushUnique({
+        surface_id: `outbound:ANY:${destPath}@${relFile}#L${i + 1}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "yarp-forwarder",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { method: "ANY", path: destPath, target: destHost },
+      });
+    }
+
+    // ASP.NET Core MapHealthChecks("/health")
+    const mHealth = line.match(/\.MapHealthChecks\(\s*"([^"]+)"/);
+    if (mHealth?.[1]) {
+      const healthPath = mHealth[1].startsWith("/") ? mHealth[1] : `/${mHealth[1]}`;
+      pushUnique({
+        surface_id: `route:GET:${healthPath}`,
+        kind: "route",
+        facet: "interfaces",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "aspnetcore-health",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { method: "GET", path: healthPath },
+      });
+    }
+
+    // C# gRPC server registration: `app.MapGrpcService<BasketService>()`
+    const mMapGrpc = line.match(/\.MapGrpcService<\s*([A-Za-z0-9_.]+)\s*>\s*\(/);
+    if (mMapGrpc?.[1]) {
+      const svcName = mMapGrpc[1].split(".").pop()!;
+      pushUnique({
+        surface_id: `route:gRPC:/${svcName}`,
+        kind: "route",
+        facet: "interfaces",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "csharp-grpc-server",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        symbol: svcName,
+        details: { method: "gRPC", path: `/${svcName}`, service: svcName },
+      });
+    }
+
+    // C# gRPC server RPC override inside `*Base` class: `public override Task<...> GetBasket(..., ServerCallContext context)`
+    if (csGrpcService && /\boverride\b/.test(line)) {
+      const sig = collectMultiLineExpr(lines, i, 4, false);
+      const mRpc = sig.match(/\boverride\s+(?:async\s+)?Task(?:<[^>]+>)?\s+([A-Z][A-Za-z0-9_]*)\s*\([^)]*ServerCallContext\b/);
+      if (mRpc?.[1]) {
+        const rpcName = mRpc[1];
+        const rpcPath = `/${csGrpcService}/${rpcName}`;
+        pushUnique({
+          surface_id: `route:gRPC:${rpcPath}`,
+          kind: "route",
+          facet: "interfaces",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "csharp-grpc-server",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          symbol: `${csGrpcService}.${rpcName}`,
+          details: { method: "gRPC", path: rpcPath, service: csGrpcService, rpc: rpcName },
+        });
+      }
+    }
+
+    // C# gRPC client DI registration: `AddGrpcClient<Basket.BasketClient>(o => o.Address = new("http://basket-api"))`
+    const mAddGrpcClient = line.match(/\.AddGrpcClient<\s*([A-Za-z0-9_.]+)\s*>\s*\(/);
+    if (mAddGrpcClient?.[1]) {
+      const rawType = mAddGrpcClient[1].split(".").pop()!;
+      const svcName = rawType.replace(/Client$/, "") || rawType;
+      const expr = collectMultiLineExpr(lines, i, 5, true);
+      const addrMatch = expr.match(/Address\s*=\s*new(?:\s+Uri)?\(\s*"([^"]+)"/);
+      pushUnique({
+        surface_id: `outbound:gRPC:/${svcName}@${relFile}#L${i + 1}`,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "csharp-grpc-client",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        symbol: svcName,
+        details: {
+          method: "gRPC",
+          path: `/${svcName}`,
+          service: svcName,
+          client_kind: "grpc-client",
+          ...(addrMatch?.[1] ? { target: addrMatch[1] } : {}),
+        },
+      });
+    }
+
+    // C# gRPC `*Client` method invocations: `basketClient.GetBasketAsync(...)`
+    if (csGrpcClientVars.size > 0) {
+      for (const [varName, svcName] of csGrpcClientVars) {
+        const escaped = varName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        const mGrpcCall = line.match(new RegExp(`\\b${escaped}\\.([A-Z][A-Za-z0-9_]*Async)\\s*\\(`));
+        if (mGrpcCall?.[1]) {
+          const rpcName = mGrpcCall[1].replace(/Async$/, "");
+          const rpcPath = `/${svcName}/${rpcName}`;
+          pushUnique({
+            surface_id: `outbound:gRPC:${rpcPath}@${relFile}#L${i + 1}`,
+            kind: "outbound_call",
+            facet: "outbound_calls",
+            package_root: pkgRoot,
+            denominator: "source_heuristic",
+            extractor: "csharp-grpc-client",
+            file: relFile,
+            lines: [i + 1, i + 1],
+            symbol: `${svcName}.${rpcName}`,
+            details: { method: "gRPC", path: rpcPath, service: svcName, rpc: rpcName, client_kind: "grpc-client" },
+          });
+        }
+      }
+    }
+
     if (httpClientStart.test(line)) {
       const expr = collectMultiLineExpr(lines, i, 8, true);
-      const mHc = expr.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\.(GetAsync|GetFromJsonAsync|GetStringAsync|GetStreamAsync|PostAsync|PostAsJsonAsync|PutAsync|PutAsJsonAsync|PatchAsync|DeleteAsync)\s*\(\s*([^,)]+)/);
+      const mHc = expr.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\.(GetAsync|GetFromJsonAsync|GetStringAsync|GetStreamAsync|PostAsync|PostAsJsonAsync|PutAsync|PutAsJsonAsync|PatchAsync|DeleteAsync)(?:<[^()]+>)?\s*\(\s*([^,)]+)/);
       if (mHc) {
         const receiver = mHc[1]!;
         const fn = mHc[2]!.toLowerCase();
@@ -2614,7 +3602,10 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
                 : fn.startsWith("delete")
                   ? "DELETE"
                   : "GET";
-          const normPath = resolved ? normalizeRouteTarget(resolved) : undefined;
+          const normalizedInput = resolved && !resolved.startsWith("/") && !/^https?:\/\//i.test(resolved) && /^[a-zA-Z0-9_.-]+\//.test(resolved)
+            ? `/${resolved}`
+            : resolved;
+          const normPath = normalizedInput ? normalizeRouteTarget(normalizedInput) : undefined;
           const host = resolved ? extractUrlHost(resolved) : undefined;
           surfaces.push({
             surface_id: normPath ? `outbound:${method}:${normPath}@${relFile}#L${i + 1}` : `outbound:httpclient:${relFile}#L${i + 1}`,
@@ -2744,34 +3735,76 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
       });
     }
 
-    // Messaging: Kafka / WolverineFx / MassTransit / NServiceBus / Azure Service Bus / RabbitMQ / CAP
+    // Messaging: Kafka / WolverineFx / MassTransit / NServiceBus / Azure Service Bus / RabbitMQ / EventBus / CAP
     const mKp = line.match(kafkaProduce);
     if (mKp) {
-      pushUnique({
-        surface_id: `topic:${mKp[1]!}`,
-        kind: "topic",
-        facet: "messages_published",
-        package_root: pkgRoot,
-        denominator: "source_heuristic",
-        extractor: "confluent-kafka",
-        file: relFile,
-        lines: [i + 1, i + 1],
-        details: { channel: mKp[1]! },
-      });
+      const ch = mKp[1] ?? (mKp[2] ? (csConsts.get(mKp[2]) ?? csConsts.get(mKp[2].split(".").pop()!)) : undefined);
+      if (ch) {
+        pushUnique({
+          surface_id: `topic:${ch}`,
+          kind: "topic",
+          facet: "messages_published",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "confluent-kafka",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: { channel: ch },
+        });
+      }
     }
     const mKs = line.match(kafkaSubscribe);
-    if (mKs) {
+    if (mKs && (/Kafka|IConsumer|ConsumerBuilder|Confluent/i.test(content) || Boolean(mKs[1]))) {
+      const ch = mKs[1] ?? (mKs[2] ? (csConsts.get(mKs[2]) ?? csConsts.get(mKs[2].split(".").pop()!)) : undefined);
+      if (ch) {
+        pushUnique({
+          surface_id: `subscription:${ch}`,
+          kind: "subscription",
+          facet: "messages_consumed",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "confluent-kafka",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: { channel: ch },
+        });
+      }
+    }
+    // RabbitMQ / EventBus `AddSubscription<TEvent, THandler>()`
+    const mEbSub = line.match(eventBusAddSub);
+    if (mEbSub?.[1] && mEbSub[2]) {
+      const eventName = mEbSub[1].split(".").pop()!;
+      const handlerName = mEbSub[2].split(".").pop()!;
       pushUnique({
-        surface_id: `subscription:${mKs[1]!}`,
+        surface_id: `subscription:${eventName}`,
         kind: "subscription",
         facet: "messages_consumed",
         package_root: pkgRoot,
         denominator: "source_heuristic",
-        extractor: "confluent-kafka",
+        extractor: "rabbitmq-eventbus",
         file: relFile,
         lines: [i + 1, i + 1],
-        details: { channel: mKs[1]! },
+        symbol: handlerName,
+        details: { channel: eventName, event: eventName, handler: handlerName },
       });
+    }
+    // RabbitMQ / EventBus `eventBus.PublishAsync(new OrderStartedIntegrationEvent(...))`
+    if (/\b(?:IEventBus|eventBus|_eventBus)\b/.test(content) && /\.PublishAsync\s*\(/.test(line)) {
+      const mNewEvt = line.match(/\.PublishAsync\s*\(\s*new\s+([A-Za-z0-9_.]+)\s*\(/);
+      const evtName = mNewEvt?.[1]?.split(".").pop();
+      if (evtName) {
+        pushUnique({
+          surface_id: `topic:${evtName}`,
+          kind: "topic",
+          facet: "messages_published",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "rabbitmq-eventbus",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: { channel: evtName, event: evtName },
+        });
+      }
     }
     const mCustomKafka = line.match(csharpCustomKafkaConsumer);
     if (mCustomKafka) {
@@ -3700,6 +4733,7 @@ export function extractHeuristicSurfaces(
   const singularize = (n: string) =>
     n.endsWith("ies") ? `${n.slice(0, -3)}y` : n.endsWith("ses") ? n.slice(0, -2) : n.endsWith("s") && n.length > 3 ? n.slice(0, -1) : n;
   const entityTablesByPkg = new Map<string, Set<string>>();
+  const entityClassesByPkg = new Map<string, Set<string>>();
   const richTablesGlobal = new Set<string>();
   for (const s of surfaces) {
     if (s.kind !== "table") continue;
@@ -3709,21 +4743,51 @@ export function extractHeuristicSurfaces(
       const set = entityTablesByPkg.get(s.package_root) ?? new Set<string>();
       set.add(n);
       entityTablesByPkg.set(s.package_root, set);
+      if (s.symbol) {
+        const clsSet = entityClassesByPkg.get(s.package_root) ?? new Set<string>();
+        clsSet.add(s.symbol.toLowerCase());
+        entityClassesByPkg.set(s.package_root, clsSet);
+      }
     }
     if (hasCols(s)) {
       richTablesGlobal.add(n);
       richTablesGlobal.add(singularize(n));
     }
   }
-  if (pkgsWithEfSnapshot.size > 0 || entityTablesByPkg.size > 0 || richTablesGlobal.size > 0) {
+  if (surfaces.some((s) => s.kind === "table")) {
+    const allTableNorms = new Set<string>();
+    for (const s of surfaces) {
+      if (s.kind !== "table") continue;
+      const rawName = String(s.details?.table ?? s.surface_id.replace(/^table:/, ""));
+      const n = normTbl(rawName);
+      if (!rawName.endsWith("Entity") && !/EntityTypeConfiguration$/i.test(rawName)) {
+        allTableNorms.add(n);
+        allTableNorms.add(singularize(n));
+      }
+    }
+    const GENERIC_DB_HANDLES = new Set(["postgres-db", "sql-db"]);
     const filtered = surfaces.filter((s) => {
       if (s.kind !== "table") return true;
       const rawName = String(s.details?.table ?? s.surface_id.replace(/^table:/, ""));
       const n = normTbl(rawName);
+      // Exclude generic DB connection handles and EF Core EntityTypeConfiguration classes from table surfaces
+      if (GENERIC_DB_HANDLES.has(rawName.toLowerCase())) return false;
+      if (/EntityTypeConfiguration$/i.test(rawName) || (s.symbol && /EntityTypeConfiguration$/i.test(s.symbol))) {
+        return false;
+      }
+      // Deduplicate C# *Entity pseudo-table names when a matching lowercase SQL table exists (e.g. OrderEntity vs order)
+      if (/Entity$/i.test(rawName) && rawName.length > 6) {
+        const stem = normTbl(rawName.replace(/Entity$/i, ""));
+        if (allTableNorms.has(stem) || allTableNorms.has(singularize(stem))) return false;
+      }
       if (s.extractor === "efcore-dbset") {
         if (pkgsWithEfSnapshot.has(s.package_root)) return false;
         const pkgSet = entityTablesByPkg.get(s.package_root);
         if (pkgSet && pkgSet.has(n)) return false;
+        // Reconcile DbSet<OrderEntity> Orders against [Table("order")] on OrderEntity
+        const entCls = typeof s.details?.entity === "string" ? s.details.entity.split(".").pop()?.toLowerCase() : undefined;
+        const pkgClsSet = entityClassesByPkg.get(s.package_root);
+        if (entCls && pkgClsSet && pkgClsSet.has(entCls)) return false;
         if (!hasCols(s) && (richTablesGlobal.has(n) || richTablesGlobal.has(singularize(n)))) return false;
       } else if (s.extractor === "efcore-entity" && !hasCols(s)) {
         if (richTablesGlobal.has(n) || richTablesGlobal.has(singularize(n))) return false;

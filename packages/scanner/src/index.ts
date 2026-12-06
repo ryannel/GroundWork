@@ -7,4 +7,5 @@ export * from "./cite-anchors.js";
 export * from "./structure.js";
 export * from "./call-graph.js";
 export * from "./screens.js";
+export * from "./doc-extract.js";
 export * from "./scan-repo.js";

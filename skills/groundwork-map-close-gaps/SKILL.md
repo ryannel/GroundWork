@@ -20,4 +20,6 @@ Use each gap’s `blocking`, `tier` and `remediation` fields. For a blocking sca
 
 For a structural red flag, trace the missing relationship. When the source confirms an intentional exception, record a cited `verified_exception` attestation and identify the target for table or screen findings. For triaged surfaces, use a canonical surface key, an applicable disposition (`operational`, `dead_code`, `test_only` or `deferred`) and a reason.
 
+When closing model gaps, always write plain-English prose for first-time viewers: replace mechanical `component.does` templates or license-header scrapes with real 1–2 sentence domain descriptions, add clear `store.notes` and human `name` + `summary` on `topic.messages[]`, and never leak raw `prefix:slug` IDs into human-facing summaries.
+
 Rerun the workspace check after edits. Report which findings cleared, which remain blocking, and where the evidence runs out. Generate evidence and the SQLite index through GroundWork.

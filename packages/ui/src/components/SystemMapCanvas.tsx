@@ -1003,7 +1003,8 @@ export function SystemMapCanvas({
             "elk.spacing.nodeNode": "22",
             "elk.layered.spacing.nodeNodeBetweenLayers": "48",
             "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
-            "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
+            // Omit elk.layered.considerModelOrder.strategy on nested compound containers:
+            // ELKjs crashes with INCLUDE_CHILDREN when a cross-hierarchy edge crosses a child container with model-order enabled.
             "elk.nodeSize.constraints": "MINIMUM_SIZE",
             "elk.nodeSize.minimum": "(320,160)",
           },
@@ -1105,7 +1106,7 @@ export function SystemMapCanvas({
             "elk.spacing.nodeNode": depth === 0 ? "24" : "20",
             "elk.layered.spacing.nodeNodeBetweenLayers": depth === 0 ? "52" : "44",
             "elk.layered.nodePlacement.strategy": "NETWORK_SIMPLEX",
-            "elk.layered.considerModelOrder.strategy": "NODES_AND_EDGES",
+            // Omit elk.layered.considerModelOrder.strategy on nested compound containers (see expandedSysNode above).
           },
           children: nestedChildren,
         };
@@ -1505,6 +1506,8 @@ export function SystemMapCanvas({
         layoutAnimRafRef.current = requestAnimationFrame(tick);
       };
       layoutAnimRafRef.current = requestAnimationFrame(tick);
+    }).catch((err) => {
+      if (!cancelled) console.error("SystemMapCanvas ELK layout failed:", err);
     });
 
     return () => {

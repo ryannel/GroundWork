@@ -6,6 +6,7 @@ import {
   ExternalLink,
   FileCode2,
   GitBranch,
+  GitCompare,
   Globe,
   Layers,
   Layout,
@@ -22,6 +23,7 @@ import {
 import { useEffect, useMemo, useState } from "react";
 import type {
   ComponentCodeInfoPayload,
+  LoadedCapabilityPayload,
   LoadedComponent,
   ScreenBlockKindPayload,
   ScreenBlueprintBlockPayload,
@@ -61,6 +63,35 @@ function blockMatchesTab(block: ScreenBlueprintBlockPayload, activeTabValue: str
 function topRouteGroup(route: string): string {
   const seg = route.replace(/^\//, "").split("/").filter(Boolean)[0];
   return seg ? `/${seg}` : "/";
+}
+
+function humanizeRouteGroup(lg: string): string {
+  const cleaned = lg.replace(/^_+/, "").replace(/[-_]+/g, " ").trim();
+  if (!cleaned) return lg;
+  if (/^v\d+$/i.test(cleaned)) return cleaned.toLowerCase();
+  return cleaned
+    .split(/\s+/)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(" ");
+}
+
+function isInternalScreenRoute(route: string): boolean {
+  return /\/\[__[^]]+\]|\/__[^/]+|__htmltopdf/i.test(route);
+}
+
+function normalizeScreenRoute(route: string): string {
+  return (
+    route
+      .trim()
+      .replace(/^screen:[^/]+\//i, "/")
+      .replace(/^screen:/i, "/")
+      .replace(/\/+/g, "/")
+      .replace(/\/+$/, "")
+      .replace(/\{[^}]+\}/g, ":param")
+      .replace(/:[a-zA-Z0-9_]+/g, ":param")
+      .replace(/\[[^\]]+\]/g, ":param")
+      .toLowerCase() || "/"
+  );
 }
 
 function WireframeSkeleton({ kind }: { kind: ScreenBlockKindPayload }) {
@@ -205,7 +236,7 @@ export function ScreenWireframeCard({
           </div>
           {screen.layout_group && (
             <span className="badge slate" style={{ fontSize: 10.5 }}>
-              {screen.layout_group}
+              {humanizeRouteGroup(screen.layout_group)}
             </span>
           )}
           <span className={`badge ${screen.rendering === "client" ? "indigo" : "emerald"}`} style={{ fontSize: 10.5 }}>
@@ -224,7 +255,13 @@ export function ScreenWireframeCard({
               }`}
               style={{ fontSize: 10.5 }}
             >
-              {diffKind === "added" ? "+ Added" : diffKind === "impacted" ? "API Impacted" : diffKind}
+              {diffKind === "added"
+                ? "+ Added"
+                : diffKind === "modified"
+                  ? "~ Updated"
+                  : diffKind === "removed"
+                    ? "- Removed"
+                    : "API Impacted"}
             </span>
           )}
         </div>
@@ -520,6 +557,7 @@ interface ScreensExplorerProps {
   comp: LoadedComponent;
   codeInfo?: ComponentCodeInfoPayload;
   diffByEntity?: ReadonlyMap<string, "added" | "modified" | "removed">;
+  fromCapability?: LoadedCapabilityPayload;
   onOpenCallGraph?: (file: string) => void;
 }
 
@@ -528,6 +566,7 @@ export function ScreensExplorer({
   comp,
   codeInfo,
   diffByEntity,
+  fromCapability,
   onOpenCallGraph,
 }: ScreensExplorerProps) {
   const [apiData, setApiData] = useState<ScreensApiResponse | null>(null);
@@ -535,6 +574,7 @@ export function ScreensExplorer({
   const [viewMode, setViewMode] = useState<"wireframe" | "navmap">("wireframe");
   const [query, setQuery] = useState("");
   const [groupFilter, setGroupFilter] = useState<string>("all");
+  const [onlyChangedInCap, setOnlyChangedInCap] = useState(false);
   const [selectedSurfaceId, setSelectedSurfaceId] = useState<string | null>(null);
 
   useEffect(() => {
@@ -618,9 +658,65 @@ export function ScreensExplorer({
     return [...set].sort();
   }, [screens]);
 
+  // Resolve capability diff kind per screen (matching exact surface_id, normalized route, or capability topology surfaces)
+  const screenDiffById = useMemo(() => {
+    const map = new Map<string, "added" | "modified" | "removed">();
+    const routeDiffs = new Map<string, "added" | "modified" | "removed">();
+    if (diffByEntity) {
+      for (const [k, v] of diffByEntity.entries()) {
+        if (k.startsWith("screen:") || k.startsWith("/")) {
+          routeDiffs.set(normalizeScreenRoute(k), v);
+        }
+      }
+    }
+    for (const ds of fromCapability?.design?.screens ?? []) {
+      const dk: "added" | "modified" | "removed" =
+        ds.change_kind === "added" || ds.change_kind === "removed" ? ds.change_kind : "modified";
+      if (ds.route) routeDiffs.set(normalizeScreenRoute(ds.route), dk);
+      if (ds.screen) routeDiffs.set(normalizeScreenRoute(ds.screen), dk);
+    }
+    const capComp = fromCapability?.topology?.components.find((c) => c.target === comp.id);
+    if (capComp) {
+      for (const s of capComp.adds_surfaces ?? []) {
+        if (s.startsWith("screen:") || s.startsWith("/")) {
+          routeDiffs.set(normalizeScreenRoute(s), "added");
+        }
+      }
+      for (const m of capComp.modifies_surfaces ?? []) {
+        if (m.surface.startsWith("screen:") || m.surface.startsWith("/")) {
+          if (!routeDiffs.has(normalizeScreenRoute(m.surface))) {
+            routeDiffs.set(normalizeScreenRoute(m.surface), "modified");
+          }
+        }
+      }
+    }
+    for (const sc of screens) {
+      const direct =
+        diffByEntity?.get(sc.surface_id) ??
+        diffByEntity?.get(`screen:${comp.slug}/${sc.route.replace(/^\//, "")}`) ??
+        routeDiffs.get(normalizeScreenRoute(sc.route));
+      if (direct) map.set(sc.surface_id, direct);
+    }
+    return map;
+  }, [screens, diffByEntity, fromCapability, comp.id, comp.slug]);
+
+  const changedScreenCount = screenDiffById.size;
+
+  // Auto-select the first capability-changed screen when capability diffs touch screens
+  useEffect(() => {
+    if (changedScreenCount === 0) {
+      setOnlyChangedInCap(false);
+      return;
+    }
+    setOnlyChangedInCap(true);
+    const firstChanged = screens.find((s) => screenDiffById.has(s.surface_id));
+    if (firstChanged) setSelectedSurfaceId(firstChanged.surface_id);
+  }, [changedScreenCount, comp.id, screens, screenDiffById]);
+
   const filteredScreens = useMemo(() => {
     const q = query.trim().toLowerCase();
     return screens.filter((s) => {
+      if (onlyChangedInCap && !screenDiffById.has(s.surface_id)) return false;
       if (groupFilter !== "all" && (s.layout_group ?? "none") !== groupFilter) return false;
       if (!q) return true;
       return (
@@ -629,7 +725,7 @@ export function ScreensExplorer({
         s.blocks.some((b) => b.label.toLowerCase().includes(q) || b.component.toLowerCase().includes(q))
       );
     });
-  }, [screens, query, groupFilter]);
+  }, [screens, query, groupFilter, onlyChangedInCap, screenDiffById]);
 
   const groupedSitemap = useMemo(() => {
     const groups = new Map<string, ScreenBlueprintPayload[]>();
@@ -639,7 +735,12 @@ export function ScreensExplorer({
       arr.push(s);
       groups.set(g, arr);
     }
-    return [...groups.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+    return [...groups.entries()].sort((a, b) => {
+      const aInt = isInternalScreenRoute(a[0]) ? 1 : 0;
+      const bInt = isInternalScreenRoute(b[0]) ? 1 : 0;
+      if (aInt !== bInt) return aInt - bInt;
+      return a[0].localeCompare(b[0]);
+    });
   }, [filteredScreens]);
 
   const selectedScreen = useMemo(() => {
@@ -647,8 +748,11 @@ export function ScreensExplorer({
       const hit = screens.find((s) => s.surface_id === selectedSurfaceId);
       if (hit) return hit;
     }
-    return filteredScreens[0] ?? screens[0] ?? null;
-  }, [screens, filteredScreens, selectedSurfaceId]);
+    const firstChanged = filteredScreens.find((s) => screenDiffById.has(s.surface_id));
+    if (firstChanged) return firstChanged;
+    const firstUserFacing = filteredScreens.find((s) => !isInternalScreenRoute(s.route));
+    return firstUserFacing ?? filteredScreens[0] ?? screens[0] ?? null;
+  }, [screens, filteredScreens, selectedSurfaceId, screenDiffById]);
 
   // Layout for interactive SVG Navigation Map
   const navGraph = useMemo(() => {
@@ -749,11 +853,6 @@ export function ScreensExplorer({
             <strong>{totalNavLinks}</strong> nav links · <strong>{totalOverlays}</strong> modals/drawers ·{" "}
             <strong>{totalApis}</strong> API calls
           </span>
-          {apiData?.available && (
-            <span className="badge emerald" style={{ fontSize: 10.5 }}>
-              Zero-Build AST Blueprints
-            </span>
-          )}
         </div>
 
         <div className="pill-group">
@@ -788,14 +887,20 @@ export function ScreensExplorer({
             <span>Screen-to-Screen Navigation Graph — click any screen to inspect its schematic wireframe</span>
             <span className="mono">{navGraph.nodes.length} pages · {navGraph.edges.length} links</span>
           </div>
-          <div style={{ height: 520, position: "relative" }}>
-            <InteractiveViewport contentWidth={navGraph.width} contentHeight={navGraph.height}>
-              <svg width={navGraph.width} height={navGraph.height} style={{ display: "block" }}>
+          <div style={{ height: 520, position: "relative", display: "flex", flexDirection: "column" }}>
+            <InteractiveViewport
+              bounds={{ minX: 0, minY: 0, width: navGraph.width, height: navGraph.height }}
+              fitKey={navGraph.nodes.length}
+              style={{ flex: 1, height: "100%", border: "none", borderRadius: 0 }}
+              svgDefs={
                 <defs>
                   <marker id="screen-nav-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
                     <path d="M 0 1 L 10 5 L 0 9 z" fill="#6366f1" />
                   </marker>
                 </defs>
+              }
+            >
+              <g>
                 {/* Column headers */}
                 {navGraph.groups.map(([gName], colIdx) => (
                   <text
@@ -860,7 +965,7 @@ export function ScreensExplorer({
                     </g>
                   );
                 })}
-              </svg>
+              </g>
             </InteractiveViewport>
           </div>
         </div>
@@ -887,6 +992,20 @@ export function ScreensExplorer({
                   }}
                 />
               </div>
+              {changedScreenCount > 0 && (
+                <button
+                  type="button"
+                  className={`ep-plan-filter-chip ${onlyChangedInCap ? "active" : ""}`}
+                  onClick={() => setOnlyChangedInCap((v) => !v)}
+                  title="Show only screens added or updated by this capability"
+                >
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <GitCompare size={12} />
+                    <span>Changed in Capability</span>
+                  </span>
+                  <span className="ep-plan-filter-count">{changedScreenCount}</span>
+                </button>
+              )}
               {layoutGroups.length > 0 && (
                 <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
                   <button
@@ -903,7 +1022,7 @@ export function ScreensExplorer({
                       style={{ fontSize: 10.5, padding: "2px 7px" }}
                       onClick={() => setGroupFilter(lg)}
                     >
-                      {lg}
+                      {humanizeRouteGroup(lg)}
                     </button>
                   ))}
                 </div>
@@ -929,7 +1048,7 @@ export function ScreensExplorer({
                     {groupScreens.map((sc) => {
                       const isSel = selectedScreen?.surface_id === sc.surface_id;
                       const ovCount = sc.blocks.filter((b) => b.overlay).length;
-                      const diff = diffByEntity?.get(sc.surface_id);
+                      const diff = screenDiffById.get(sc.surface_id);
                       return (
                         <button
                           key={sc.surface_id}
@@ -961,8 +1080,11 @@ export function ScreensExplorer({
                               {sc.route}
                             </span>
                             {diff && (
-                              <span className={`badge ${diff === "added" ? "emerald" : "amber"}`} style={{ fontSize: 9.5 }}>
-                                {diff}
+                              <span
+                                className={`badge ${diff === "added" ? "emerald" : diff === "removed" ? "rose" : "amber"}`}
+                                style={{ fontSize: 9.5, flexShrink: 0 }}
+                              >
+                                {diff === "added" ? "+ Added" : diff === "removed" ? "- Removed" : "~ Updated"}
                               </span>
                             )}
                           </div>
@@ -986,7 +1108,7 @@ export function ScreensExplorer({
               <ScreenWireframeCard
                 screen={selectedScreen}
                 codeInfo={codeInfo}
-                diffKind={diffByEntity?.get(selectedScreen.surface_id)}
+                diffKind={screenDiffById.get(selectedScreen.surface_id)}
                 onOpenCallGraph={onOpenCallGraph}
               />
 
@@ -1029,7 +1151,7 @@ export function ScreensExplorer({
                     <GitBranch size={13} color="#10b981" /> Reached From ({(incomingBySurface.get(selectedScreen.surface_id) ?? []).length})
                   </div>
                   {(incomingBySurface.get(selectedScreen.surface_id) ?? []).length === 0 ? (
-                    <div style={{ fontSize: 12, color: "var(--text-faint)" }}>No incoming links from other scanned screens.</div>
+                    <div style={{ fontSize: 12, color: "var(--text-faint)" }}>No other screens link directly here.</div>
                   ) : (
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       {(incomingBySurface.get(selectedScreen.surface_id) ?? []).map((src) => (
@@ -1055,7 +1177,7 @@ export function ScreensExplorer({
                   </div>
                   {selectedScreen.api_calls.length === 0 ? (
                     <div style={{ fontSize: 12, color: "var(--text-faint)" }}>
-                      No direct or call-graph HTTP calls traced from this screen.
+                      No backend API calls detected directly from this screen.
                     </div>
                   ) : (
                     <div style={{ display: "flex", flexDirection: "column", gap: 5 }}>

@@ -105,6 +105,11 @@ function dedupeFrameworks(frameworks: readonly FrameworkDetection[]): FrameworkD
   return [...seen.values()];
 }
 
+function goDepFrameworkName(dep: string): string {
+  const stripped = dep.replace(/\/v[2-9]\d*$/, "");
+  return path.basename(stripped);
+}
+
 function parseGoMod(filePath: string, relManifest: string): {
   name: string;
   frameworks: FrameworkDetection[];
@@ -142,19 +147,24 @@ function parseGoMod(filePath: string, relManifest: string): {
     } else if (dep.includes("go-httpserver")) {
       frameworks.push({ name: "go-httpserver", version: ver, facet: "interfaces", support: "supported", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
+    } else if (dep.includes("grpc-ecosystem/grpc-gateway")) {
+      frameworks.push({ name: "grpc-gateway", version: ver, facet: "interfaces", support: "partial", source: relManifest });
+      keyDeps.push(`${dep}@${ver}`);
     } else if (dep.includes("gorilla/websocket") || dep.includes("coder/websocket") || dep.includes("nhooyr.io/websocket")) {
       frameworks.push({ name: "go-websocket", version: ver, facet: "interfaces", support: "partial", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
     } else if (
       dep.includes("jackc/pgx") ||
       dep.includes("lib/pq") ||
+      dep.includes("go-sql-driver/mysql") ||
+      dep.includes("modernc.org/sqlite") ||
       dep.includes("gorm.io/gorm") ||
       dep.includes("sqlx") ||
       dep.includes("redis/go-redis") ||
       dep.includes("go-redis/redis") ||
       dep.includes("mongo-driver")
     ) {
-      frameworks.push({ name: path.basename(dep), version: ver, facet: "stores", support: "supported", source: relManifest });
+      frameworks.push({ name: goDepFrameworkName(dep), version: ver, facet: "stores", support: "supported", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
     } else if (
       dep.includes("cloud.google.com/go/pubsub") ||
@@ -164,11 +174,12 @@ function parseGoMod(filePath: string, relManifest: string): {
       dep.includes("twmb/franz-go") ||
       dep.includes("ThreeDotsLabs/watermill")
     ) {
-      frameworks.push({ name: path.basename(dep), version: ver, facet: "messages_published", support: "partial", source: relManifest });
-      frameworks.push({ name: path.basename(dep), version: ver, facet: "messages_consumed", support: "partial", source: relManifest });
+      const fwName = goDepFrameworkName(dep);
+      frameworks.push({ name: fwName, version: ver, facet: "messages_published", support: "partial", source: relManifest });
+      frameworks.push({ name: fwName, version: ver, facet: "messages_consumed", support: "partial", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
     } else if (dep.includes("cloud.google.com/go/storage") || dep.includes("aws-sdk-go") || dep.includes("azure-sdk-for-go/sdk/storage/azblob")) {
-      frameworks.push({ name: path.basename(dep), version: ver, facet: "stores", support: "partial", source: relManifest });
+      frameworks.push({ name: goDepFrameworkName(dep), version: ver, facet: "stores", support: "partial", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
     } else if (dep.includes("robfig/cron")) {
       frameworks.push({ name: "robfig/cron", version: ver, facet: "jobs", support: "partial", source: relManifest });
@@ -176,12 +187,12 @@ function parseGoMod(filePath: string, relManifest: string): {
     } else if (dep.includes("oapi-codegen")) {
       frameworks.push({ name: "oapi-codegen", version: ver, facet: "outbound_calls", support: "supported", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
-    } else if (dep.includes("google.golang.org/grpc")) {
+    } else if (dep === "google.golang.org/grpc") {
       frameworks.push({ name: "go-grpc", version: ver, facet: "interfaces", support: "partial", source: relManifest });
       frameworks.push({ name: "go-grpc-client", version: ver, facet: "outbound_calls", support: "partial", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
     } else if (dep.includes("go-resty/resty") || dep.includes("retryablehttp")) {
-      frameworks.push({ name: path.basename(dep), version: ver, facet: "outbound_calls", support: "supported", source: relManifest });
+      frameworks.push({ name: goDepFrameworkName(dep), version: ver, facet: "outbound_calls", support: "supported", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
     }
   }
@@ -193,14 +204,10 @@ function parseGoMod(filePath: string, relManifest: string): {
   return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort() };
 }
 
-function parsePyproject(filePath: string, relManifest: string): {
-  name: string;
+function parsePythonDeps(content: string, relManifest: string): {
   frameworks: FrameworkDetection[];
   keyDeps: string[];
 } {
-  const content = fs.readFileSync(filePath, "utf8");
-  const nameMatch = content.match(/^name\s*=\s*["']([^"']+)["']/m);
-  const name = nameMatch?.[1] ?? path.basename(path.dirname(filePath));
   const frameworks: FrameworkDetection[] = [];
   const keyDeps: string[] = [];
 
@@ -215,10 +222,12 @@ function parsePyproject(filePath: string, relManifest: string): {
   };
 
   if (lower.includes("fastapi")) checkDep("fastapi", "interfaces", "supported");
+  if (lower.includes("fastmcp")) checkDep("fastmcp", "interfaces", "partial");
   if (lower.includes("flask")) checkDep("flask", "interfaces", "supported");
   if (lower.includes("django")) checkDep("django", "interfaces", "supported");
   if (lower.includes("starlette")) checkDep("starlette", "interfaces", "supported");
   if (lower.includes("litestar")) checkDep("litestar", "interfaces", "supported");
+  if (lower.includes("gradio")) checkDep("gradio", "screens", "partial");
   if (lower.includes("httpx")) checkDep("httpx", "outbound_calls", "supported");
   if (lower.includes("requests")) checkDep("requests", "outbound_calls", "supported");
   if (lower.includes("aiohttp")) checkDep("aiohttp", "outbound_calls", "supported");
@@ -245,7 +254,30 @@ function parsePyproject(filePath: string, relManifest: string): {
   if (lower.includes("google-cloud-storage")) checkDep("google-cloud-storage", "stores", "partial");
   if (lower.includes("celery") || lower.includes("apscheduler")) checkDep("celery", "jobs", "partial");
 
-  return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort() };
+  return { frameworks, keyDeps: [...new Set(keyDeps)].sort() };
+}
+
+function parsePyproject(filePath: string, relManifest: string): {
+  name: string;
+  frameworks: FrameworkDetection[];
+  keyDeps: string[];
+} {
+  const content = fs.readFileSync(filePath, "utf8");
+  const nameMatch = content.match(/^name\s*=\s*["']([^"']+)["']/m);
+  const name = nameMatch?.[1] ?? path.basename(path.dirname(filePath));
+  const parsed = parsePythonDeps(content, relManifest);
+  return { name, ...parsed };
+}
+
+function parseRequirementsTxt(filePath: string, relManifest: string): {
+  name: string;
+  frameworks: FrameworkDetection[];
+  keyDeps: string[];
+} {
+  const content = fs.readFileSync(filePath, "utf8");
+  const name = path.basename(path.dirname(filePath));
+  const parsed = parsePythonDeps(content, relManifest);
+  return { name, ...parsed };
 }
 
 function parsePackageJson(filePath: string, relManifest: string): {
@@ -282,15 +314,25 @@ function parsePackageJson(filePath: string, relManifest: string): {
   check("fastify", "interfaces", "supported");
   check("hono", "interfaces", "supported");
   check("@nestjs/core", "interfaces", "supported");
+  check("@grpc/grpc-js", "interfaces", "partial");
+  check("@grpc/grpc-js", "outbound_calls", "partial");
+  check("@trpc/server", "interfaces", "partial");
+  check("@ts-rest/core", "interfaces", "partial");
+  check("@ts-rest/serverless", "interfaces", "partial");
   check("next", "screens", "supported");
   check("next", "interfaces", "supported");
   check("react", "screens", "partial");
+  check("react-router", "screens", "partial");
+  check("@react-router/dev", "screens", "partial");
   check("react-router-dom", "screens", "partial");
   check("vite", "screens", "partial");
   check("prisma", "stores", "supported");
   check("@prisma/client", "stores", "supported");
+  check("kysely", "stores", "partial");
   check("drizzle-orm", "stores", "partial");
   check("pg", "stores", "partial");
+  check("bullmq", "jobs", "partial");
+  check("inngest", "jobs", "partial");
   check("kafkajs", "messages_published", "partial");
   check("kafkajs", "messages_consumed", "partial");
   check("axios", "outbound_calls", "supported");
@@ -417,7 +459,11 @@ function parseJavaManifest(filePath: string, relManifest: string): {
   check("okhttp", "okhttp", "outbound_calls", "partial");
   check("spring-web", "spring-http-client", "outbound_calls", "supported");
   check("grpc-netty", "grpc-java", "interfaces", "partial");
+  check("spring-boot-starter-grpc-server", "grpc-java", "interfaces", "partial");
+  check("grpc-spring-boot-starter", "grpc-java", "interfaces", "partial");
+  check("spring-grpc-spring-boot-starter", "grpc-java", "interfaces", "partial");
   check("grpc-stub", "grpc-java", "outbound_calls", "partial");
+  check("spring-boot-starter-grpc-client", "grpc-java", "outbound_calls", "partial");
   check("spring-data-jpa", "spring-data-jpa", "stores", "partial");
   check("spring-data-mongodb", "spring-data-mongodb", "stores", "partial");
   check("spring-data-redis", "spring-data-redis", "stores", "partial");
@@ -426,6 +472,8 @@ function parseJavaManifest(filePath: string, relManifest: string): {
   check("liquibase", "liquibase", "stores", "supported");
   check("spring-kafka", "spring-kafka", "messages_published", "partial");
   check("spring-kafka", "spring-kafka", "messages_consumed", "partial");
+  check("kafka-clients", "kafka-clients", "messages_published", "partial");
+  check("kafka-clients", "kafka-clients", "messages_consumed", "partial");
   check("spring-cloud-stream", "spring-cloud-stream", "messages_published", "partial");
   check("spring-cloud-stream", "spring-cloud-stream", "messages_consumed", "partial");
   check("spring-boot-starter-amqp", "spring-amqp", "messages_published", "partial");
@@ -465,7 +513,11 @@ function loadCentralPackageVersions(startDir: string): Map<string, string> {
   return map;
 }
 
-function parseCsproj(filePath: string, relManifest: string): {
+function parseCsproj(
+  filePath: string,
+  relManifest: string,
+  allFiles: readonly string[] = [],
+): {
   name: string;
   frameworks: FrameworkDetection[];
   keyDeps: string[];
@@ -476,11 +528,27 @@ function parseCsproj(filePath: string, relManifest: string): {
   const name = asmMatch?.[1] ?? path.basename(filePath, ".csproj");
   const frameworks: FrameworkDetection[] = [];
   const keyDeps: string[] = [];
-  const centralVersions = loadCentralPackageVersions(path.dirname(filePath));
+  const pkgDir = path.dirname(filePath);
+  const centralVersions = loadCentralPackageVersions(pkgDir);
 
-  if (lower.includes("microsoft.net.sdk.web") || lower.includes("microsoft.aspnetcore")) {
+  const isMaui = /<usemaui>\s*true\s*<\/usemaui>/i.test(content) || lower.includes("microsoft.maui.controls");
+  const isWorkerSdk = lower.includes("microsoft.net.sdk.worker");
+
+  if (isMaui) {
+    frameworks.push({ name: "dotnet-maui", facet: "screens", support: "partial", source: relManifest });
+    keyDeps.push("dotnet-maui");
+    if (lower.includes("microsoft.net.sdk.razor")) {
+      frameworks.push({ name: "blazor-hybrid", facet: "screens", support: "partial", source: relManifest });
+      keyDeps.push("blazor-hybrid");
+    }
+  } else if (lower.includes("microsoft.net.sdk.web") || lower.includes("microsoft.aspnetcore")) {
     frameworks.push({ name: "aspnetcore", facet: "interfaces", support: "supported", source: relManifest });
     keyDeps.push("aspnetcore");
+  }
+
+  if (isWorkerSdk) {
+    frameworks.push({ name: "dotnet-worker", facet: "jobs", support: "partial", source: relManifest });
+    keyDeps.push("dotnet-worker");
   }
 
   const pkgRx = /<PackageReference\b([^>]*?)(?:\/>|>([\s\S]*?)<\/PackageReference>)/gi;
@@ -554,11 +622,152 @@ function parseCsproj(filePath: string, relManifest: string): {
     } else if (lp.includes("hangfire") || lp.includes("quartz")) {
       frameworks.push({ name: pkg, version: ver, facet: "jobs", support: "supported", source: relManifest });
       keyDeps.push(ver ? `${pkg}@${ver}` : pkg);
+    } else if (lp.includes("microsoft.extensions.hosting")) {
+      frameworks.push({ name: "dotnet-worker", version: ver, facet: "jobs", support: "partial", source: relManifest });
+      keyDeps.push(ver ? `${pkg}@${ver}` : pkg);
     }
+  }
+
+  // Detect BackgroundService / IHostedService workers in this project's C# sources
+  const pkgPrefix = pkgDir + path.sep;
+  let hasHostedService = false;
+  for (const f of allFiles) {
+    if (!f.endsWith(".cs") || !f.startsWith(pkgPrefix)) continue;
+    try {
+      const cs = fs.readFileSync(f, "utf8");
+      if (/\b(?:BackgroundService|IHostedService)\b|\bAddHostedService\s*</.test(cs)) {
+        hasHostedService = true;
+        break;
+      }
+    } catch {
+      // ignore unreadable file
+    }
+  }
+  if (hasHostedService) {
+    frameworks.push({ name: "dotnet-hosted-service", facet: "jobs", support: "partial", source: relManifest });
+    keyDeps.push("dotnet-hosted-service");
   }
 
   // System.Net.Http.HttpClient is built into .NET BCL
   frameworks.push({ name: "dotnet-httpclient", facet: "outbound_calls", support: "supported", source: relManifest });
+
+  return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort() };
+}
+
+function parseCmakeLists(filePath: string, relManifest: string): {
+  name: string;
+  frameworks: FrameworkDetection[];
+  keyDeps: string[];
+} {
+  const content = fs.readFileSync(filePath, "utf8");
+  const lower = content.toLowerCase();
+  const projMatch = content.match(/\bproject\s*\(\s*([A-Za-z0-9_.-]+)/i);
+  const name = projMatch?.[1] ?? path.basename(path.dirname(filePath));
+  const frameworks: FrameworkDetection[] = [];
+  const keyDeps: string[] = [];
+
+  if (lower.includes("grpc")) {
+    frameworks.push({ name: "grpc-cpp", facet: "interfaces", support: "partial", source: relManifest });
+    frameworks.push({ name: "grpc-cpp", facet: "outbound_calls", support: "partial", source: relManifest });
+    keyDeps.push("grpc");
+  }
+  if (lower.includes("protobuf")) keyDeps.push("protobuf");
+  if (lower.includes("opentelemetry")) keyDeps.push("opentelemetry-cpp");
+
+  return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort() };
+}
+
+function parseGemfile(filePath: string, relManifest: string): {
+  name: string;
+  frameworks: FrameworkDetection[];
+  keyDeps: string[];
+} {
+  const content = fs.readFileSync(filePath, "utf8");
+  const lower = content.toLowerCase();
+  const name = path.basename(path.dirname(filePath));
+  const frameworks: FrameworkDetection[] = [];
+  const keyDeps: string[] = [];
+
+  const checkGem = (gem: string, facet: FacetName, support: ExtractorSupport) => {
+    if (new RegExp(`\\bgem\\s+['"]${gem}['"]`, "i").test(lower)) {
+      frameworks.push({ name: gem, facet, support, source: relManifest });
+      keyDeps.push(gem);
+    }
+  };
+
+  checkGem("sinatra", "interfaces", "partial");
+  checkGem("rails", "interfaces", "partial");
+  checkGem("grape", "interfaces", "partial");
+  checkGem("faraday", "outbound_calls", "partial");
+  checkGem("httparty", "outbound_calls", "partial");
+  checkGem("sidekiq", "jobs", "partial");
+  checkGem("activerecord", "stores", "partial");
+  checkGem("pg", "stores", "partial");
+  checkGem("redis", "stores", "partial");
+
+  return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort() };
+}
+
+function parseComposerJson(filePath: string, relManifest: string): {
+  name: string;
+  frameworks: FrameworkDetection[];
+  keyDeps: string[];
+} {
+  let raw: { name?: string; require?: Record<string, string> } = {};
+  try {
+    raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as { name?: string; require?: Record<string, string> };
+  } catch {
+    // ignore malformed json
+  }
+  const deps = raw.require ?? {};
+  const name = raw.name ?? path.basename(path.dirname(filePath));
+  const frameworks: FrameworkDetection[] = [];
+  const keyDeps: string[] = [];
+
+  const checkPkg = (pkg: string, fwName: string, facet: FacetName, support: ExtractorSupport) => {
+    if (pkg in deps) {
+      const ver = deps[pkg];
+      frameworks.push({ name: fwName, version: ver, facet, support, source: relManifest });
+      keyDeps.push(ver ? `${pkg}@${ver}` : pkg);
+    }
+  };
+
+  checkPkg("slim/slim", "slim", "interfaces", "partial");
+  checkPkg("laravel/framework", "laravel", "interfaces", "partial");
+  checkPkg("symfony/framework-bundle", "symfony", "interfaces", "partial");
+  checkPkg("guzzlehttp/guzzle", "guzzle", "outbound_calls", "partial");
+  checkPkg("doctrine/orm", "doctrine", "stores", "partial");
+
+  return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort() };
+}
+
+function parseMixExs(filePath: string, relManifest: string): {
+  name: string;
+  frameworks: FrameworkDetection[];
+  keyDeps: string[];
+} {
+  const content = fs.readFileSync(filePath, "utf8");
+  const appMatch = content.match(/\bapp\s*:\s*:([a-zA-Z0-9_]+)/);
+  const name = appMatch?.[1] ?? path.basename(path.dirname(filePath));
+  const frameworks: FrameworkDetection[] = [];
+  const keyDeps: string[] = [];
+
+  const checkDep = (dep: string, fwName: string, facet: FacetName, support: ExtractorSupport) => {
+    if (new RegExp(`\\{:${dep}\\b`).test(content)) {
+      frameworks.push({ name: fwName, facet, support, source: relManifest });
+      keyDeps.push(dep);
+    }
+  };
+
+  checkDep("phoenix", "phoenix", "interfaces", "partial");
+  checkDep("phoenix_live_view", "phoenix-liveview", "screens", "partial");
+  checkDep("plug", "plug", "interfaces", "partial");
+  checkDep("ecto", "ecto", "stores", "partial");
+  checkDep("ecto_sql", "ecto", "stores", "partial");
+  checkDep("req", "req", "outbound_calls", "partial");
+  checkDep("tesla", "tesla", "outbound_calls", "partial");
+  checkDep("finch", "finch", "outbound_calls", "partial");
+  checkDep("oban", "oban", "jobs", "partial");
 
   return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort() };
 }
@@ -605,6 +814,11 @@ export function detectPackageRoots(
     const isCsproj = base.endsWith(".csproj");
     const isJava = base === "pom.xml" || base === "build.gradle" || base === "build.gradle.kts";
     const isSfdx = base === "sfdx-project.json";
+    const isRequirements = base === "requirements.txt";
+    const isCmake = base === "CMakeLists.txt";
+    const isGemfile = base === "Gemfile";
+    const isComposer = base === "composer.json";
+    const isMix = base === "mix.exs";
     if (
       base !== "go.mod" &&
       base !== "pyproject.toml" &&
@@ -612,7 +826,12 @@ export function detectPackageRoots(
       base !== "Cargo.toml" &&
       !isJava &&
       !isCsproj &&
-      !isSfdx
+      !isSfdx &&
+      !isRequirements &&
+      !isCmake &&
+      !isGemfile &&
+      !isComposer &&
+      !isMix
     ) {
       continue;
     }
@@ -625,6 +844,8 @@ export function detectPackageRoots(
     if (seenDirs.has(relDir)) continue;
     // In SFDX repos, a root package.json is typically dev tooling (prettier/eslint/sf CLI); defer to sfdx-project.json
     if (base === "package.json" && fs.existsSync(path.join(dir, "sfdx-project.json"))) continue;
+    // Defer requirements.txt when pyproject.toml exists in the same directory
+    if (isRequirements && fs.existsSync(path.join(dir, "pyproject.toml"))) continue;
 
     const sm = resolveSubmodule(relDir, submodules);
     const owningRepo = sm ? sm.name : repoName;
@@ -667,9 +888,9 @@ export function detectPackageRoots(
         capabilities: caps,
         key_dependencies: parsed.keyDeps,
       };
-    } else if (base === "pyproject.toml") {
+    } else if (base === "pyproject.toml" || isRequirements) {
       seenDirs.add(relDir);
-      const parsed = parsePyproject(absFile, relManifest);
+      const parsed = isRequirements ? parseRequirementsTxt(absFile, relManifest) : parsePyproject(absFile, relManifest);
       for (const fw of parsed.frameworks) {
         caps[fw.facet] = upgradeSupport(caps[fw.facet], fw.support);
       }
@@ -703,7 +924,7 @@ export function detectPackageRoots(
       };
     } else if (isCsproj) {
       seenDirs.add(relDir);
-      const parsed = parseCsproj(absFile, relManifest);
+      const parsed = parseCsproj(absFile, relManifest, allFiles);
       for (const fw of parsed.frameworks) {
         caps[fw.facet] = upgradeSupport(caps[fw.facet], fw.support);
       }
@@ -729,6 +950,29 @@ export function detectPackageRoots(
         path: relDir,
         name: parsed.name,
         language: "apex",
+        manifest: relManifest,
+        ...(sm ? { submodule_path: sm.path } : {}),
+        repo_name: owningRepo,
+        frameworks: parsed.frameworks,
+        capabilities: caps,
+        key_dependencies: parsed.keyDeps,
+      };
+    } else if (isCmake || isGemfile || isComposer || isMix) {
+      seenDirs.add(relDir);
+      const parsed = isCmake
+        ? parseCmakeLists(absFile, relManifest)
+        : isGemfile
+          ? parseGemfile(absFile, relManifest)
+          : isComposer
+            ? parseComposerJson(absFile, relManifest)
+            : parseMixExs(absFile, relManifest);
+      for (const fw of parsed.frameworks) {
+        caps[fw.facet] = upgradeSupport(caps[fw.facet], fw.support);
+      }
+      pkg = {
+        path: relDir,
+        name: parsed.name,
+        language: "unknown",
         manifest: relManifest,
         ...(sm ? { submodule_path: sm.path } : {}),
         repo_name: owningRepo,

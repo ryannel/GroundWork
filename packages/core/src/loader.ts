@@ -3,6 +3,13 @@ import path from "node:path";
 import {
   qualifyId,
   validateCallGraphEvidence,
+  validateCapabilityDataFile,
+  validateCapabilityDeliveryFile,
+  validateCapabilityDesignFile,
+  validateCapabilityFile,
+  validateCapabilityProofFile,
+  validateCapabilityTopologyFile,
+  validateChangeRequestFile,
   validateCiteAnchors,
   validateComponentFile,
   validateContractsFile,
@@ -10,6 +17,7 @@ import {
   validateExternalFile,
   validateFlowFile,
   validateHandlersFile,
+  validateInitiativeFile,
   validateOrientationFile,
   validatePlanChanges,
   validatePlanDesign,
@@ -25,8 +33,16 @@ import {
   validateSurfaceInventory,
   validateSystemFile,
   validateTopicFile,
+  validateWalkthroughsFile,
   validateWorkspaceFile,
   type CallGraphEvidence,
+  type CapabilityDataFile,
+  type CapabilityDeliveryFile,
+  type CapabilityDesignFile,
+  type CapabilityFile,
+  type CapabilityProofFile,
+  type CapabilityTopologyFile,
+  type ChangeRequestFile,
   type CiteAnchorsFile,
   type ComponentFile,
   type ContractsFile,
@@ -38,6 +54,7 @@ import {
   type GlossaryEntry,
   type FlowFile,
   type HandlersFile,
+  type InitiativeFile,
   type OrientationFile,
   type PlanBaseLockFile,
   type PlanChangesFile,
@@ -56,11 +73,14 @@ import {
   type SurfaceInventory,
   type SystemFile,
   type TopicFile,
+  type WalkthroughsFile,
 } from "@groundwork/schema";
 import { defaultFileCache, type IncrementalFileCache } from "./file-cache.js";
 import type {
+  LoadedCapability,
   LoadedComponent,
   LoadedExternal,
+  LoadedInitiative,
   LoadedPlan,
   LoadedSystem,
   RepoEvidence,
@@ -651,6 +671,207 @@ function loadPlansDir(
   return plans;
 }
 
+function loadInitiativesDir(
+  initiativesDir: string,
+  cache: IncrementalFileCache,
+  problems: SpaceProblem[],
+): LoadedInitiative[] {
+  const initiatives: LoadedInitiative[] = [];
+  for (const slug of listSubdirs(initiativesDir)) {
+    const dir = path.join(initiativesDir, slug);
+    const manifestPath = path.join(dir, "initiative.yaml");
+    const raw = cache.readYaml<InitiativeFile>(manifestPath);
+    if (!raw) {
+      problems.push({
+        severity: "error",
+        code: "missing_initiative_yaml",
+        file: manifestPath,
+        message: `Initiative directory ${slug} is missing initiative.yaml`,
+      });
+      continue;
+    }
+    const res = validateInitiativeFile(raw);
+    if (!res.valid) {
+      problems.push({
+        severity: "error",
+        code: "invalid_initiative_yaml",
+        file: manifestPath,
+        message: res.errors.join("; "),
+      });
+    }
+    const id = qualifyId("initiative", raw.id);
+    initiatives.push({
+      id,
+      slug,
+      dir,
+      manifest: { ...raw, id },
+    });
+  }
+  return initiatives;
+}
+
+function loadCapabilitiesDir(
+  capabilitiesDir: string,
+  cache: IncrementalFileCache,
+  problems: SpaceProblem[],
+): LoadedCapability[] {
+  const capabilities: LoadedCapability[] = [];
+  for (const slug of listSubdirs(capabilitiesDir)) {
+    const dir = path.join(capabilitiesDir, slug);
+    const manifestPath = path.join(dir, "capability.yaml");
+    const rawManifest = cache.readYaml<CapabilityFile>(manifestPath);
+    if (!rawManifest) {
+      problems.push({
+        severity: "error",
+        code: "missing_capability_yaml",
+        file: manifestPath,
+        message: `Capability directory ${slug} is missing capability.yaml`,
+      });
+      continue;
+    }
+    const mRes = validateCapabilityFile(rawManifest);
+    if (!mRes.valid) {
+      problems.push({
+        severity: "error",
+        code: "invalid_capability_yaml",
+        file: manifestPath,
+        message: mRes.errors.join("; "),
+      });
+    }
+    const capId = qualifyId("capability", rawManifest.id);
+
+    // Optional walkthroughs.yaml with fallback to inline manifest.walkthroughs
+    const wtPath = path.join(dir, "walkthroughs.yaml");
+    let walkthroughs = cache.readYaml<WalkthroughsFile>(wtPath);
+    if (walkthroughs) {
+      const wRes = validateWalkthroughsFile(walkthroughs);
+      if (!wRes.valid) {
+        problems.push({
+          severity: "error",
+          code: "invalid_walkthroughs_yaml",
+          file: wtPath,
+          message: wRes.errors.join("; "),
+        });
+      }
+    } else if (rawManifest.walkthroughs && rawManifest.walkthroughs.length > 0) {
+      walkthroughs = {
+        schema_version: 2,
+        capability: capId,
+        walkthroughs: rawManifest.walkthroughs,
+      };
+    }
+
+    // Optional design/design.yaml
+    const designPath = path.join(dir, "design", "design.yaml");
+    const design = cache.readYaml<CapabilityDesignFile>(designPath);
+    if (design) {
+      const dRes = validateCapabilityDesignFile(design);
+      if (!dRes.valid) {
+        problems.push({
+          severity: "error",
+          code: "invalid_capability_design",
+          file: designPath,
+          message: dRes.errors.join("; "),
+        });
+      }
+    }
+
+    // Optional system/data.yaml
+    const dataPath = path.join(dir, "system", "data.yaml");
+    const data = cache.readYaml<CapabilityDataFile>(dataPath);
+    if (data) {
+      const dataRes = validateCapabilityDataFile(data);
+      if (!dataRes.valid) {
+        problems.push({
+          severity: "error",
+          code: "invalid_capability_data",
+          file: dataPath,
+          message: dataRes.errors.join("; "),
+        });
+      }
+    }
+
+    // Optional system/topology.yaml
+    const topologyPath = path.join(dir, "system", "topology.yaml");
+    const topology = cache.readYaml<CapabilityTopologyFile>(topologyPath);
+    if (topology) {
+      const tRes = validateCapabilityTopologyFile(topology);
+      if (!tRes.valid) {
+        problems.push({
+          severity: "error",
+          code: "invalid_capability_topology",
+          file: topologyPath,
+          message: tRes.errors.join("; "),
+        });
+      }
+    }
+
+    // Optional delivery/delivery.yaml
+    const deliveryPath = path.join(dir, "delivery", "delivery.yaml");
+    const delivery = cache.readYaml<CapabilityDeliveryFile>(deliveryPath);
+    if (delivery) {
+      const delRes = validateCapabilityDeliveryFile(delivery);
+      if (!delRes.valid) {
+        problems.push({
+          severity: "error",
+          code: "invalid_capability_delivery",
+          file: deliveryPath,
+          message: delRes.errors.join("; "),
+        });
+      }
+    }
+
+    // Optional proof/proof.yaml
+    const proofPath = path.join(dir, "proof", "proof.yaml");
+    const proof = cache.readYaml<CapabilityProofFile>(proofPath);
+    if (proof) {
+      const pRes = validateCapabilityProofFile(proof);
+      if (!pRes.valid) {
+        problems.push({
+          severity: "error",
+          code: "invalid_capability_proof",
+          file: proofPath,
+          message: pRes.errors.join("; "),
+        });
+      }
+    }
+
+    // Optional reviews/*.yaml (notes & change requests)
+    const reviews: ChangeRequestFile[] = [];
+    const reviewsDir = path.join(dir, "reviews");
+    for (const rf of listYamlFiles(reviewsDir)) {
+      const rPath = path.join(reviewsDir, rf);
+      const rawRev = cache.readYaml<ChangeRequestFile>(rPath);
+      if (!rawRev) continue;
+      const rRes = validateChangeRequestFile(rawRev);
+      if (!rRes.valid) {
+        problems.push({
+          severity: "error",
+          code: "invalid_change_request",
+          file: rPath,
+          message: rRes.errors.join("; "),
+        });
+      }
+      reviews.push(rawRev);
+    }
+
+    capabilities.push({
+      id: capId,
+      slug,
+      dir,
+      manifest: { ...rawManifest, id: capId },
+      ...(walkthroughs ? { walkthroughs } : {}),
+      ...(design ? { design } : {}),
+      ...(data ? { data } : {}),
+      ...(topology ? { topology } : {}),
+      ...(delivery ? { delivery } : {}),
+      ...(proof ? { proof } : {}),
+      reviews,
+    });
+  }
+  return capabilities;
+}
+
 export function loadSpace(
   spaceDir: string,
   cache: IncrementalFileCache = defaultFileCache,
@@ -835,8 +1056,12 @@ export function loadSpace(
     }
   }
 
-  // Plans
+  // Plans (v1 legacy)
   const plans = loadPlansDir(path.join(absDir, "plans"), cache, problems);
+
+  // Initiatives & Capabilities (v2)
+  const initiatives = loadInitiativesDir(path.join(absDir, "initiatives"), cache, problems);
+  const capabilities = loadCapabilitiesDir(path.join(absDir, "capabilities"), cache, problems);
 
   return {
     root_dir: absDir,
@@ -851,6 +1076,8 @@ export function loadSpace(
     flows,
     evidence,
     plans,
+    initiatives,
+    capabilities,
     problems,
   };
 }

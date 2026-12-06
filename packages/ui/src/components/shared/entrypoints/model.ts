@@ -97,6 +97,43 @@ function normalizePath(p: string): string {
   return p.replace(/\/+$/, "").replace(/\{[^}]+\}/g, "{}").replace(/:[a-zA-Z0-9_]+/g, "{}").toLowerCase() || "/";
 }
 
+function resolveEndpointDiffKind(
+  diffByEntity: ReadonlyMap<string, "added" | "modified" | "removed"> | undefined,
+  opts: {
+    epId: string;
+    handlerId?: string;
+    surfaceId?: string;
+    verb: string;
+    pathOrName: string;
+    hasFieldDiff?: boolean;
+  },
+): "added" | "modified" | "removed" | undefined {
+  if (!diffByEntity || diffByEntity.size === 0) return undefined;
+  const verbUp = opts.verb.toUpperCase();
+  const direct =
+    diffByEntity.get(opts.epId) ??
+    (opts.handlerId ? diffByEntity.get(opts.handlerId) : undefined) ??
+    (opts.surfaceId ? diffByEntity.get(opts.surfaceId) : undefined) ??
+    diffByEntity.get(`${verbUp} ${opts.pathOrName}`);
+  if (direct) return direct;
+
+  const targetNormPath = normalizePath(opts.pathOrName);
+  const isRpcVerb = verbUp === "RPC" || verbUp === "GRPC";
+  for (const [k, kind] of diffByEntity.entries()) {
+    const spaceIdx = k.indexOf(" ");
+    if (spaceIdx <= 0) continue;
+    const kVerb = k.slice(0, spaceIdx).trim().toUpperCase();
+    const kPath = k.slice(spaceIdx + 1).trim();
+    if (!kPath) continue;
+    const verbMatches = kVerb === verbUp || (isRpcVerb && (kVerb === "RPC" || kVerb === "GRPC"));
+    if (verbMatches && normalizePath(kPath) === targetNormPath) {
+      return kind;
+    }
+  }
+
+  return opts.hasFieldDiff ? "modified" : undefined;
+}
+
 function deriveGroup(rawPath: string | undefined, fallback: string): string {
   if (!rawPath) return fallback;
   const segs = rawPath
@@ -105,6 +142,59 @@ function deriveGroup(rawPath: string | undefined, fallback: string): string {
     .filter((s) => s.length > 0 && !/^v\d+$/i.test(s) && s !== "api");
   const first = segs[0]?.replace(/^\{|\}$/g, "").toLowerCase();
   return first || fallback;
+}
+
+function sanitizeEndpointDisplay(
+  rawVerb: string,
+  rawPath: string,
+  rawGroup: string,
+): { verb: string; path: string; group: string } {
+  let verb = rawVerb.toUpperCase();
+  let path = rawPath.trim();
+  let group = rawGroup;
+
+  if (/^endpoint:/i.test(path)) {
+    let slug = path.replace(/^endpoint:[^/]+\//i, "").replace(/^endpoint:/i, "");
+    slug = slug.replace(/^op-route-/i, "").replace(/^route-/i, "");
+    const methodMatch = slug.match(/^(get|post|put|patch|delete|head|options|any|grpc|rpc)[-_](.+)$/i);
+    if (methodMatch) {
+      const m = methodMatch[1]!.toUpperCase();
+      const rest = methodMatch[2]!;
+      if (m === "GRPC" || m === "RPC") {
+        verb = m;
+        const parts = rest.split(/[-_]+/).filter(Boolean);
+        path = parts.length >= 2 ? `/${parts[0]}/${parts.slice(1).join("-")}` : `/${rest}`;
+      } else {
+        if (m !== "ANY" && (verb === "RPC" || verb === "ANY")) verb = m;
+        path = `/${rest.replace(/[-_]+/g, "/")}`;
+      }
+    } else {
+      path = `/${slug.replace(/[-_]+/g, "/")}`;
+    }
+  } else if (/^op-route-/i.test(path.replace(/^\//, ""))) {
+    const slug = path.replace(/^\/?op-route-/i, "");
+    const methodMatch = slug.match(/^(get|post|put|patch|delete|head|options|any|grpc|rpc)[-_](.+)$/i);
+    if (methodMatch) {
+      const m = methodMatch[1]!.toUpperCase();
+      const rest = methodMatch[2]!;
+      if (m === "GRPC" || m === "RPC") {
+        verb = m;
+        const parts = rest.split(/[-_]+/).filter(Boolean);
+        path = parts.length >= 2 ? `/${parts[0]}/${parts.slice(1).join("-")}` : `/${rest}`;
+      } else {
+        if (m !== "ANY" && (verb === "RPC" || verb === "ANY")) verb = m;
+        path = `/${rest.replace(/[-_]+/g, "/")}`;
+      }
+    } else {
+      path = `/${slug.replace(/[-_]+/g, "/")}`;
+    }
+  }
+
+  if (/endpoint:/i.test(group) || /op-route-/i.test(group)) {
+    group = deriveGroup(path, "endpoints");
+  }
+
+  return { verb, path, group };
 }
 
 const EMPTY_EFFECTS: SideEffectsSummary = {
@@ -327,14 +417,31 @@ export function buildUnifiedEntrypoints(
 
   const items: EntrypointItem[] = [];
 
+  // Build scanned surface lookup by normalized method+path so scanned routes match surface_id diffs
+  const scannedSurfaceIdByRoute = new Map<string, string>();
+  for (const s of matchedSurfaces) {
+    if (s.kind !== "route" && s.kind !== "ws_channel") continue;
+    const sMethod = s.kind === "ws_channel" ? "WS" : String(s.details?.method ?? "ANY").toUpperCase();
+    const sPath = String(s.details?.path ?? s.details?.channel ?? s.surface_id);
+    const rk = `${sMethod} ${normalizePath(sPath)}`;
+    if (!scannedSurfaceIdByRoute.has(rk)) scannedSurfaceIdByRoute.set(rk, s.surface_id);
+  }
+
   // 1. HTTP + WebSocket endpoints (authored + scanned)
   for (const ep of richEndpoints) {
     const isWs = wsEndpointIds.has(ep.id) || ep.method.toUpperCase() === "WS" || ep.path === "/ws";
     const kind: EntrypointKind = isWs ? "websocket" : "http";
-    const verb = isWs ? "WS" : ep.method.toUpperCase();
-    const matchedId = epRouteToId.get(`${ep.method.toUpperCase()} ${normalizePath(ep.path)}`) ?? ep.id;
+    const cleaned = sanitizeEndpointDisplay(isWs ? "WS" : ep.method.toUpperCase(), ep.path, ep.group);
+    const verb = isWs ? "WS" : cleaned.verb;
+    const displayPath = cleaned.path;
+    const normKey = `${ep.method.toUpperCase()} ${normalizePath(ep.path)}`;
+    const matchedId = epRouteToId.get(normKey) ?? ep.id;
     const h = handlerByOn.get(ep.id) ?? handlerByOn.get(matchedId);
     if (h) matchedHandlerIds.add(h.id);
+    const surfaceId = scannedSurfaceIdByRoute.get(normKey) ?? (ep.source === "scanned" ? ep.id : undefined);
+    const hasFieldDiff =
+      Boolean(ep.requestBody?.fields.some((f) => Boolean(f.diffKind))) ||
+      ep.responses.some((r) => r.fields.some((f) => Boolean(f.diffKind)));
 
     const effects = h ? collectTransitiveEffects(h.steps, proceduresById, h.failures) : EMPTY_EFFECTS;
     items.push({
@@ -342,14 +449,21 @@ export function buildUnifiedEntrypoints(
       triggerId: ep.id,
       kind,
       verb,
-      pathOrName: ep.path,
-      signature: `${verb} ${ep.path}`,
-      title: ep.title,
+      pathOrName: displayPath,
+      signature: `${verb} ${displayPath}`,
+      title: /^endpoint:/i.test(ep.title) ? displayPath : ep.title,
       summary: h?.summary ?? ep.description,
-      group: isWs ? "realtime (ws)" : ep.group,
+      group: isWs ? "realtime (ws)" : cleaned.group,
       section: isWs ? "realtime" : "http",
       triageDisposition: ep.triageDisposition,
-      diffKind: diffByEntity?.get(ep.id) ?? (h ? diffByEntity?.get(h.id) : undefined),
+      diffKind: resolveEndpointDiffKind(diffByEntity, {
+        epId: ep.id,
+        handlerId: h?.id,
+        surfaceId,
+        verb,
+        pathOrName: displayPath,
+        hasFieldDiff,
+      }),
       richEndpoint: ep,
       handler: h,
       calledBy: [],
@@ -514,24 +628,35 @@ export function buildExternalEntrypoints(
 ): UnifiedEntrypointsResult {
   const resolveTarget = createTargetResolver(undefined);
   const richEndpoints = buildRichEndpoints(interfaces, schemas, [], [], diffByEntity);
-  const items: EntrypointItem[] = richEndpoints.map((ep) => ({
-    key: ep.id,
-    triggerId: ep.id,
-    kind: ep.method.toUpperCase() === "WS" ? "websocket" : "http",
-    verb: ep.method.toUpperCase(),
-    pathOrName: ep.path,
-    signature: `${ep.method.toUpperCase()} ${ep.path}`,
-    title: ep.title,
-    summary: ep.description,
-    group: ep.group,
-    section: ep.method.toUpperCase() === "WS" ? "realtime" : "http",
-    triageDisposition: ep.triageDisposition,
-    diffKind: diffByEntity?.get(ep.id),
-    richEndpoint: ep,
-    calledBy: [],
-    effects: EMPTY_EFFECTS,
-    touches: [],
-  }));
+  const items: EntrypointItem[] = richEndpoints.map((ep) => {
+    const isWs = ep.method.toUpperCase() === "WS";
+    const cleaned = sanitizeEndpointDisplay(ep.method.toUpperCase(), ep.path, ep.group);
+    return {
+      key: ep.id,
+      triggerId: ep.id,
+      kind: isWs ? "websocket" : "http",
+      verb: isWs ? "WS" : cleaned.verb,
+      pathOrName: cleaned.path,
+      signature: `${isWs ? "WS" : cleaned.verb} ${cleaned.path}`,
+      title: /^endpoint:/i.test(ep.title) ? cleaned.path : ep.title,
+      summary: ep.description,
+      group: cleaned.group,
+      section: isWs ? "realtime" : "http",
+      triageDisposition: ep.triageDisposition,
+      diffKind: resolveEndpointDiffKind(diffByEntity, {
+        epId: ep.id,
+        verb: isWs ? "WS" : cleaned.verb,
+        pathOrName: cleaned.path,
+        hasFieldDiff:
+          Boolean(ep.requestBody?.fields.some((f) => Boolean(f.diffKind))) ||
+          ep.responses.some((r) => r.fields.some((f) => Boolean(f.diffKind))),
+      }),
+      richEndpoint: ep,
+      calledBy: [],
+      effects: EMPTY_EFFECTS,
+      touches: [],
+    };
+  });
   return {
     items,
     proceduresById: new Map(),

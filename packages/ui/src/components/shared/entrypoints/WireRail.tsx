@@ -56,32 +56,37 @@ export function WireRail({
   onNavigate: (id: string) => void;
   onSelectEntryKey?: (key: string) => void;
 }) {
-  // 1. HTTP: cURL + Request JSON + Response JSON (synced to activeStatus)
+  // 1. HTTP / gRPC / RPC: cURL or grpcurl + Request JSON + Response JSON (synced to activeStatus)
   if (item.kind === "http" && item.richEndpoint) {
     const ep = item.richEndpoint;
     const activeResp = ep.responses.find((r) => r.status === activeStatus) ?? ep.responses[0];
-    const curlExample = buildCurlExample(ep);
     const reqJson = ep.requestBody && ep.requestBody.fields.length > 0 ? buildSampleJson(ep.requestBody.fields) : null;
     const respJson = activeResp && activeResp.fields.length > 0 ? buildSampleJson(activeResp.fields) : null;
+    const verbUp = item.verb.toUpperCase();
+    const isRpc = verbUp === "GRPC" || verbUp === "RPC" || !item.pathOrName.startsWith("/");
+    const rpcTarget = item.pathOrName.replace(/^\/+/, "");
+    const requestExample = isRpc
+      ? `grpcurl -d '${reqJson ? reqJson.replace(/\s+/g, " ").trim() : "{}"}' \\\n  localhost:50051 \\\n  ${rpcTarget}`
+      : buildCurlExample({ ...ep, method: verbUp, path: item.pathOrName });
 
     return (
       <div className="ep-wire-rail">
         <div className="ep-code-card">
           <div className="ep-code-hdr">
             <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              cURL Request
-              <span className="ep-inferred-tag">inferred host</span>
+              {isRpc ? "gRPC / RPC Request" : "cURL Request"}
+              <span className="ep-inferred-tag">example</span>
             </span>
-            <CopyBtn text={curlExample} />
+            <CopyBtn text={requestExample} />
           </div>
-          <pre className="ep-code-pre">{curlExample}</pre>
+          <pre className="ep-code-pre">{requestExample}</pre>
         </div>
 
         {reqJson && (
           <div className="ep-code-card">
             <div className="ep-code-hdr">
               <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                Request Body {ep.requestBody?.schemaId ? `· ${ep.requestBody.schemaId}` : ""}
+                Request Body
                 <span className="ep-inferred-tag">sample</span>
               </span>
               <CopyBtn text={reqJson} />

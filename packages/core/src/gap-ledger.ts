@@ -14,11 +14,11 @@ import type {
   RedFlagAttestation,
   SurfaceKind,
 } from "@groundwork/schema";
-import { apiObservationRole, isConfiguredApiClient, isDeclarationOnlyOutbound } from "@groundwork/schema";
+import { apiObservationRole, canonicalizePath, isConfiguredApiClient, isDeclarationOnlyOutbound } from "@groundwork/schema";
 import { buildSpaceBindings, type SpaceBindingIndex } from "./binding.js";
 import { collectSpaceCitations, parseCodeCiteString, type IndexedCitation } from "./cites.js";
 import type { SpaceCompletenessReport } from "./completeness.js";
-import type { SpaceIndex } from "./index-builder.js";
+import { matchesTriageSurfacePattern, type SpaceIndex } from "./index-builder.js";
 import type { SpaceModel } from "./model.js";
 import type { StepGraph } from "./step-graph.js";
 
@@ -1424,6 +1424,23 @@ export function buildSpaceGapLedger(args: {
           .filter((h) => (h.on ?? "").startsWith("screen:") && h.steps.length > 0)
           .map((h) => (h.on ?? "").toLowerCase()),
       );
+      const modeledHandledRoutes = new Set<string>();
+      const modeledHandledFiles = new Set<string>();
+      for (const mScr of comp.screens.screens) {
+        if (!authoredScreenTriggers.has(mScr.id.toLowerCase())) continue;
+        if (mScr.route) modeledHandledRoutes.add(canonicalizePath(mScr.route));
+        for (const cite of mScr.cites ?? []) {
+          const raw = typeof cite === "string" ? cite : "code" in cite ? cite.code : undefined;
+          if (!raw) continue;
+          const parsed = parseCodeCiteString(raw, {
+            homes: sys.system.homes,
+            default_home_key: comp.component.home,
+          });
+          if (parsed.code_file) {
+            modeledHandledFiles.add(parsed.code_file.replace(/\\/g, "/").toLowerCase());
+          }
+        }
+      }
       const compEvidence = bindings.byComponent.get(comp.id)?.evidence;
       if (depth === "full" && !isSupporting && comp.component.invariants === undefined) {
         entries.push({
@@ -1517,15 +1534,37 @@ export function buildSpaceGapLedger(args: {
               return f === pkgPrefix || f.startsWith(`${pkgPrefix}/`);
             })
           : allRepoScreens;
+      const EMBEDDED_AUTH_OR_DOCS_WIDGET_RX =
+        /^(?:SignIn|SignUp|UserProfile|OrganizationProfile|CreateOrganization|OrganizationList|Waitlist|ClerkProvider|RedirectToSignIn|DocsPage|DocsBody|DocsLayout|DocsTitle|DocsDescription|MDX|MDXContent|SwaggerUI|RedocStandalone|ApiReference|ScalarApiReference|Fumadocs|Nextra)$/i;
       for (const scr of scannedScreens) {
-        const hasApis = (scr.api_calls?.length ?? 0) > 0;
-        const hasNav = (scr.nav_links?.length ?? 0) > 0;
-        const scrId = (scr as { screen_id?: string }).screen_id ?? scr.route ?? scr.file;
+        const scrExt = scr as typeof scr & {
+          readonly screen_id?: string;
+          readonly child_api_calls?: readonly unknown[];
+          readonly child_nav_links?: readonly unknown[];
+        };
+        const hasApis = (scr.api_calls?.length ?? 0) > 0 || (scrExt.child_api_calls?.length ?? 0) > 0;
+        const hasNav = (scr.nav_links?.length ?? 0) > 0 || (scrExt.child_nav_links?.length ?? 0) > 0;
+        const hasEmbeddedAuthOrDocsWidget =
+          (scr.blocks ?? []).some((b) => EMBEDDED_AUTH_OR_DOCS_WIDGET_RX.test(b.component)) ||
+          (scr.child_components ?? []).some((c) => EMBEDDED_AUTH_OR_DOCS_WIDGET_RX.test(c.name));
+        const hasChildNavBlock = (scr.blocks ?? []).some((b) => b.kind === "nav" && Boolean(b.source_file));
+        const scrId = scrExt.screen_id ?? scr.route ?? scr.file;
         const scrTarget = scr.route ?? scrId;
+        const scrNormRoute = scr.route ? canonicalizePath(scr.route) : undefined;
+        const scrNormFile = scr.file.replace(/\\/g, "/").toLowerCase();
         const hasAuthoredHandler =
           authoredScreenTriggers.has(scrId.toLowerCase()) ||
-          authoredScreenTriggers.has(`screen:${scrTarget.toLowerCase()}`);
-        if (!hasApis && !hasNav && !hasAuthoredHandler && !isRedFlagAttested(compAtts, "screen_without_api_or_nav", scrTarget)) {
+          authoredScreenTriggers.has(`screen:${scrTarget.toLowerCase()}`) ||
+          (scrNormRoute !== undefined && modeledHandledRoutes.has(scrNormRoute)) ||
+          modeledHandledFiles.has(scrNormFile);
+        if (
+          !hasApis &&
+          !hasNav &&
+          !hasEmbeddedAuthOrDocsWidget &&
+          !hasChildNavBlock &&
+          !hasAuthoredHandler &&
+          !isRedFlagAttested(compAtts, "screen_without_api_or_nav", scrTarget)
+        ) {
           entries.push({
             id: `gap:screen_without_api_or_nav:${comp.id}:${scrTarget}`,
             code: "screen_without_api_or_nav",
@@ -1624,10 +1663,12 @@ export function buildSpaceGapLedger(args: {
     }
   }
 
-  // Map (repoKey, pkgRoot) -> component IDs so scanner issues can check whether config/GitOps wiring resolved dynamic calls
+  // Map (repoKey, pkgRoot) -> component IDs so scanner issues can check whether config/GitOps wiring or triage resolved dynamic calls
   const compsByRepoPkg = new Map<string, string[]>();
+  const compById = new Map<string, (typeof model.systems)[number]["components"][number]>();
   for (const sys of model.systems) {
     for (const comp of sys.components) {
+      compById.set(comp.id, comp);
       const ev = bindings.byComponent.get(comp.id)?.evidence;
       const rk = ev?.evidence_key ?? comp.component.home;
       if (!rk) continue;
@@ -1651,6 +1692,26 @@ export function buildSpaceGapLedger(args: {
         compsByRepoPkg.get(`${repoKey}|${issue.package_root}`) ??
         compsByRepoPkg.get(`${repoKey}|*`) ??
         [];
+      const dynamicCandidates =
+        issue.code === "only_dynamic_api_calls"
+          ? [
+              `outbound:dynamic:${issue.file}`,
+              `outbound:fetch-dynamic:${issue.file}`,
+              ...surfaces
+                .filter((s) => s.kind === "outbound_call" && s.file === issue.file)
+                .flatMap((s) => [s.surface_id, s.surface_key, ...(s.match_keys ?? [])].filter(Boolean) as string[]),
+            ]
+          : [];
+      const triagedDynamic =
+        issue.code === "only_dynamic_api_calls" &&
+        matchedComps.some((cid) =>
+          (compById.get(cid)?.component.triage ?? []).some(
+            (r) =>
+              r.disposition !== "deferred" &&
+              dynamicCandidates.some((cand) => matchesTriageSurfacePattern(cand, r.surface)),
+          ),
+        );
+      if (triagedDynamic) continue;
       const resolvedDynamicViaGraph =
         issue.code === "only_dynamic_api_calls" &&
         matchedComps.some((cid) => outboundApiCallers.has(cid));

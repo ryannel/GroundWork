@@ -131,3 +131,393 @@ it("resolves package-local listener settings and retains conflicting or missing 
   expect(issues.filter(i => i.code === "unresolved_message_channel").map(i => i.line)).toEqual([6, 8]);
   expect(issues.some(i => i.code === "empty_api_spec")).toBe(true);
 });
+
+it("normalizes modern C# 12, Rust 2024, Go 1.24, and Python 3.14 syntax without partial_ast_coverage", async () => {
+  const dir = repo({
+    "svc-cs/Shop.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web"/>',
+    "svc-cs/Service.cs": [
+      "public sealed class BasketService(IBasketRepo repo) : BaseService(repo) {",
+      "  public string[] Empty() => [];",
+      "  public string[] Tags() => [\"a\", \"b\"];",
+      "}",
+      "public record CancelOrderCommand(int OrderNumber) : IRequest<bool>;",
+    ].join("\n"),
+    "svc-rs/Cargo.toml": '[package]\nname = "engine"\nversion = "0.1.0"\nedition = "2024"\n',
+    "svc-rs/src/lib.rs": [
+      '#![expect(',
+      '    unsafe_code,',
+      '    reason = "ffi exports"',
+      ')]',
+      'unsafe extern "C" { fn ext_fn(); }',
+      'pub fn iter_items(xs: &[u8]) -> impl Iterator<Item = &u8> + use<\'_> { xs.iter() }',
+      'pub fn run() {',
+      '  let f = async || { 42 };',
+      '  let x = 1u32;',
+      '  let _p = &raw const x;',
+      '  let _c = c"MTLFXTemporalScalerDescriptor";',
+      '  let _ = f;',
+      '}',
+      '#[expect(',
+      '    unsafe_code,',
+      '    reason = "outer lint attr"',
+      ')]',
+      'pub fn outer_expect() {}',
+    ].join("\n"),
+    "svc-go/go.mod": "module example.com/pipeline\n\ngo 1.24\n",
+    "svc-go/pipeline.go": [
+      "package pipeline",
+      "type Receiver[T any] = chan T",
+      "func Run() {}",
+    ].join("\n"),
+    "svc-py/pyproject.toml": '[project]\nname = "ml"\nversion = "0.1.0"\n',
+    "svc-py/service.py": [
+      "def parse(raw: str) -> str:",
+      "    try:",
+      '        return t"value={raw}"',
+      "    except TypeError, ValueError, KeyError:",
+      '        return ""',
+    ].join("\n"),
+  });
+
+  const result = await scanRepository(dir);
+  const partialIssues = (result.repository.diagnostics?.issues ?? []).filter(i => i.code === "partial_ast_coverage");
+  expect(partialIssues).toEqual([]);
+});
+
+it("extracts Hono, tRPC, ts-rest, Next.js destructured routes and filters non-HTTP .fetch() false positives", async () => {
+  const dir = repo({
+    "package.json": JSON.stringify({ name: "web", dependencies: { hono: "4", next: "15", "@trpc/server": "11", "@ts-rest/core": "3" } }),
+    "src/hono.ts": [
+      'import { Hono } from "hono";',
+      'const app = new Hono().basePath("/api");',
+      'app.get("/health", (c) => c.text("ok"));',
+      'app.post("/files/upload", uploadHandler);',
+      'app.route("/auth", authRouter);',
+      'export function dispatch(c: any) { return app.fetch(c.req.raw); }',
+    ].join("\n"),
+    "src/trpc.ts": [
+      'export const createDocument = authenticatedProcedure',
+      '  .meta({ openapi: { method: "POST", path: "/v2/documents" } })',
+      '  .mutation(async () => ({ ok: true }));',
+      'export const getDocument = publicProcedure.query(async () => ({ id: 1 }));',
+    ].join("\n"),
+    "src/contract.ts": [
+      'import { initContract } from "@ts-rest/core";',
+      'const c = initContract();',
+      'export const contract = c.router({',
+      '  listDocs: { method: "GET", path: "/api/v1/documents" },',
+      '});',
+    ].join("\n"),
+    "src/app/api/search/route.ts": 'export const { GET, POST } = createFromSource(source);\n',
+    "src/client.ts": [
+      'export async function load(utils: any, base: string) {',
+      '  await utils.admin.organisation.find.fetch();',
+      '  await fetch(formatPath("/api/locale"));',
+      '  await fetch(new URL("/resolve", base), { method: "POST" });',
+      '  await fetch(`${getBaseUrl()}/share/${slug}/opengraph`);',
+      '}',
+    ].join("\n"),
+  });
+
+  const result = await scanRepository(dir);
+  const routes = result.inventory.surfaces.filter(s => s.kind === "route");
+  expect(routes.map(r => `${r.extractor}:${r.details?.method}:${r.details?.path}`)).toEqual(expect.arrayContaining([
+    "hono:GET:/api/health",
+    "hono:POST:/api/files/upload",
+    "hono:ANY:/api/auth",
+    "trpc-openapi:POST:/v2/documents",
+    "trpc-server:POST:/trpc/createDocument",
+    "trpc-server:GET:/trpc/getDocument",
+    "ts-rest:GET:/api/v1/documents",
+    "nextjs-app-router:GET:/api/search",
+    "nextjs-app-router:POST:/api/search",
+  ]));
+
+  const fetches = result.inventory.surfaces.filter(s => s.extractor === "ts-fetch");
+  expect(fetches).toHaveLength(3);
+  expect(fetches.every(f => !f.details?.dynamic)).toBe(true);
+  expect(fetches.map(f => `${f.details?.method}:${f.details?.path}`).sort()).toEqual([
+    "GET:/api/locale",
+    "GET:/share/{slug}/opengraph",
+    "POST:/resolve",
+  ]);
+});
+
+it("extracts gRPC server implementations and clients across Go, Node, Java, and C#", async () => {
+  const dir = repo({
+    "go-svc/go.mod": "module example.com/checkout\n\ngo 1.24\n",
+    "go-svc/main.go": [
+      "package main",
+      "func main() {",
+      "  pb.RegisterCheckoutServiceServer(grpcServer, srv)",
+      "  cartClient := pb.NewCartServiceClient(conn)",
+      "  cartClient.GetCart(ctx, req)",
+      "}",
+      "func (s *checkout) PlaceOrder(ctx context.Context, req *pb.PlaceOrderRequest) (*pb.PlaceOrderResponse, error) {",
+      "  return nil, nil",
+      "}",
+    ].join("\n"),
+    "node-svc/package.json": JSON.stringify({ name: "payment", dependencies: { "@grpc/grpc-js": "1" } }),
+    "node-svc/index.js": [
+      'const grpc = require("@grpc/grpc-js");',
+      'server.addService(otelDemo.PaymentService.service, { charge });',
+      'const client = new AdServiceClient(AD_ADDR, creds);',
+    ].join("\n"),
+    "java-svc/pom.xml": "<project><artifactId>ad</artifactId></project>",
+    "java-svc/src/main/java/AdService.java": [
+      "@ImportGrpcClients(target = \"catalog\", types = ProductCatalogServiceBlockingStub.class)",
+      "class AdServiceImpl extends AdServiceGrpc.AdServiceImplBase {",
+      "  public void getAds(AdRequest req, StreamObserver<AdResponse> responseObserver) {}",
+      "}",
+    ].join("\n"),
+    "cs-svc/Basket.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web"/>',
+    "cs-svc/Program.cs": [
+      "app.MapGrpcService<BasketService>();",
+      'builder.Services.AddGrpcClient<Basket.BasketClient>(o => o.Address = new("http://basket-api"));',
+    ].join("\n"),
+    "cs-svc/BasketService.cs": [
+      "public class BasketService : Basket.BasketBase {",
+      "  public override Task<CustomerBasket> GetBasket(GetBasketRequest req, ServerCallContext context) => null!;",
+      "}",
+      "public class Caller(Basket.BasketClient basketClient) {",
+      "  public Task Run() => basketClient.UpdateBasketAsync(new());",
+      "}",
+    ].join("\n"),
+  });
+
+  const result = await scanRepository(dir);
+  const grpcRoutes = result.inventory.surfaces.filter(s => s.kind === "route" && s.details?.method === "gRPC");
+  expect(grpcRoutes.map(r => `${r.extractor}:${r.details?.path}`)).toEqual(expect.arrayContaining([
+    "go-grpc-server:/CheckoutService",
+    "go-grpc-server:/CheckoutService/PlaceOrder",
+    "ts-grpc-server:/PaymentService/charge",
+    "java-grpc-server:/AdService/getAds",
+    "csharp-grpc-server:/BasketService",
+    "csharp-grpc-server:/Basket/GetBasket",
+  ]));
+
+  const grpcCalls = result.inventory.surfaces.filter(s => s.kind === "outbound_call" && s.details?.method === "gRPC");
+  expect(grpcCalls.map(c => `${c.extractor}:${c.details?.path}`)).toEqual(expect.arrayContaining([
+    "go-grpc-client:/CartService",
+    "go-grpc-client:/CartService/GetCart",
+    "ts-grpc-client:/AdService",
+    "java-grpc-client:/ProductCatalogService",
+    "csharp-grpc-client:/Basket",
+    "csharp-grpc-client:/Basket/UpdateBasket",
+  ]));
+});
+
+it("extracts C# generic HttpClient, RabbitMQ/Kafka, MapForwarder/Health, EF Table reconciliation, Python self._httpx & Rust awc", async () => {
+  const dir = repo({
+    "cs-app/Shop.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web"/>',
+    "cs-app/Program.cs": [
+      'app.MapForwarder("/product-images/{id}", "https+http://catalog-api", "/api/catalog/items/{id}/pic");',
+      'app.MapHealthChecks("/health");',
+      'builder.AddSubscription<OrderStartedIntegrationEvent, OrderStartedHandler>();',
+    ].join("\n"),
+    "cs-app/CatalogClient.cs": [
+      "public class CatalogClient(HttpClient httpClient) {",
+      '  private readonly string remoteServiceBaseUrl = "api/catalog/";',
+      '  public Task<Item?> GetItem(int id) => httpClient.GetFromJsonAsync<Item>($"{remoteServiceBaseUrl}items/{id}");',
+      '  public Task Create(Item item) => httpClient.PostAsJsonAsync<Item>("/api/catalog/items", item);',
+      "}",
+    ].join("\n"),
+    "cs-app/Entities.cs": [
+      '[Table("order")]',
+      "public class OrderEntity { public int Id { get; set; } }",
+      "public class AccountingContext : DbContext {",
+      "  public DbSet<OrderEntity> Orders { get; set; }",
+      "}",
+    ].join("\n"),
+    "cs-app/Consumer.cs": [
+      "using Confluent.Kafka;",
+      "public class Consumer {",
+      '  private static readonly string TopicName = Environment.GetEnvironmentVariable("KAFKA_TOPIC") ?? "orders";',
+      "  public void Run(IConsumer<string, byte[]> c) { c.Subscribe(TopicName); }",
+      "}",
+    ].join("\n"),
+    "go-kafka/go.mod": "module example.com/checkout\n\ngo 1.24\n",
+    "go-kafka/producer.go": [
+      "package main",
+      'const Topic = "orders"',
+      "func send() {",
+      "  msg := sarama.ProducerMessage{",
+      "    Topic: Topic,",
+      "  }",
+      "  _ = msg",
+      "}",
+    ].join("\n"),
+    "kt-kafka/build.gradle.kts": 'dependencies { implementation("org.apache.kafka:kafka-clients:3.7.0") }\n',
+    "kt-kafka/src/main/kotlin/Main.kt": [
+      "fun main() {",
+      '  val topic = System.getenv("KAFKA_TOPIC") ?: "orders"',
+      "  consumer.subscribe(listOf(topic))",
+      "}",
+    ].join("\n"),
+    "py-ml/pyproject.toml": '[project]\nname = "ml"\nversion = "0.1.0"\n',
+    "py-ml/api.py": [
+      "@router.post(",
+      '    "/transcriptions/start",',
+      "    response_model=StartResponse,",
+      "    status_code=201,",
+      "    summary='Start transcription',",
+      "    tags=['streaming'],",
+      ")",
+      "async def start_transcription():",
+      '    url = f"{self._base_url}/transcriptions/{tid}/segments"',
+      "    await self._httpx.post(url, json={})",
+    ].join("\n"),
+    "rs-ship/Cargo.toml": '[package]\nname = "shipping"\nversion = "0.1.0"\n',
+    "rs-ship/src/quote.rs": [
+      "use awc::Client;",
+      "pub async fn fetch_quote() {",
+      '  let quote_addr = format!("{}{}", "http://quote:8090", "/getquote");',
+      "  let client = Client::new();",
+      "  let _ = client.post(&quote_addr).send().await;",
+      "}",
+    ].join("\n"),
+  });
+
+  const result = await scanRepository(dir);
+  const s = result.inventory.surfaces;
+
+  // C# generic HttpClient calls resolved with paths
+  const csHttp = s.filter(x => x.extractor === "csharp-httpclient");
+  expect(csHttp.map(x => `${x.details?.method}:${x.details?.path}`)).toEqual([
+    "GET:/api/catalog/items/{id}",
+    "POST:/api/catalog/items",
+  ]);
+
+  // C# MapForwarder & MapHealthChecks
+  expect(s.some(x => x.extractor === "yarp-forwarder" && x.kind === "route" && x.details?.path === "/product-images/{id}")).toBe(true);
+  expect(s.some(x => x.extractor === "yarp-forwarder" && x.kind === "outbound_call" && x.details?.path === "/api/catalog/items/{id}/pic")).toBe(true);
+  expect(s.some(x => x.extractor === "aspnetcore-health" && x.details?.path === "/health")).toBe(true);
+
+  // EF Core [Table("order")] reconciles away duplicate DbSet<OrderEntity> Orders
+  const csTables = s.filter(x => x.package_root === "cs-app" && x.kind === "table");
+  expect(csTables.map(t => t.details?.table)).toEqual(["order"]);
+
+  // RabbitMQ AddSubscription + Confluent.Kafka + Go Sarama + Kotlin kafka-clients
+  expect(s.some(x => x.extractor === "rabbitmq-eventbus" && x.kind === "subscription" && x.details?.channel === "OrderStartedIntegrationEvent")).toBe(true);
+  expect(s.some(x => x.extractor === "confluent-kafka" && x.kind === "subscription" && x.details?.channel === "orders")).toBe(true);
+  expect(s.some(x => x.extractor === "go-sarama" && x.kind === "topic" && x.details?.channel === "orders")).toBe(true);
+  expect(s.some(x => x.extractor === "kafka-clients" && x.kind === "subscription" && x.details?.channel === "orders")).toBe(true);
+
+  // Python multiline FastAPI symbol + self._httpx.* with resolved local f-string URL
+  const pyRoute = s.find(x => x.extractor === "fastapi" && x.details?.path === "/transcriptions/start");
+  expect(pyRoute?.symbol).toBe("start_transcription");
+  const pyHttp = s.find(x => x.extractor === "python-http-client");
+  expect(pyHttp?.details).toMatchObject({ method: "POST", path: "/transcriptions/{tid}/segments" });
+
+  // Rust awc::Client (not mislabeled reqwest) with resolved /getquote path
+  const rsHttp = s.find(x => x.extractor === "rust-awc");
+  expect(rsHttp?.details).toMatchObject({ method: "POST", path: "/getquote" });
+});
+
+it("extracts Python FastMCP tools and Gradio inbound UI/routes", async () => {
+  const dir = repo({
+    "mcp/requirements.txt": "fastmcp>=2.0\n",
+    "mcp/server.py": [
+      "from fastmcp import FastMCP",
+      'mcp = FastMCP("shop")',
+      "@mcp.tool",
+      "def list_products(): return []",
+      "class Server:",
+      "  def register(self):",
+      '    self.mcp.tool("add_to_cart")(tools.add_to_cart)',
+    ].join("\n"),
+    "chatbot/requirements.txt": "gradio>=5.0\n",
+    "chatbot/ui.py": [
+      "import gradio as gr",
+      'with gr.Blocks(title="Shop Assistant") as demo:',
+      "  pass",
+    ].join("\n"),
+  });
+
+  const result = await scanRepository(dir);
+  const s = result.inventory.surfaces;
+  expect(s.filter(x => x.extractor === "fastmcp").map(x => `${x.details?.path}:${x.symbol}`)).toEqual(expect.arrayContaining([
+    "/mcp/tools/list_products:list_products",
+    "/mcp/tools/add_to_cart:add_to_cart",
+  ]));
+  expect(s.some(x => x.extractor === "gradio" && x.kind === "route" && x.details?.path === "/")).toBe(true);
+  expect(s.some(x => x.extractor === "gradio" && x.kind === "screen" && x.details?.route === "/")).toBe(true);
+});
+
+it("avoids ts-grpc-client and go-grpc false positives on QueryClient, generated *.pb.go stubs, and non-gRPC Go helpers", async () => {
+  const dir = repo({
+    "packages/trpc/package.json": JSON.stringify({ name: "@app/trpc", dependencies: { "@tanstack/react-query": "5" } }),
+    "packages/trpc/react/index.tsx": [
+      'import { QueryClient } from "@tanstack/react-query";',
+      "export function makeClients() {",
+      "  const q = new QueryClient();",
+      "  const h = new HttpClient();",
+      "  const p = new PrismaClient();",
+      "  return { q, h, p };",
+      "}",
+    ].join("\n"),
+    "go-app/go.mod": "module example.com/app\n\ngo 1.24\n",
+    "go-app/genproto/demo_grpc.pb.go": [
+      "package genproto",
+      'import "google.golang.org/grpc"',
+      "func NewCartServiceClient(cc grpc.ClientConnInterface) CartServiceClient { return &cartServiceClient{cc} }",
+      "func RegisterCartServiceServer(s grpc.ServiceRegistrar, srv CartServiceServer) {}",
+    ].join("\n"),
+    "go-app/genproto/demo.pb.go": [
+      "package genproto",
+      'import "google.golang.org/grpc"',
+      "func helper() { _ = NewLegacyServiceClient(nil) }",
+    ].join("\n"),
+    "go-app/internal/flags.go": [
+      "package internal",
+      "func initFlags() {",
+      "  client := featureflags.NewDefaultClient()",
+      "  client.BooleanValue(ctx, \"flag\")",
+      "}",
+    ].join("\n"),
+    "go-app/pkg/commands/check_command.go": [
+      "package commands",
+      'import "context"',
+      "func (c *CheckCommand) Execute(ctx context.Context, req *openfgav1.CheckRequest) (*openfgav1.CheckResponse, error) {",
+      "  return nil, nil",
+      "}",
+    ].join("\n"),
+    "go-app/pkg/storage/datastore.go": [
+      "package storage",
+      'import "context"',
+      "func (d *Datastore) CreateStore(ctx context.Context, store *openfgav1.Store) (*openfgav1.Store, error) {",
+      "  return nil, nil",
+      "}",
+    ].join("\n"),
+    "go-app/cmd/checkout/main.go": [
+      "package main",
+      'import "google.golang.org/grpc"',
+      "func run(conn *grpc.ClientConn) {",
+      "  ff := featureflags.NewDefaultClient()",
+      "  ff.BooleanValue(ctx, \"enabled\")",
+      "  cart := pb.NewCartServiceClient(conn)",
+      "  cart.GetCart(ctx, req)",
+      "}",
+    ].join("\n"),
+  });
+
+  const result = await scanRepository(dir);
+  const grpcOutbounds = result.inventory.surfaces.filter((s) => s.kind === "outbound_call" && s.details?.method === "gRPC");
+  const grpcRoutes = result.inventory.surfaces.filter((s) => s.kind === "route" && s.details?.method === "gRPC");
+
+  // No TS false positives on QueryClient / HttpClient / PrismaClient even under packages/trpc/
+  expect(grpcOutbounds.some((s) => s.extractor === "ts-grpc-client")).toBe(false);
+
+  // Generated *.pb.go / *_grpc.pb.go files produce 0 gRPC client/server surfaces
+  expect(grpcOutbounds.some((s) => s.file.endsWith(".pb.go"))).toBe(false);
+  expect(grpcRoutes.some((s) => s.file.endsWith(".pb.go"))).toBe(false);
+
+  // Local non-gRPC Go helpers are NOT misclassified
+  expect(grpcOutbounds.some((s) => s.details?.service === "Default")).toBe(false);
+  expect(grpcRoutes.some((s) => s.symbol?.includes("CheckCommand") || s.symbol?.includes("Datastore"))).toBe(false);
+
+  // Real Go gRPC client call in cmd/checkout/main.go IS still detected
+  expect(grpcOutbounds.map((s) => `${s.extractor}:${s.details?.path}`)).toEqual(
+    expect.arrayContaining(["go-grpc-client:/CartService", "go-grpc-client:/CartService/GetCart"]),
+  );
+});

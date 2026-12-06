@@ -47,6 +47,22 @@ interface EffectLeafNode {
   readonly line: number;
 }
 
+function isGeneratedStubSymbol(item: { name: string; file: string }): boolean {
+  const file = item.file.toLowerCase();
+  if (
+    file.endsWith(".pb.go") ||
+    file.includes("/genproto/") ||
+    file.startsWith("genproto/") ||
+    file.endsWith("_pb2.py") ||
+    file.endsWith("_pb2_grpc.py") ||
+    file.endsWith(".pb.ts") ||
+    file.endsWith(".pb.js")
+  ) {
+    return true;
+  }
+  return /^_[A-Za-z0-9]+Service_.*_Handler$/.test(item.name);
+}
+
 function collectLeafEffects(
   symId: string,
   nodes: readonly CallGraphLogicNodePayload[] | undefined,
@@ -273,7 +289,10 @@ function LayeredCallGraphSvg({
   return (
     <div
       style={{
-        height: Math.min(460, Math.max(280, layout.height + 24)),
+        display: "flex",
+        flexDirection: "column",
+        minHeight: 460,
+        height: Math.min(540, Math.max(460, layout.height + 40)),
         border: "1px solid var(--border)",
         borderRadius: 10,
         background: "var(--surface)",
@@ -284,8 +303,8 @@ function LayeredCallGraphSvg({
         bounds={{ minX: 0, minY: 0, width: layout.width, height: layout.height }}
         fitKey={`${subgraph.root_symbol_id}:${subgraph.nodes.length}`}
         maxFitZoom={1.05}
-      >
-        <svg width={layout.width} height={layout.height} style={{ display: "block" }}>
+        style={{ flex: 1, height: "100%", minHeight: 460, border: "none", borderRadius: 0 }}
+        svgDefs={
           <defs>
             <marker id="cg-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
               <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--text-faint)" />
@@ -297,6 +316,9 @@ function LayeredCallGraphSvg({
               <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="var(--accent)" />
             </marker>
           </defs>
+        }
+      >
+        <g>
 
           {/* Symbol -> Symbol edges */}
           {subgraph.edges.map((e, idx) => {
@@ -465,7 +487,7 @@ function LayeredCallGraphSvg({
               </g>
             );
           })}
-        </svg>
+        </g>
       </InteractiveViewport>
     </div>
   );
@@ -528,9 +550,13 @@ export function CallGraphView({
         setData(json);
         if (json.subgraph?.root_symbol_id) {
           setSelectedNodeId(json.subgraph.root_symbol_id);
-        } else if (mode === "component" && !activeRootSymbolId && json.symbol_catalog?.[0]) {
-          // Auto-select top connected symbol in component explorer
-          setActiveRootSymbolId(json.symbol_catalog[0].id);
+        } else if (mode === "component" && !activeRootSymbolId && json.symbol_catalog?.length) {
+          // Auto-select top non-generated business handler/symbol in component explorer
+          const preferred =
+            json.symbol_catalog.find((s) => !isGeneratedStubSymbol(s) && s.has_logic) ??
+            json.symbol_catalog.find((s) => !isGeneratedStubSymbol(s)) ??
+            json.symbol_catalog[0]!;
+          setActiveRootSymbolId(preferred.id);
         }
       })
       .catch((e) => {
@@ -555,14 +581,16 @@ export function CallGraphView({
 
   const unreachableProblems = useMemo(() => {
     if (!handlerId) return [];
-    return space.problems.filter(
+    const problems = (space as { readonly problems?: readonly { readonly code: string; readonly entity_id?: string; readonly message: string }[] }).problems ?? [];
+    return problems.filter(
       (p) => p.code === "unreachable_step_effect" && (p.entity_id === handlerId || p.entity_id?.startsWith(`${handlerId}#`)),
     );
-  }, [space.problems, handlerId]);
+  }, [space, handlerId]);
 
   const filteredCatalog = useMemo(() => {
     const q = search.trim().toLowerCase();
     return (data?.symbol_catalog ?? []).filter((item) => {
+      if (!q && catalogFilter !== "all" && isGeneratedStubSymbol(item)) return false;
       if (catalogFilter === "logic" && !item.has_logic) return false;
       if (catalogFilter === "wrappers" && !item.is_wrapper) return false;
       if (q && !item.name.toLowerCase().includes(q) && !item.file.toLowerCase().includes(q)) return false;
@@ -573,7 +601,7 @@ export function CallGraphView({
   if (loading && !data) {
     return (
       <div className="section-card" style={{ padding: 20, color: "var(--text-faint)", fontSize: 13 }}>
-        Loading AST call graph…
+        Loading call graph…
       </div>
     );
   }
@@ -591,10 +619,10 @@ export function CallGraphView({
       <div className="section-card" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 6 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 8, fontWeight: 600, fontSize: 13.5 }}>
           <Network size={15} color="var(--text-faint)" />
-          AST Call Graph Not Yet Scanned
+          Call Graph Not Available Yet
         </div>
         <div style={{ fontSize: 12.5, color: "var(--text-muted)" }}>
-          {data?.reason ?? "Run `groundwork workspace refresh` to generate zero-build call-graph.json evidence."}
+          {data?.reason ?? "Internal function call data has not been indexed for this service yet."}
         </div>
       </div>
     );
@@ -636,15 +664,15 @@ export function CallGraphView({
       {!subgraph ? (
         <div className="section-card" style={{ padding: 16, fontSize: 12.5, color: "var(--text-faint)" }}>
           {mode === "trigger"
-            ? `No AST symbol matched ${triggerFile ?? "this entrypoint"}${triggerLine ? `:L${triggerLine}` : ""}.`
-            : "Select a symbol from the left rail to trace its call graph."}
+            ? `No function matched ${triggerFile ?? "this entrypoint"}${triggerLine ? `:L${triggerLine}` : ""}.`
+            : "Select a function from the left rail to trace its internal calls."}
         </div>
       ) : (
         <>
           {/* Reachable Effects Summary Bar */}
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", fontSize: 11.5 }}>
             <span className="badge indigo">
-              <Network size={11} /> {subgraph.nodes.length} symbol{subgraph.nodes.length === 1 ? "" : "s"} · {subgraph.edges.length} edge{subgraph.edges.length === 1 ? "" : "s"}
+              <Network size={11} /> {subgraph.nodes.length} function{subgraph.nodes.length === 1 ? "" : "s"} · {subgraph.edges.length} call{subgraph.edges.length === 1 ? "" : "s"}
             </span>
             {subgraph.reachable_http_keys.length > 0 && (
               <span className="badge teal">
@@ -757,11 +785,11 @@ export function CallGraphView({
                 </div>
               )}
 
-              {/* Extracted AST Control Flow */}
+              {/* Extracted Control Flow */}
               {selectedLogic && selectedLogic.length > 0 ? (
                 <div style={{ borderTop: "1px solid var(--border)", paddingTop: 10 }}>
                   <div style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--text-faint)", marginBottom: 6 }}>
-                    AST Control Flow &amp; Effects
+                    Execution Steps &amp; Side Effects
                   </div>
                   <LogicTreePreview
                     nodes={selectedLogic}
@@ -771,7 +799,7 @@ export function CallGraphView({
                 </div>
               ) : (
                 <div style={{ fontSize: 12, color: "var(--text-faint)" }}>
-                  No direct side effects or control-flow branches extracted in this symbol body.
+                  No outbound calls, database operations, or control-flow branches detected in this function.
                 </div>
               )}
             </div>
@@ -789,27 +817,31 @@ export function CallGraphView({
   // Component-level Call Graph Explorer mode (EntityDetailPage tab)
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)", lineHeight: 1.5 }}>
+        Shows how incoming requests call internal functions and helper modules inside this service.
+      </p>
+
       {/* Stats KPI Strip */}
       {data.stats && (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(140px, 1fr))", gap: 10 }}>
           <div className="stat-card">
-            <div className="stat-label"><Cpu size={12} /> Symbols</div>
+            <div className="stat-label"><Cpu size={12} /> Functions &amp; Methods</div>
             <div className="stat-value">{data.stats.symbols_count.toLocaleString()}</div>
           </div>
           <div className="stat-card">
-            <div className="stat-label"><GitBranch size={12} /> Resolved Edges</div>
+            <div className="stat-label"><GitBranch size={12} /> Internal Calls</div>
             <div className="stat-value">{data.stats.edges_count.toLocaleString()}</div>
           </div>
           <div className="stat-card">
-            <div className="stat-label"><Layers size={12} /> DI Interface Edges</div>
+            <div className="stat-label"><Layers size={12} /> Interface Bindings</div>
             <div className="stat-value">{data.stats.di_edges_count.toLocaleString()}</div>
           </div>
           <div className="stat-card">
-            <div className="stat-label"><Globe size={12} /> HTTP Wrappers</div>
+            <div className="stat-label"><Globe size={12} /> HTTP Clients</div>
             <div className="stat-value">{data.stats.wrappers_count.toLocaleString()}</div>
           </div>
           <div className="stat-card">
-            <div className="stat-label"><Zap size={12} /> With AST Logic</div>
+            <div className="stat-label"><Zap size={12} /> Traced Request Flows</div>
             <div className="stat-value">{data.stats.logic_symbols_count.toLocaleString()}</div>
           </div>
         </div>
@@ -824,7 +856,7 @@ export function CallGraphView({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Filter symbols or files…"
+              placeholder="Filter functions or files…"
               style={{
                 width: "100%",
                 padding: "6px 8px 6px 28px",
@@ -840,9 +872,9 @@ export function CallGraphView({
           <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
             {(
               [
-                ["logic", "With Logic"],
-                ["wrappers", `Wrappers (${data.wrappers?.length ?? 0})`],
-                ["di", `DI (${data.di_bindings?.length ?? 0})`],
+                ["logic", "Traced Flows"],
+                ["wrappers", `HTTP Clients (${data.wrappers?.length ?? 0})`],
+                ["di", `Interfaces (${data.di_bindings?.length ?? 0})`],
                 ["all", "All"],
               ] as const
             ).map(([k, label]) => (

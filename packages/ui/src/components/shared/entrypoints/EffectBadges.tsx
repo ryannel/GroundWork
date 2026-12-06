@@ -49,10 +49,10 @@ const EFFECT_COPY: Record<
     activeSummary: "publishes events to a topic",
   },
   unhandled: {
-    label: "No logic",
-    tooltipTitle: "Execution logic not modeled",
-    tooltipBody: "Entrypoints without modeled handler steps yet — their API calls, DB access, and events are unknown.",
-    activeSummary: "has no modeled execution logic yet",
+    label: "Contract only",
+    tooltipTitle: "Contract detected from source",
+    tooltipBody: "API contract is known; step-by-step internal execution is not traced yet.",
+    activeSummary: "contract only",
   },
 };
 
@@ -189,15 +189,15 @@ export function EntrypointEffectIcons({
           content={
             <div className="gw-tooltip-stack">
               <div className="gw-tooltip-title">
-                <span className="ep-unmodeled-dot" /> Logic not modeled yet
+                <span className="ep-unmodeled-dot" /> Contract only
               </div>
               <div className="gw-tooltip-detail">
-                Side effects (API calls, database, events) aren&apos;t known yet.
+                API contract is known; internal execution steps aren&apos;t traced yet.
               </div>
             </div>
           }
         >
-          <span className="ep-effect-icon" aria-label="No execution logic modeled yet">
+          <span className="ep-effect-icon" aria-label="Contract only">
             <span className="ep-unmodeled-dot" />
           </span>
         </Tooltip>
@@ -227,8 +227,9 @@ interface FilterBarProps {
   onTypeChange: (next: EntrypointTypeFilter) => void;
   onEffectChange: (next: EntrypointEffectFilter) => void;
   hasSearchQuery: boolean;
+  onlyChangedInPlan?: boolean;
   onResetAll: () => void;
-  /** Show handler-based effect filters (Calls API, Database, Publishes, No logic). */
+  /** Show handler-based effect filters (Calls API, Database, Publishes, Contract only). */
   showEffects?: boolean;
 }
 
@@ -244,6 +245,7 @@ export function EntrypointFilterBar({
   onTypeChange,
   onEffectChange,
   hasSearchQuery,
+  onlyChangedInPlan = false,
   onResetAll,
   showEffects = true,
 }: FilterBarProps) {
@@ -284,9 +286,12 @@ export function EntrypointFilterBar({
       : []),
   ];
 
-  const isFiltered = typeFilter !== "all" || effectFilter !== "all" || hasSearchQuery;
+  const isFiltered = typeFilter !== "all" || effectFilter !== "all" || hasSearchQuery || onlyChangedInPlan;
 
   const contextReasonParts: string[] = [];
+  if (onlyChangedInPlan) {
+    contextReasonParts.push("in capability");
+  }
   if (typeFilter !== "all") {
     contextReasonParts.push(TYPE_META[typeFilter].label);
   }
@@ -385,7 +390,7 @@ export function EntrypointFilterBar({
           <span>
             Showing <strong>{filteredCount}</strong> of {items.length}
             {contextReasonParts.length > 0 ? ` · ${contextReasonParts.join(" · ")}` : ""}
-            {showUnmodeledCaveat ? ` (${unhandledCount} without modeled logic)` : ""}
+            {showUnmodeledCaveat ? ` (${unhandledCount} contract only)` : ""}
           </span>
           <button type="button" className="ep-filter-reset" onClick={onResetAll}>
             Reset

@@ -12,6 +12,7 @@ import type {
   SubmodulePin,
   TechStackGroup,
 } from "@groundwork/schema";
+import { isLicenseBoilerplate } from "./doc-extract.js";
 
 const SOURCE_EXTS = new Set([
   ".rs",
@@ -132,6 +133,7 @@ function readHead(filePath: string, maxBytes = 4096, readFile?: (p: string) => s
 function cleanDocText(raw: string, maxLen = 240): string | undefined {
   const collapsed = raw.replace(/\s+/g, " ").trim();
   if (!collapsed) return undefined;
+  if (isLicenseBoilerplate(collapsed)) return undefined;
   if (collapsed.length <= maxLen) return collapsed;
   return collapsed.slice(0, maxLen - 1).trimEnd() + "…";
 }
@@ -145,13 +147,23 @@ function extractRustDocHeader(filePath: string): string | undefined {
     const trimmed = line.trim();
     if (trimmed.startsWith("//!")) {
       const text = trimmed.slice(3).trim();
-      if (!text && docLines.length > 0) break;
+      if (!text && docLines.length > 0) {
+        if (isLicenseBoilerplate(docLines.join(" "))) {
+          docLines.length = 0;
+          continue;
+        }
+        break;
+      }
       if (text) docLines.push(text);
     } else if (trimmed === "" && docLines.length === 0) {
       continue;
     } else if (docLines.length > 0) {
+      if (isLicenseBoilerplate(docLines.join(" "))) {
+        docLines.length = 0;
+        continue;
+      }
       break;
-    } else if (trimmed.startsWith("#![")) {
+    } else if (trimmed.startsWith("#![") || trimmed.startsWith("//")) {
       continue;
     } else {
       break;
@@ -177,13 +189,34 @@ function extractGoDocHeader(filePath: string): string | undefined {
       break;
     }
   }
-  return cleanDocText(docLines.join(" "));
+  const joined = docLines.join(" ");
+  if (isLicenseBoilerplate(joined)) return undefined;
+  return cleanDocText(joined);
 }
 
 function extractPythonDocHeader(filePath: string): string | undefined {
   if (!fs.existsSync(filePath)) return undefined;
-  const head = readHead(filePath, 4096).trimStart();
-  const match = head.match(/^(?:"""([\s\S]*?)"""|'''([\s\S]*?)''')/);
+  const head = readHead(filePath, 4096);
+  // Skip leading `#` comment lines (shebang, encoding, SPDX/copyright headers)
+  const stripped = head
+    .split(/\r?\n/)
+    .reduce(
+      (acc, l) => {
+        if (acc.started) {
+          acc.out.push(l);
+        } else {
+          const t = l.trim();
+          if (!t || t.startsWith("#")) return acc;
+          acc.started = true;
+          acc.out.push(l);
+        }
+        return acc;
+      },
+      { started: false, out: [] as string[] },
+    )
+    .out.join("\n")
+    .trimStart();
+  const match = stripped.match(/^(?:"""([\s\S]*?)"""|'''([\s\S]*?)''')/);
   if (!match) return undefined;
   return cleanDocText((match[1] ?? match[2] ?? "").split("\n\n")[0] ?? "");
 }

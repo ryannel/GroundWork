@@ -113,6 +113,406 @@ export async function ensureTreeSitterLanguages(extensions: Iterable<string>): P
   });
 }
 
+function preserveNewlines(text: string): string {
+  return text.replace(/[^\n]/g, " ");
+}
+
+function findMatchingDelim(src: string, openIdx: number, openCh: string, closeCh: string): number {
+  let depth = 0;
+  let inStr: string | null = null;
+  for (let i = openIdx; i < src.length; i++) {
+    const ch = src[i]!;
+    if (inStr) {
+      if (ch === "\\" && inStr !== "`") {
+        i++;
+        continue;
+      }
+      if (ch === inStr) inStr = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      inStr = ch;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "/") {
+      const nl = src.indexOf("\n", i);
+      if (nl === -1) return -1;
+      i = nl;
+      continue;
+    }
+    if (ch === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      if (end === -1) return -1;
+      i = end + 1;
+      continue;
+    }
+    if (ch === openCh) depth++;
+    else if (ch === closeCh) {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function normalizeCSharpForTreeSitter(content: string): string {
+  let out = content;
+
+  // 1. C# 11 raw string literals: $"""...""" or """...""" (3+ quotes)
+  {
+    let res = "";
+    let i = 0;
+    while (i < out.length) {
+      const ch = out[i]!;
+      // Skip line comments
+      if (ch === "/" && out[i + 1] === "/") {
+        const nl = out.indexOf("\n", i);
+        if (nl === -1) { res += out.slice(i); break; }
+        res += out.slice(i, nl + 1);
+        i = nl + 1;
+        continue;
+      }
+      // Skip block comments
+      if (ch === "/" && out[i + 1] === "*") {
+        const end = out.indexOf("*/", i + 2);
+        if (end === -1) { res += out.slice(i); break; }
+        res += out.slice(i, end + 2);
+        i = end + 2;
+        continue;
+      }
+      // Check for optional $+ followed by 3+ quotes
+      let j = i;
+      while (j < out.length && out[j] === "$") j++;
+      let q = j;
+      while (q < out.length && out[q] === '"') q++;
+      const quoteCount = q - j;
+      if (quoteCount >= 3) {
+        const closeToken = '"'.repeat(quoteCount);
+        const closeIdx = out.indexOf(closeToken, q);
+        if (closeIdx !== -1) {
+          const rawBody = out.slice(i, closeIdx + quoteCount);
+          const nlCount = (rawBody.match(/\n/g) ?? []).length;
+          res += nlCount > 0 ? `""/*${"\n".repeat(nlCount)}*/` : '""';
+          i = closeIdx + quoteCount;
+          continue;
+        }
+      }
+      res += ch;
+      i++;
+    }
+    out = res;
+  }
+
+  // 2. C# 12 primary constructors on class / struct / record:
+  //    `class Foo(Bar b) : Base(b) {` -> `class Foo : Base {`
+  //    `record Foo(int X) : IBase;` -> `record Foo : IBase {}`
+  {
+    const headerRx = /\b(class|struct|record(?:\s+(?:class|struct))?)\s+([A-Za-z_]\w*(?:<[^>{};]+>)?)\s*\(/g;
+    let match: RegExpExecArray | null;
+    const edits: Array<{ start: number; end: number; replacement: string }> = [];
+    while ((match = headerRx.exec(out)) !== null) {
+      const openParen = match.index + match[0].length - 1;
+      const closeParen = findMatchingDelim(out, openParen, "(", ")");
+      if (closeParen === -1) continue;
+      const after = out.slice(closeParen + 1);
+      const afterTrim = after.match(/^(\s*)(:|where\b|\{|;)/);
+      if (!afterTrim) continue;
+
+      edits.push({
+        start: openParen,
+        end: closeParen + 1,
+        replacement: preserveNewlines(out.slice(openParen, closeParen + 1)),
+      });
+      // Older tree-sitter-c-sharp fails on `record Foo : IBase {}`; normalize `record` -> `class`
+      if (match[1]!.startsWith("record")) {
+        edits.push({
+          start: match.index,
+          end: match.index + match[1]!.length,
+          replacement: "class" + " ".repeat(Math.max(0, match[1]!.length - 5)),
+        });
+      }
+
+      let bodyEndIdx = closeParen + 1 + afterTrim[1]!.length;
+      if (afterTrim[2] === ":") {
+        const colonPos = bodyEndIdx;
+        const braceMatch = out.slice(colonPos + 1).search(/[\{;]|\bwhere\b/);
+        if (braceMatch !== -1) {
+          const baseListEnd = colonPos + 1 + braceMatch;
+          const baseList = out.slice(colonPos + 1, baseListEnd);
+          const openBaseParen = baseList.indexOf("(");
+          if (openBaseParen !== -1) {
+            const absOpen = colonPos + 1 + openBaseParen;
+            const absClose = findMatchingDelim(out, absOpen, "(", ")");
+            if (absClose !== -1 && absClose < baseListEnd) {
+              edits.push({
+                start: absOpen,
+                end: absClose + 1,
+                replacement: preserveNewlines(out.slice(absOpen, absClose + 1)),
+              });
+            }
+          }
+          if (out[baseListEnd] === ";") {
+            edits.push({ start: baseListEnd, end: baseListEnd + 1, replacement: "{}" });
+          }
+        }
+      } else if (afterTrim[2] === ";") {
+        edits.push({ start: bodyEndIdx, end: bodyEndIdx + 1, replacement: "{}" });
+      }
+    }
+    if (edits.length > 0) {
+      edits.sort((a, b) => b.start - a.start);
+      for (const e of edits) {
+        out = out.slice(0, e.start) + e.replacement + out.slice(e.end);
+      }
+    }
+  }
+
+  // 3. C# 12 collection expressions: `[]` / `[a, b]` in expression positions
+  out = out.replace(/((?:return|=>|\?\?|=|\(|,|:)\s*)\[\s*\]/g, "$1new object[0]");
+  {
+    const collRx = /(return|=>|\?\?|=)\s*\[/g;
+    let m: RegExpExecArray | null;
+    const edits: Array<{ start: number; end: number; replacement: string }> = [];
+    while ((m = collRx.exec(out)) !== null) {
+      const openBracket = m.index + m[0].length - 1;
+      const closeBracket = findMatchingDelim(out, openBracket, "[", "]");
+      if (closeBracket === -1) continue;
+      const inner = out.slice(openBracket + 1, closeBracket);
+      if (!inner.trim()) continue;
+      const cleanedInner = inner.replace(/\.\.\s*/g, "");
+      edits.push({
+        start: openBracket,
+        end: closeBracket + 1,
+        replacement: `new[] {${cleanedInner}}`,
+      });
+    }
+    if (edits.length > 0) {
+      edits.sort((a, b) => b.start - a.start);
+      for (const e of edits) {
+        out = out.slice(0, e.start) + e.replacement + out.slice(e.end);
+      }
+    }
+  }
+
+  // 4. C# 10 explicit return type on async lambda: `async Task<Results<...>> (params) =>` -> `async (params) =>`
+  {
+    const asyncRetRx = /\basync\s+[A-Za-z_][\w.]*/g;
+    let m: RegExpExecArray | null;
+    const edits: Array<{ start: number; end: number; replacement: string }> = [];
+    while ((m = asyncRetRx.exec(out)) !== null) {
+      let pos = m.index + m[0].length;
+      if (out[pos] === "<") {
+        const closeAngle = findMatchingDelim(out, pos, "<", ">");
+        if (closeAngle === -1) continue;
+        pos = closeAngle + 1;
+      }
+      if (out[pos] === "?") pos++;
+      const wsMatch = out.slice(pos).match(/^(\s*)\(/);
+      if (!wsMatch) continue;
+      const parenPos = pos + wsMatch[1]!.length;
+      const closeParen = findMatchingDelim(out, parenPos, "(", ")");
+      if (closeParen === -1) continue;
+      if (!/^\s*=>/.test(out.slice(closeParen + 1))) continue;
+      edits.push({
+        start: m.index + "async".length,
+        end: parenPos,
+        replacement: preserveNewlines(out.slice(m.index + "async".length, parenPos)),
+      });
+    }
+    if (edits.length > 0) {
+      edits.sort((a, b) => b.start - a.start);
+      for (const e of edits) {
+        out = out.slice(0, e.start) + e.replacement + out.slice(e.end);
+      }
+    }
+  }
+
+  return out;
+}
+
+function normalizeRustForTreeSitter(content: string): string {
+  let out = content;
+
+  // 1. Rust 2024 `unsafe extern` blocks: `unsafe extern "C" {` -> `      extern "C" {`
+  out = out.replace(/\bunsafe(\s+extern\b)/g, "      $1");
+
+  // 2. Rust 2024 precise capturing `+ use<...>`: strip balanced `+ use<...>`
+  {
+    const useRx = /\+\s*use\s*</g;
+    let m: RegExpExecArray | null;
+    const edits: Array<{ start: number; end: number; replacement: string }> = [];
+    while ((m = useRx.exec(out)) !== null) {
+      const openAngle = m.index + m[0].length - 1;
+      const closeAngle = findMatchingDelim(out, openAngle, "<", ">");
+      if (closeAngle !== -1) {
+        edits.push({
+          start: m.index,
+          end: closeAngle + 1,
+          replacement: preserveNewlines(out.slice(m.index, closeAngle + 1)),
+        });
+      }
+    }
+    if (edits.length > 0) {
+      edits.sort((a, b) => b.start - a.start);
+      for (const e of edits) {
+        out = out.slice(0, e.start) + e.replacement + out.slice(e.end);
+      }
+    }
+  }
+
+  // 3. Rust 1.81+ lint `reason = "..."` in attributes (`#![expect(..., reason = "...")]`, `#[allow(..., reason = "...")]`),
+  //    multiline lint attributes (tree-sitter-rust 0.1.13 fails on multiline `#![...]` / `#[expect(..., reason = "...")]`),
+  //    and Rust 2024 unsafe attributes (`#[unsafe(no_mangle)]`, `#[unsafe(export_name = "...")]`)
+  {
+    const lintAttrRx = /#!?\[(?:expect|allow|deny|warn|cfg_attr)\(/g;
+    let m: RegExpExecArray | null;
+    const edits: Array<{ start: number; end: number; replacement: string }> = [];
+    while ((m = lintAttrRx.exec(out)) !== null) {
+      const openBracket = out.indexOf("[", m.index);
+      const closeBracket = findMatchingDelim(out, openBracket, "[", "]");
+      if (closeBracket !== -1) {
+        const body = out.slice(m.index, closeBracket + 1);
+        if (body.includes("\n") || body.includes("reason")) {
+          edits.push({ start: m.index, end: closeBracket + 1, replacement: preserveNewlines(body) });
+        }
+      }
+    }
+    if (edits.length > 0) {
+      edits.sort((a, b) => b.start - a.start);
+      for (const e of edits) {
+        out = out.slice(0, e.start) + e.replacement + out.slice(e.end);
+      }
+    }
+  }
+  out = out.replace(/,\s*reason\s*=\s*"(?:[^"\\]|\\.)*"\s*(?=\))/g, (m) => preserveNewlines(m));
+  out = out.replace(/\breason\s*=\s*"(?:[^"\\]|\\.)*"\s*,?/g, (m) => preserveNewlines(m));
+  out = out.replace(/(#!?\s*\[\s*)unsafe\s*\(([^)]+)\)/g, "$1$2");
+
+  // 3b. Rust 1.77+ C-string literals (`c"..."`, `cr"..."`, `cr#"..."#`) -> byte string literals (`b"..."`)
+  out = out.replace(/(?<![A-Za-z0-9_])c(?=r?#*")/g, "b");
+
+  // 4. Rust 2024 async closures: `async ||` / `async move ||` / `async |x|` -> `      ||`
+  out = out.replace(/\basync(\s+(?:move\s+)?\|)/g, "     $1");
+
+  // 5. Rust 1.82+ raw borrow operators: `&raw const` -> `&         `, `&raw mut` -> `&mut    `
+  out = out.replace(/&raw\s+const\b/g, "&         ");
+  out = out.replace(/&raw\s+mut\b/g, "&mut    ");
+
+  // 6. Default value on const generic parameter ONLY inside `<...>`: `<const AXES: usize = 3>` -> `<const AXES: usize>`
+  out = out.replace(
+    /([<,]\s*const\s+[A-Z_][A-Z0-9_]*\s*:\s*[A-Za-z_]\w*)\s*=\s*[^,>\n;]+(?=[,>])/g,
+    "$1",
+  );
+
+  // 7. Rust 1.80+ exclusive range patterns in match arms / tuples: `a..b =>`, `(_, 24..48) =>` -> `a..=b`
+  out = out.replace(
+    /(\b\d+(?:_[0-9]+)*(?:[iu]\d+|usize|isize)?|'[^']'|[A-Z_][A-Z0-9_:]*)\.\.(?!=)(\d+(?:_[0-9]+)*(?:[iu]\d+|usize|isize)?|'[^']'|[A-Z_][A-Z0-9_:]*)(\s*(?:=>|\||\)|,|if\b))/g,
+    "$1..=$2$3",
+  );
+  // Half-open range patterns: `..b =>` or `a.. =>`
+  out = out.replace(/(\s|\||\(|,)\.\.(?!=)(\d+(?:_[0-9]+)*)(\s*(?:=>|\||\)|,|if\b))/g, "$1..=$2$3");
+  out = out.replace(/(\b\d+(?:_[0-9]+)*)\.\.(?!=)(\s*(?:=>|\||\)|,|if\b))/g, "$1..=$1$2");
+
+  // 8. Rust 1.79+ associated type bounds in generics: `Game<World: Send, Scene: Send>` -> `Game<World = Send, Scene = Send>`
+  out = out.replace(/<[^<>;{}]+>/g, (genericBlock) =>
+    genericBlock.replace(/([<,]\s*[A-Z]\w*)\s*:\s*([A-Z][\w:<>+\s']+?)(?=[,>])/g, "$1 = $2"),
+  );
+
+  // 9. Parenthesized `impl Trait + ?Sized` in reference types: `&mut (impl Foo + ?Sized)` -> `&mut dyn Foo`
+  out = out.replace(/&\s*(?:mut\s+)?\(\s*impl\s+([^)]+)\)/g, (m, inner: string) => {
+    const isMut = /&\s*mut\b/.test(m);
+    const cleaned = inner.replace(/\+\s*\?Sized/g, "").trim();
+    return `${isMut ? "&mut " : "&"}dyn ${cleaned}`;
+  });
+
+  // 10. Inline `#[cfg(...)]` inside expressions/arrays/patterns (strip `#[cfg(...)]` preserving newlines)
+  {
+    const cfgRx = /#\[cfg\(/g;
+    let m: RegExpExecArray | null;
+    const edits: Array<{ start: number; end: number; replacement: string }> = [];
+    while ((m = cfgRx.exec(out)) !== null) {
+      const openBracket = m.index + 1;
+      const closeBracket = findMatchingDelim(out, openBracket, "[", "]");
+      if (closeBracket !== -1) {
+        edits.push({
+          start: m.index,
+          end: closeBracket + 1,
+          replacement: preserveNewlines(out.slice(m.index, closeBracket + 1)),
+        });
+      }
+    }
+    if (edits.length > 0) {
+      edits.sort((a, b) => b.start - a.start);
+      for (const e of edits) {
+        out = out.slice(0, e.start) + e.replacement + out.slice(e.end);
+      }
+    }
+  }
+
+  return out;
+}
+
+function normalizeGoForTreeSitter(content: string): string {
+  // Go 1.24 generic type aliases: `type A[T any] = B[T]` or inside `type ( A[T any] = B[T] )`
+  // Strip `[T any]` on the LHS of `=` so older tree-sitter-go parses it as a standard type alias.
+  return content.replace(
+    /^(\s*(?:type\s+)?[A-Za-z_]\w*)\[[^\]\n]+\](\s*=\s*)/gm,
+    "$1$2",
+  );
+}
+
+function normalizePythonForTreeSitter(content: string): string {
+  let out = content;
+  // 1. Python 3.14 PEP 758: unparenthesized multi-exception `except A, B:` / `except A, B as e:`
+  out = out.replace(
+    /^(\s*except\*?\s+)([A-Za-z_][\w.]*(?:\s*,\s*[A-Za-z_][\w.]*)+)(\s*(?:as\s+[A-Za-z_]\w*)?\s*:)/gm,
+    "$1($2)$3",
+  );
+  // 2. Python 3.14 PEP 750: template string literals `t"..."`, `t'...'`, `rt"..."`, `tr"..."`
+  out = out.replace(/(?<![A-Za-z0-9_])([rR]?)[tT](?=["'])/g, "$1f");
+  out = out.replace(/(?<![A-Za-z0-9_])[tT]([rR])(?=["'])/g, "f$1");
+  return out;
+}
+
+/**
+ * Line-preserving syntax normalizer for modern language constructs that exceed
+ * the grammar version bundled in `tree-sitter-wasms@0.1.13`.
+ * Strictly preserves newline counts so line numbers remain exact for citations.
+ */
+export function normalizeForTreeSitter(langId: TreeSitterLangId, content: string): string {
+  switch (langId) {
+    case "c_sharp":
+      return normalizeCSharpForTreeSitter(content);
+    case "rust":
+      return normalizeRustForTreeSitter(content);
+    case "go":
+      return normalizeGoForTreeSitter(content);
+    case "python":
+      return normalizePythonForTreeSitter(content);
+    default:
+      return content;
+  }
+}
+
+function countTreeErrors(node: Parser.SyntaxNode, limit = 32): number {
+  let count = 0;
+  const stack: Parser.SyntaxNode[] = [node];
+  while (stack.length > 0 && count < limit) {
+    const cur = stack.pop()!;
+    if (cur.type === "ERROR" || cur.isMissing()) {
+      count++;
+      continue;
+    }
+    if (cur.hasError()) {
+      for (let i = cur.childCount - 1; i >= 0; i--) {
+        const child = cur.child(i);
+        if (child && child.hasError()) stack.push(child);
+      }
+    }
+  }
+  return count;
+}
+
 /**
  * Synchronously parses source code with a preloaded Tree-sitter grammar.
  * Caller MUST call `tree.delete()` when finished to release WASM heap memory.
@@ -124,7 +524,17 @@ export function parseWithTreeSitter(ext: string, content: string): Parser.Tree |
   const parser = parserPool.get(langId);
   if (!parser) return null;
   try {
-    return parser.parse(content);
+    const tree = parser.parse(content);
+    if (!tree.rootNode.hasError()) return tree;
+    const normalized = normalizeForTreeSitter(langId, content);
+    if (normalized === content) return tree;
+    const alt = parser.parse(normalized);
+    if (!alt.rootNode.hasError() || countTreeErrors(alt.rootNode) < countTreeErrors(tree.rootNode)) {
+      tree.delete();
+      return alt;
+    }
+    alt.delete();
+    return tree;
   } catch {
     return null;
   }

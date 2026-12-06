@@ -1,0 +1,1511 @@
+/* ==========================================================================
+   4. Systems & Data — Clean-Slate Service-by-Service & Surface Diff Explorer
+   ========================================================================== */
+
+.sd-root {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+}
+
+/* ── Top Topology & Diff Overview Strip ──────────────────────────────────── */
+
+.sd-overview-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 18px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.sd-overview-metrics {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sd-metric-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.sd-metric-pill strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.sd-metric-counts {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 2px;
+}
+
+.sd-count-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.sd-count-chip.added {
+  background: var(--emerald-soft);
+  color: var(--emerald-ink);
+  border: 1px solid var(--emerald-border);
+}
+
+.sd-count-chip.modified {
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  border: 1px solid var(--amber-border);
+}
+
+.sd-count-chip.removed {
+  background: var(--rose-soft);
+  color: var(--rose-ink);
+  border: 1px solid var(--rose-border);
+}
+
+.sd-overview-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sd-map-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  transition: background var(--ease-ui), border-color var(--ease-ui), color var(--ease-ui);
+}
+
+.sd-map-toggle-btn:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.sd-map-toggle-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+/* ── Collapsible Topology Map Drawer ─────────────────────────────────────── */
+
+.sd-map-drawer {
+  height: 450px;
+  min-height: 380px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--border-strong);
+  background: var(--canvas-bg);
+  position: relative;
+}
+
+.sd-map-drawer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 14px;
+  background: var(--surface-recessed);
+  border-bottom: 1px solid var(--border);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.sd-map-drawer-canvas {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.sd-mode-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border);
+}
+
+.sd-mode-pill {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background var(--ease-ui), color var(--ease-ui);
+}
+
+.sd-mode-pill:hover {
+  color: var(--text);
+}
+
+.sd-mode-pill.active {
+  background: var(--surface);
+  color: var(--accent-ink);
+  box-shadow: var(--shadow-sm);
+}
+
+/* ── Main Master-Detail Workspace ────────────────────────────────────────── */
+
+.sd-workspace {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+/* ── Left Component & Data Rail (288px) ──────────────────────────────────── */
+
+.sd-rail {
+  width: 288px;
+  min-width: 288px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+}
+
+.sd-rail-search {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-faint);
+}
+
+.sd-rail-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  background: transparent;
+  font-size: 12.5px;
+  color: var(--text);
+  outline: none;
+}
+
+.sd-rail-search input::placeholder {
+  color: var(--text-faint);
+}
+
+.sd-rail-scroll {
+  flex: 1;
+  overflow-y: auto;
+  padding: 12px 10px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sd-rail-group-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+  padding: 0 8px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sd-rail-group-count {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+}
+
+.sd-rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sd-rail-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 9px;
+  padding: 8px 10px;
+  cursor: pointer;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  transition: background var(--ease-ui), border-color var(--ease-ui), box-shadow var(--ease-ui);
+}
+
+.sd-rail-item:hover {
+  background: var(--surface-recessed);
+}
+
+.sd-rail-item.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  box-shadow: var(--surface-highlight);
+}
+
+.sd-rail-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+  background: var(--surface-recessed);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.sd-rail-icon.service,
+.sd-rail-icon.app,
+.sd-rail-icon.module {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border-color: var(--accent-border);
+}
+
+.sd-rail-icon.store {
+  background: var(--teal-soft);
+  color: var(--teal);
+  border-color: var(--teal-border);
+}
+
+.sd-rail-icon.cache {
+  background: var(--amber-soft);
+  color: var(--amber);
+  border-color: var(--amber-border);
+}
+
+.sd-rail-icon.topic {
+  background: var(--violet-soft);
+  color: var(--violet);
+  border-color: var(--violet-border);
+}
+
+.sd-rail-icon.domain {
+  background: var(--sky-soft);
+  color: var(--sky);
+  border-color: var(--sky-border);
+}
+
+.sd-rail-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sd-rail-title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sd-rail-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  line-height: 1.3;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sd-rail-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  flex-shrink: 0;
+}
+
+.sd-rail-dot.added {
+  background: var(--emerald);
+  box-shadow: 0 0 0 2px var(--emerald-soft);
+}
+
+.sd-rail-dot.modified {
+  background: var(--amber);
+  box-shadow: 0 0 0 2px var(--amber-soft);
+}
+
+.sd-rail-dot.removed {
+  background: var(--rose);
+  box-shadow: 0 0 0 2px var(--rose-soft);
+}
+
+.sd-rail-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sd-rail-sub {
+  font-size: 11.5px;
+  color: var(--text-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.sd-rail-count-pill {
+  flex-shrink: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.sd-rail-count-pill.added {
+  background: var(--emerald-soft);
+  border-color: var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
+.sd-rail-count-pill.modified {
+  background: var(--amber-soft);
+  border-color: var(--amber-border);
+  color: var(--amber-ink);
+}
+
+.sd-rail-count-pill.removed {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+  color: var(--rose-ink);
+}
+
+/* ── Shared Change Badges ────────────────────────────────────────────────── */
+
+.sd-diff-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 99px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.sd-diff-badge.added {
+  background: var(--emerald-soft);
+  color: var(--emerald-ink);
+  border: 1px solid var(--emerald-border);
+}
+
+.sd-diff-badge.modified {
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  border: 1px solid var(--amber-border);
+}
+
+.sd-diff-badge.removed {
+  background: var(--rose-soft);
+  color: var(--rose-ink);
+  border: 1px solid var(--rose-border);
+}
+
+.sd-diff-badge.unchanged {
+  background: var(--surface-recessed);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.sd-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.sd-meta-pill.clickable {
+  cursor: pointer;
+  transition: border-color var(--ease-ui), color var(--ease-ui);
+}
+
+.sd-meta-pill.clickable:hover {
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+/* ── Right Detail Stage ──────────────────────────────────────────────────── */
+
+.sd-stage {
+  flex: 1;
+  min-width: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.sd-entity-header {
+  padding: 18px 24px 14px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sd-entity-header-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+}
+
+.sd-entity-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 260px;
+  flex: 1 1 340px;
+}
+
+.sd-entity-title-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.sd-entity-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.sd-entity-purpose {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sd-entity-summary {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.58;
+  color: var(--text-muted);
+  max-width: 860px;
+}
+
+.sd-entity-plan-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text);
+  max-width: 860px;
+  padding-left: 10px;
+  border-left: 2px solid var(--accent-border);
+}
+
+.sd-plan-note-label {
+  font-weight: 600;
+  color: var(--accent-ink);
+}
+
+.sd-entity-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.sd-action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+  transition: background var(--ease-ui), border-color var(--ease-ui), color var(--ease-ui), transform var(--ease-ui);
+}
+
+.sd-action-btn:hover {
+  background: var(--surface-recessed);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.sd-action-btn.primary {
+  background: var(--accent-solid);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.sd-action-btn.primary:hover {
+  background: var(--accent-hover);
+  color: #ffffff;
+  transform: translateY(-0.5px);
+}
+
+/* ── Service Sub-Tabs ────────────────────────────────────────────────────── */
+
+.sd-subtabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 0 20px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+
+.sd-subtab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 11px;
+  border: none;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color var(--ease-ui), border-color var(--ease-ui);
+}
+
+.sd-subtab:hover {
+  color: var(--text);
+}
+
+.sd-subtab.active {
+  color: var(--accent-ink);
+  border-bottom-color: var(--accent);
+}
+
+.sd-subtab-count {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: var(--surface-recessed);
+  color: var(--text-muted);
+}
+
+.sd-subtab.active .sd-subtab-count {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+/* ── Detail Body Container ───────────────────────────────────────────────── */
+
+.sd-stage-body {
+  padding: 20px 24px 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  max-width: 1180px;
+  width: 100%;
+}
+
+.sd-stage-body.wide {
+  max-width: none;
+}
+
+/* ── Numbered Work Slices (1.1, 1.2, 1.3…) ───────────────────────────────── */
+
+.sd-slice-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sd-slice-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  box-shadow: var(--shadow-sm);
+  overflow: hidden;
+}
+
+.sd-slice-header {
+  padding: 14px 18px;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.sd-slice-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 36px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--accent-ink);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.sd-slice-head-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.sd-slice-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1.35;
+}
+
+.sd-slice-summary {
+  margin: 5px 0 0;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.sd-slice-sections {
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+}
+
+.sd-slice-section {
+  padding: 14px 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.sd-slice-section:first-child {
+  border-top: none;
+}
+
+.sd-slice-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sd-slice-section-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-faint);
+}
+
+.sd-inline-jump {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent-ink);
+  cursor: pointer;
+  transition: background var(--ease-ui);
+}
+
+.sd-inline-jump:hover {
+  background: var(--accent-soft);
+}
+
+.sd-spec-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sd-spec-card {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.sd-spec-card-head {
+  padding: 9px 13px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  background: var(--surface-recessed);
+  border-bottom: 1px solid var(--border);
+}
+
+.sd-spec-card-head:last-child {
+  border-bottom: none;
+}
+
+.sd-spec-path {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sd-spec-kind-tag {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--teal-soft);
+  border: 1px solid var(--teal-border);
+  color: var(--teal);
+}
+
+.sd-spec-store-ref {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-faint);
+}
+
+.sd-spec-card-summary {
+  padding: 9px 13px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border);
+}
+
+.sd-spec-card-summary:last-child {
+  border-bottom: none;
+}
+
+/* ── API / DB / Event Change Rows Inside Slices & Tabs ───────────────────── */
+
+.sd-change-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.sd-change-entry-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sd-change-entry-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sd-change-entry-summary {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.sd-method-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  border: 1px solid var(--accent-border);
+}
+
+.sd-method-badge.GET { background: var(--accent-soft); color: var(--method-get); border-color: var(--accent-border); }
+.sd-method-badge.POST { background: var(--emerald-soft); color: var(--method-post); border-color: var(--emerald-border); }
+.sd-method-badge.PUT,
+.sd-method-badge.PATCH { background: var(--amber-soft); color: var(--method-put); border-color: var(--amber-border); }
+.sd-method-badge.DELETE { background: var(--rose-soft); color: var(--method-delete); border-color: var(--rose-border); }
+.sd-method-badge.GRPC,
+.sd-method-badge.RPC { background: var(--violet-soft); color: var(--violet); border-color: var(--violet-border); }
+
+.sd-direction-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.sd-direction-badge.publishes {
+  background: var(--violet-soft);
+  color: var(--violet);
+  border: 1px solid var(--violet-border);
+}
+
+.sd-direction-badge.consumes {
+  background: var(--teal-soft);
+  color: var(--teal);
+  border: 1px solid var(--teal-border);
+}
+
+/* ── Stripe / GitHub-Grade Field Diff Tables ─────────────────────────────── */
+
+.sd-diff-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.sd-spec-card .sd-diff-section {
+  border-top: 1px solid var(--border);
+}
+
+.sd-spec-card .sd-diff-section:first-of-type {
+  border-top: none;
+}
+
+.sd-spec-card .sd-field-group-label {
+  padding: 7px 13px 5px;
+  margin-bottom: 0;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.sd-field-group-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+  margin-bottom: 6px;
+}
+
+.sd-diff-table {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.sd-spec-card .sd-diff-table {
+  border: none;
+  border-radius: 0;
+}
+
+.sd-diff-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 13px 7px 10px;
+  font-size: 12.5px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid transparent;
+  flex-wrap: wrap;
+  transition: background var(--ease-ui);
+}
+
+.sd-diff-row:last-child {
+  border-bottom: none;
+}
+
+.sd-diff-row:hover {
+  background: var(--surface-recessed);
+}
+
+.sd-diff-row.added {
+  border-left-color: var(--emerald);
+}
+
+.sd-diff-row.modified {
+  border-left-color: var(--amber);
+}
+
+.sd-diff-row.removed {
+  border-left-color: var(--rose);
+}
+
+.sd-diff-row.removed .sd-field-name {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.sd-diff-field-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.sd-field-diff-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.sd-field-diff-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 11px;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border);
+  border-left: 3px solid transparent;
+  background: var(--surface);
+  flex-wrap: wrap;
+}
+
+.sd-field-diff-row:last-child {
+  border-bottom: none;
+}
+
+.sd-field-diff-row.added {
+  border-left-color: var(--emerald);
+}
+
+.sd-field-diff-row.modified {
+  border-left-color: var(--amber);
+}
+
+.sd-field-diff-row.removed {
+  border-left-color: var(--rose);
+}
+
+.sd-field-sign {
+  font-family: var(--mono);
+  font-weight: 800;
+  font-size: 12px;
+  width: 12px;
+  text-align: center;
+  flex-shrink: 0;
+  color: var(--text-faint);
+}
+
+.sd-diff-row.added .sd-field-sign,
+.sd-field-diff-row.added .sd-field-sign { color: var(--emerald-ink); }
+.sd-diff-row.modified .sd-field-sign,
+.sd-field-diff-row.modified .sd-field-sign { color: var(--amber-ink); }
+.sd-diff-row.removed .sd-field-sign,
+.sd-field-diff-row.removed .sd-field-sign { color: var(--rose-ink); }
+
+.sd-field-name {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.sd-field-type-pill {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.sd-field-type {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.sd-field-note {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  margin-left: auto;
+}
+
+.sd-sensitivity-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.sd-sensitivity-pill.secret,
+.sd-sensitivity-pill.pii {
+  background: var(--rose-soft);
+  color: var(--rose-ink);
+  border: 1px solid var(--rose-border);
+}
+
+.sd-sensitivity-pill.internal {
+  background: var(--amber-soft);
+  color: var(--amber-ink);
+  border: 1px solid var(--amber-border);
+}
+
+.sd-sensitivity-pill.public {
+  background: var(--sky-soft);
+  color: var(--sky);
+  border: 1px solid var(--sky-border);
+}
+
+/* ── Logic Bullet List ───────────────────────────────────────────────────── */
+
+.sd-logic-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+/* ── Section Cards ───────────────────────────────────────────────────────── */
+
+.sd-section-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sd-section-title {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.sd-section-title-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+/* ── Filter Bar (API Surface / DB) ───────────────────────────────────────── */
+
+.sd-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.sd-search-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  color: var(--text-faint);
+  min-width: 220px;
+}
+
+.sd-search-box input {
+  border: none;
+  background: transparent;
+  outline: none;
+  font-size: 12.5px;
+  color: var(--text);
+  flex: 1;
+}
+
+/* ── Embedded Explorers (DatabaseSchemaView / ApiReferenceView) ──────────── */
+
+.sd-explorer-frame {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 480px;
+}
+
+.sd-explorer-frame.er-mode {
+  height: 560px;
+}
+
+.sd-explorer-frame.api-mode {
+  min-height: 540px;
+  max-height: none;
+  padding: 14px;
+  overflow: visible;
+}
+
+/* ── 4-Question Cache Cards ──────────────────────────────────────────────── */
+
+.sd-cache-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sd-cache-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.sd-cache-q {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sd-cache-q-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-faint);
+}
+
+.sd-cache-q-value {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text);
+}
+
+/* ── Privacy / Secret Stripping Banner ───────────────────────────────────── */
+
+.sd-privacy-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.sd-privacy-banner.pass {
+  background: var(--emerald-soft);
+  border: 1px solid var(--emerald-border);
+  color: var(--emerald-ink);
+}
+
+.sd-privacy-banner.fail {
+  background: var(--rose-soft);
+  border: 1px solid var(--rose-border);
+  color: var(--rose-ink);
+}
+
+/* ── Domain Concept Lifecycle & Audience Split ───────────────────────────── */
+
+.sd-lifecycle-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sd-state-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 99px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+}
+
+.sd-state-pill.initial {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+  color: var(--accent-ink);
+}
+
+.sd-state-pill.terminal {
+  background: var(--surface);
+  border-style: dashed;
+  border-color: var(--border-strong);
+  color: var(--text-muted);
+}
+
+.sd-state-role {
+  margin-left: 6px;
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  opacity: 0.72;
+}
+
+/* ── Capability Logic & Collapsible Baseline Handlers ────────────────────── */
+
+.sd-logic-rule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sd-logic-rule-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--surface-recessed);
+  border: 1px solid var(--border);
+}
+
+.sd-baseline-handlers {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface-recessed);
+  padding: 10px 14px;
+}
+
+.sd-baseline-handlers-summary {
+  cursor: pointer;
+  user-select: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.sd-baseline-handlers-summary:hover {
+  color: var(--text);
+}
+
+.sd-transition-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.sd-transition-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  flex-wrap: wrap;
+}
+
+.sd-audience-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.sd-audience-box {
+  padding: 11px 13px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--surface-recessed);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.sd-audience-box.private {
+  background: var(--rose-soft);
+  border-color: var(--rose-border);
+}
+
+/* ── Collapsed Code & File Anchors Disclosure ────────────────────────────── */
+
+.sd-tech-disclosure {
+  margin-top: 6px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 9px;
+  padding: 8px 12px;
+  background: var(--surface-recessed);
+  font-size: 12px;
+  color: var(--text-faint);
+}
+
+.sd-tech-disclosure summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.sd-tech-disclosure-list {
+  margin: 10px 0 2px;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+/* ── Empty States ────────────────────────────────────────────────────────── */
+
+.sd-empty {
+  padding: 36px 24px;
+  text-align: center;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px dashed var(--border-strong);
+  border-radius: 12px;
+  font-size: 13.5px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.sd-code-block {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--code-bg);
+  color: var(--code-text);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  overflow-x: auto;
+  line-height: 1.5;
+}
+
+@media (max-width: 1180px) {
+  .sd-entity-header-top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .sd-entity-title-wrap {
+    min-width: 0;
+    flex: 1 1 auto;
+  }
+  .sd-entity-actions {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 900px) {
+  .sd-workspace {
+    flex-direction: column;
+  }
+  .sd-rail {
+    width: 100%;
+    min-width: 0;
+    max-height: 240px;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+}
