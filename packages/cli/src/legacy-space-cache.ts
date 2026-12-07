@@ -1,5 +1,10 @@
 import { Worker } from "node:worker_threads";
-import type { EncodedSpace, LegacySpaceJob } from "./legacy-space-worker.js";
+import type {
+  EncodedSpace,
+  LegacySpaceJob,
+  LegacySpaceWorkerRequest,
+  LegacySpaceWorkerResponse,
+} from "./legacy-space-worker.js";
 
 const WORKER_URL = new URL("./legacy-space-worker.ts", import.meta.url);
 const MAX_CACHE_BYTES = 128 * 1024 * 1024;
@@ -9,13 +14,16 @@ function cacheKey(workspace: string, project: string | undefined): string {
 }
 
 /** Compatibility for rich views while they migrate to indexed projections.
- * Keep their synchronous YAML/evidence work off the HTTP event loop. */
+ * Keeps synchronous YAML/evidence work off the HTTP event loop in a persistent
+ * worker so IncrementalFileCache stays warm across invalidations. */
 export class LegacySpaceCache {
   private readonly cache = new Map<string, EncodedSpace>();
   private readonly pending = new Map<string, Promise<EncodedSpace>>();
+  private readonly inflight = new Map<number, { resolve: (v: EncodedSpace) => void; reject: (e: Error) => void }>();
+  private nextRequestId = 1;
   private cacheBytes = 0;
   private queue = Promise.resolve();
-  private active?: Worker;
+  private worker?: Worker;
   private closed = false;
 
   get(job: LegacySpaceJob): Promise<EncodedSpace> {
@@ -53,7 +61,10 @@ export class LegacySpaceCache {
     this.cache.clear();
     this.pending.clear();
     this.cacheBytes = 0;
-    void this.active?.terminate();
+    this.rejectInflight(new Error("Workspace server is shutting down"));
+    const w = this.worker;
+    this.worker = undefined;
+    void w?.terminate();
   }
 
   private remember(key: string, value: EncodedSpace): void {
@@ -69,20 +80,45 @@ export class LegacySpaceCache {
     this.cacheBytes += bytes;
   }
 
+  private rejectInflight(err: Error): void {
+    for (const entry of this.inflight.values()) {
+      entry.reject(err);
+    }
+    this.inflight.clear();
+  }
+
+  private ensureWorker(): Worker {
+    if (this.worker) return this.worker;
+    const worker = new Worker(WORKER_URL, { execArgv: ["--import", "tsx"] });
+    worker.unref();
+    worker.on("message", (msg: LegacySpaceWorkerResponse) => {
+      const entry = this.inflight.get(msg.id);
+      if (!entry) return;
+      this.inflight.delete(msg.id);
+      if (msg.ok) entry.resolve(msg.result);
+      else entry.reject(new Error(msg.error));
+    });
+    worker.on("error", err => {
+      if (this.worker === worker) this.worker = undefined;
+      this.rejectInflight(err instanceof Error ? err : new Error(String(err)));
+    });
+    worker.on("exit", code => {
+      if (this.worker === worker) this.worker = undefined;
+      if (this.inflight.size > 0) {
+        this.rejectInflight(new Error(`Workspace snapshot worker exited (${code})`));
+      }
+    });
+    this.worker = worker;
+    return worker;
+  }
+
   private run(job: LegacySpaceJob): Promise<EncodedSpace> {
     if (this.closed) return Promise.reject(new Error("Workspace server is shutting down"));
     return new Promise((resolve, reject) => {
-      const worker = new Worker(WORKER_URL, { execArgv: ["--import", "tsx"], workerData: job });
-      this.active = worker;
-      let output: EncodedSpace | undefined;
-      let failure: Error | undefined;
-      worker.once("message", (result: EncodedSpace) => { output = result; });
-      worker.once("error", err => { failure = err; });
-      worker.once("exit", code => {
-        this.active = undefined;
-        if (output && code === 0) resolve(output);
-        else reject(failure ?? new Error(`Workspace snapshot worker exited (${code})`));
-      });
+      const worker = this.ensureWorker();
+      const id = this.nextRequestId++;
+      this.inflight.set(id, { resolve, reject });
+      worker.postMessage({ id, job } satisfies LegacySpaceWorkerRequest);
     });
   }
 }

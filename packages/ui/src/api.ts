@@ -37,6 +37,17 @@ export async function fetchSpace(wsId: string, projectId?: string, signal?: Abor
   return requestJson<SpacePayload>(url, signal);
 }
 
+export async function fetchEntityDetail(
+  wsId: string,
+  entityId: string,
+  projectId?: string,
+  signal?: AbortSignal,
+): Promise<SpacePayload> {
+  const params = spaceQuery(wsId, projectId);
+  params.set("id", entityId);
+  return requestJson<SpacePayload>(`/api/entity-detail?${params}`, signal);
+}
+
 export function buildPrototypeUrl(
   wsId: string,
   projectId: string | null | undefined,

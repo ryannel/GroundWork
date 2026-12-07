@@ -1,9 +1,7 @@
-import ELK from "elkjs/lib/elk.bundled.js";
 import { ArrowRight, KeyRound, Link2, Network, Search, Table2, X } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
+import { getSharedElk } from "../../utils/elkWorker";
 import { InteractiveViewport, type ContentBounds } from "./InteractiveViewport";
-
-const elk = new ELK();
 
 export interface DbColumnSpec {
   readonly id: string;
@@ -281,7 +279,7 @@ export function DatabaseSchemaView({
       edges: uniqueFks.map((e) => ({ id: e.id, sources: [e.from], targets: [e.to] })),
     };
 
-    elk.layout(graph as never).then((res) => {
+    getSharedElk().layout(graph as never).then((res) => {
       if (cancelled) return;
       const positioned: PositionedTable[] = [];
       for (const ch of (res.children ?? []) as Array<{ id: string; x?: number; y?: number; width?: number; height?: number }>) {

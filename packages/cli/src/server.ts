@@ -40,6 +40,7 @@ import {
   queryTrace,
   readIndexedMap,
   readMapCatalogue,
+  readSpaceConfig,
   reconcilePlanAgainstSpace,
   resolveComponentEvidence,
   resolveSpaceDir,
@@ -64,7 +65,19 @@ import type {
   WalkthroughsFile,
 } from "@groundwork/schema";
 import yaml from "js-yaml";
+import { serializeEntityDetail } from "./entity-detail.js";
 import { LegacySpaceCache } from "./legacy-space-cache.js";
+import {
+  MIME_TYPES,
+  countSubdirs,
+  isPathInside,
+  listSubdirNames,
+  readCachedEvidenceJson,
+  readCodeTree,
+  recordRequestStart,
+  sendJson,
+  serverTimingHeader,
+} from "./server-utils.js";
 import { isIndexInput, WorkspaceIndexer, workspaceIncludesFile, type IndexedSpace } from "./workspace-indexer.js";
 
 export interface ServeOptions {
@@ -74,34 +87,6 @@ export interface ServeOptions {
 }
 
 class IndexNotReadyError extends Error {}
-
-const MIME_TYPES: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "application/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".ico": "image/x-icon",
-};
-
-function listSubdirNames(dir: string): string[] {
-  if (!fs.existsSync(dir)) return [];
-  const names: string[] = [];
-  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-    if (entry.isDirectory()) names.push(entry.name);
-  }
-  return names;
-}
-
-function countSubdirs(dir: string): number {
-  return listSubdirNames(dir).length;
-}
-
-function isPathInside(rootDir: string, targetPath: string): boolean {
-  const rel = path.relative(path.resolve(rootDir), path.resolve(targetPath));
-  return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
-}
 
 function summarizeSpaceFast(spaceDir: string): {
   name?: string;
@@ -147,16 +132,6 @@ function summarizeSpaceFast(spaceDir: string): {
     capabilities_count,
     repos_count,
   };
-}
-
-function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
-  const body = JSON.stringify(payload);
-  res.writeHead(status, {
-    "Content-Type": "application/json; charset=utf-8",
-    "Access-Control-Allow-Origin": "*",
-    "Cache-Control": "no-store",
-  });
-  res.end(body);
 }
 
 function readRequestBody(req: http.IncomingMessage): Promise<string> {
@@ -431,12 +406,14 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
   if (!ws) throw new Error(`Workspace not found: ${wsId}`);
   const effectiveProject = projectId ?? (ws.mode === "multi-project" ? ws.projects[0] : undefined);
   const spaceDir = resolveSpaceDir(ws, effectiveProject);
-  const space = loadSpace(spaceDir);
+  const space = loadSpace(spaceDir, undefined, { includeHeavyEvidence: includeFindings });
   const stepGraph = buildStepGraph(space);
   const bindings = buildSpaceBindings(space, stepGraph);
   const index = buildIndex(space, { stepGraph, bindings });
   const completeness = computeCompleteness(space, { stepGraph, bindings });
-  const ledger = buildSpaceGapLedger({ model: space, index, completeness, stepGraph, bindings });
+  const ledger = includeFindings
+    ? buildSpaceGapLedger({ model: space, index, completeness, stepGraph, bindings })
+    : undefined;
 
   const supersededPlanSlugs = getSupersededPlanSlugs(space);
   const plans = space.plans
@@ -659,12 +636,16 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
     flows: space.flows,
     edges: index.edges,
     gaps: index.gaps,
-    quality: {
-      counts: ledger.summary.by_layer,
-      ...(includeFindings ? { findings: ledger.entries.map(({ id, layer, blocking, message, remediation }) => ({
-        id, layer, blocking, message, action: remediation.summary,
-      })) } : {}),
-    },
+    ...(ledger
+      ? {
+          quality: {
+            counts: ledger.summary.by_layer,
+            findings: ledger.entries.map(({ id, layer, blocking, message, remediation }) => ({
+              id, layer, blocking, message, action: remediation.summary,
+            })),
+          },
+        }
+      : {}),
     roles: Object.fromEntries(index.rolesByComponent.entries()),
     completeness,
     evidence: lightEvidence,
@@ -877,48 +858,6 @@ function buildCallGraphApiPayload(
   };
 }
 
-interface CodeTreeNode {
-  readonly name: string;
-  readonly path: string;
-  readonly kind: "dir" | "file";
-  readonly children?: readonly CodeTreeNode[];
-}
-
-const TREE_SKIP = new Set([
-  ".git", "node_modules", "dist", "build", ".next", ".venv", "venv",
-  "__pycache__", "vendor", ".dev", ".groundwork", "target", "tmp", ".DS_Store",
-]);
-
-function readCodeTree(rootDir: string, maxDepth = 2): CodeTreeNode[] {
-  const walk = (dir: string, relBase: string, depth: number): CodeTreeNode[] => {
-    if (depth > maxDepth || !fs.existsSync(dir)) return [];
-    let entries: fs.Dirent[];
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch {
-      return [];
-    }
-    const filtered = entries
-      .filter((e) => !TREE_SKIP.has(e.name) && !e.name.startsWith("."))
-      .sort((a, b) => (a.isDirectory() === b.isDirectory() ? a.name.localeCompare(b.name) : a.isDirectory() ? -1 : 1))
-      .slice(0, 40);
-
-    return filtered.map((e) => {
-      const rel = relBase ? `${relBase}/${e.name}` : e.name;
-      if (e.isDirectory()) {
-        return {
-          name: e.name,
-          path: rel,
-          kind: "dir",
-          children: depth < maxDepth ? walk(path.join(dir, e.name), rel, depth + 1) : [],
-        };
-      }
-      return { name: e.name, path: rel, kind: "file" };
-    });
-  };
-  return walk(rootDir, "", 0);
-}
-
 export function startServer(options: ServeOptions): http.Server {
   const { groundworkRoot, port, uiDistDir } = options;
   const sseClients = new Set<http.ServerResponse>();
@@ -955,10 +894,19 @@ export function startServer(options: ServeOptions): http.Server {
     return store;
   };
 
+  let cachedWorkspaces: { at: number; list: ReturnType<typeof discoverWorkspaces> } | undefined;
+  const getWorkspaces = () => {
+    const now = Date.now();
+    if (cachedWorkspaces && now - cachedWorkspaces.at < 2000) return cachedWorkspaces.list;
+    const list = discoverWorkspaces(groundworkRoot);
+    cachedWorkspaces = { at: now, list };
+    return list;
+  };
+
   const resolveRequestSpaceDir = (reqUrl: URL): IndexedSpace | null => {
     const wsId = reqUrl.searchParams.get("workspace");
     const projectId = reqUrl.searchParams.get("project") ?? undefined;
-    const workspaces = discoverWorkspaces(groundworkRoot);
+    const workspaces = getWorkspaces();
     const ws = wsId
       ? workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`)
       : workspaces[0];
@@ -991,6 +939,7 @@ export function startServer(options: ServeOptions): http.Server {
       watchers.push(
         fs.watch(abs, { recursive: true }, (_event, filename) => {
           if (!filename || filename.split(path.sep).some(part => part === ".groundwork" || part === ".git")) return;
+          cachedWorkspaces = undefined;
           const file = path.join(abs, filename);
           if (isIndexInput(file)) indexer.changed(file);
           broadcastReload(file);
@@ -1010,6 +959,7 @@ export function startServer(options: ServeOptions): http.Server {
   }
 
   const server = http.createServer(async (req, res) => {
+    recordRequestStart(res);
     const reqUrl = new URL(req.url ?? "/", `http://localhost:${port}`);
     const pathname = reqUrl.pathname;
 
@@ -1129,6 +1079,7 @@ export function startServer(options: ServeOptions): http.Server {
           "Content-Type": "application/json; charset=utf-8",
           "Access-Control-Allow-Origin": "*",
           "Cache-Control": "no-store",
+          ...serverTimingHeader(res),
           ...(acceptsGzip ? { "Content-Encoding": "gzip" } : {}),
         });
         res.end(acceptsGzip ? cached.gzip : cached.json);
@@ -1216,6 +1167,46 @@ export function startServer(options: ServeOptions): http.Server {
         }
         const detail = getStoreForSpaceDir(space).getMapEntityDetail(id);
         sendJson(res, detail ? 200 : 404, detail ?? { error: "Entity not found" });
+        return;
+      }
+
+      if (pathname === "/api/entity-detail") {
+        const resolved = resolveRequestSpaceDir(reqUrl);
+        const id = reqUrl.searchParams.get("id") ?? "";
+        if (!resolved || !id) {
+          sendJson(res, 400, { error: "Missing workspace or entity ID" });
+          return;
+        }
+        addWatchDir(resolved.spaceDir);
+        const workspaces = getWorkspaces();
+        const ws = workspaces.find((w) => w.id === resolved.workspace);
+        if (!ws) {
+          sendJson(res, 404, { error: "Workspace not found" });
+          return;
+        }
+        const store = getStoreForSpaceDir(resolved);
+        const detail = serializeEntityDetail({
+          spaceDir: resolved.spaceDir,
+          workspace: ws,
+          effectiveProject: resolved.project,
+          entityId: id,
+          store,
+          readCachedEvidenceJson,
+        });
+        if (!detail) {
+          sendJson(res, 404, { error: `Entity not found: ${id}` });
+          return;
+        }
+        const body = Buffer.from(JSON.stringify(detail));
+        const acceptsGzip = typeof req.headers["accept-encoding"] === "string" && req.headers["accept-encoding"].includes("gzip");
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Access-Control-Allow-Origin": "*",
+          "Cache-Control": "no-store",
+          ...serverTimingHeader(res),
+          ...(acceptsGzip ? { "Content-Encoding": "gzip" } : {}),
+        });
+        res.end(acceptsGzip ? zlib.gzipSync(body, { level: 1 }) : body);
         return;
       }
 
@@ -1447,10 +1438,7 @@ export function startServer(options: ServeOptions): http.Server {
           });
           return;
         }
-        const raw = cgPath.endsWith(".gz")
-          ? zlib.gunzipSync(fs.readFileSync(cgPath)).toString("utf8")
-          : fs.readFileSync(cgPath, "utf8");
-        const callGraph = JSON.parse(raw) as CallGraphEvidence;
+        const callGraph = readCachedEvidenceJson<CallGraphEvidence>(cgPath);
         const payload = buildCallGraphApiPayload(callGraph, repoKey, {
           pkgRoot,
           symbolId,
@@ -1469,7 +1457,7 @@ export function startServer(options: ServeOptions): http.Server {
         const repoKey = reqUrl.searchParams.get("repo") ?? "";
         const pkgRoot = reqUrl.searchParams.get("pkgRoot") ?? undefined;
 
-        const workspaces = discoverWorkspaces(groundworkRoot);
+        const workspaces = getWorkspaces();
         const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
         if (!ws) {
           sendJson(res, 404, { error: "Workspace not found" });
@@ -1491,8 +1479,7 @@ export function startServer(options: ServeOptions): http.Server {
           });
           return;
         }
-        const raw = fs.readFileSync(screensPath, "utf8");
-        const parsed = JSON.parse(raw) as ScreenBlueprintEvidence;
+        const parsed = readCachedEvidenceJson<ScreenBlueprintEvidence>(screensPath);
         const scoped =
           pkgRoot && pkgRoot !== "."
             ? parsed.screens.filter((s) => s.package_root === pkgRoot || s.file.startsWith(`${pkgRoot}/`))
@@ -1511,15 +1498,16 @@ export function startServer(options: ServeOptions): http.Server {
         const projectId = reqUrl.searchParams.get("project") ?? undefined;
         const repoKey = reqUrl.searchParams.get("repo") ?? "";
         const subPath = reqUrl.searchParams.get("subpath") ?? "";
-        const workspaces = discoverWorkspaces(groundworkRoot);
+        const workspaces = getWorkspaces();
         const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
         if (!ws) {
           sendJson(res, 404, { error: "Workspace not found" });
           return;
         }
-        const spaceDir = resolveSpaceDir(ws, projectId);
-        const space = loadSpace(spaceDir);
-        const repoCfg = space.config.repos?.[repoKey];
+        const effectiveProject = projectId ?? (ws.mode === "multi-project" ? ws.projects[0] : undefined);
+        const spaceDir = resolveSpaceDir(ws, effectiveProject);
+        const { config } = readSpaceConfig(spaceDir);
+        const repoCfg = config.repos?.[repoKey];
         if (!repoCfg?.path) {
           sendJson(res, 200, { available: false, root: null, tree: [] });
           return;

@@ -1,5 +1,4 @@
-import ELK from "elkjs/lib/elk-api.js";
-import ElkWorker from "elkjs/lib/elk-worker.min.js?worker";
+import { getSharedElk } from "../utils/elkWorker";
 import {
   Box,
   Check,
@@ -36,8 +35,6 @@ import { placeEdgeLabel, roundedCornerRadius, type LabelObstacle } from "../util
 import { getStoreTables } from "../utils/spaceLookup";
 import { buildRichEndpoints } from "./shared/ApiReferenceView";
 import { InteractiveViewport, type ContentBounds, type MinimapItem, type ViewportFocusTarget } from "./shared/InteractiveViewport";
-
-const elk = new ELK({ workerFactory: () => new ElkWorker() });
 
 /** Convert an orthogonal ELK polyline into a smooth rounded-corner SVG path. */
 function roundedPolylinePath(points: readonly { x: number; y: number }[]): string {
@@ -1279,7 +1276,7 @@ export function SystemMapCanvas({
       edges: visibleModel.elkEdges.map((e) => ({ id: e.id, sources: e.sources, targets: e.targets })),
     };
 
-    elk.layout(graph as never).then((laidOut) => {
+    getSharedElk().layout(graph as never).then((laidOut) => {
       if (cancelled) return;
       const positioned: PositionedNode[] = [];
       const offsets = new Map<string, { x: number; y: number }>();

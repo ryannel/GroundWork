@@ -21,9 +21,11 @@ import { useEffect, useMemo, useState } from "react";
 import type { EntityNavOptions } from "../router";
 import type { LoadedCapabilityPayload, LoadedPlanPayload, SpacePayload } from "../types";
 import { getComponentRichEndpoints, getStoreTables } from "../utils/spaceLookup";
+import { humanizeId, renderInlineBackticks } from "./entity/entityHelpers";
+import { StoreDetailView } from "./entity/StoreDetailView";
+import { TopicDetailView } from "./entity/TopicDetailView";
 import { CallGraphView } from "./shared/CallGraphView";
 import { buildGitHubUrl, CodebaseGuideView, roleStyle } from "./shared/CodebaseGuideView";
-import { DatabaseSchemaView } from "./shared/DatabaseSchemaView";
 import { EntityLink } from "./shared/EntityLink";
 import { EntrypointsExplorer } from "./shared/entrypoints/EntrypointsExplorer";
 import { buildUnifiedEntrypoints } from "./shared/entrypoints/model";
@@ -47,33 +49,6 @@ interface Props {
   onBackToCapability?: () => void;
   onOpenEntity: (entityId: string, opts?: string | EntityNavOptions) => void;
   onOpenMap: (selectedId?: string) => void;
-}
-
-function renderInlineBackticks(text: string) {
-  if (!text.includes("`")) return text;
-  const parts = text.split(/(`[^`]+`)/g);
-  return parts.map((part, idx) =>
-    part.startsWith("`") && part.endsWith("`") && part.length > 2 ? (
-      <code key={idx} className="inline-code">
-        {part.slice(1, -1)}
-      </code>
-    ) : (
-      <span key={idx}>{part}</span>
-    ),
-  );
-}
-
-function humanizeId(raw: string): string {
-  const withoutPrefix = raw.replace(/^(service|app|module|store|cache|topic|message|schema|system|external|endpoint|handler|screen):/i, "");
-  const leaf = withoutPrefix.includes("/") ? withoutPrefix.split("/").pop()! : withoutPrefix;
-  return leaf
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[-_]+/g, " ")
-    .trim()
-    .split(/\s+/)
-    .filter(Boolean)
-    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
-    .join(" ") || raw;
 }
 
 /**
@@ -192,11 +167,17 @@ export function EntityDetailPage({
     return null;
   }, [activeSystems, space.unassigned_topics, entityId]);
 
-  const externalMatch = space.externals.find((e) => e.id === entityId) ?? null;
-  const systemMatch = activeSystems.find((s) => s.id === entityId) ?? null;
+  const externalMatch = useMemo(() => space.externals.find((e) => e.id === entityId) ?? null, [space.externals, entityId]);
+  const systemMatch = useMemo(() => activeSystems.find((s) => s.id === entityId) ?? null, [activeSystems, entityId]);
 
-  const outgoing = activeEdges.filter((e) => e.from === entityId || e.from_system === entityId);
-  const incoming = activeEdges.filter((e) => e.to === entityId || e.to_system === entityId);
+  const outgoing = useMemo(
+    () => activeEdges.filter((e) => e.from === entityId || e.from_system === entityId),
+    [activeEdges, entityId],
+  );
+  const incoming = useMemo(
+    () => activeEdges.filter((e) => e.to === entityId || e.to_system === entityId),
+    [activeEdges, entityId],
+  );
 
   // Count plan changes scoped to this entity so the toggle badge is concrete and accurate
   const entityPlanChangeCount = useMemo(() => {
@@ -233,6 +214,11 @@ export function EntityDetailPage({
 
   const entityNameMap = useMemo(() => {
     const map = new Map<string, string>();
+    if (space.entity_names) {
+      for (const [id, name] of Object.entries(space.entity_names)) {
+        map.set(id, name);
+      }
+    }
     for (const sys of activeSystems) {
       map.set(sys.id, sys.system.name);
       for (const c of sys.components) map.set(c.id, c.component.name);
@@ -241,7 +227,7 @@ export function EntityDetailPage({
     }
     for (const ext of space.externals) map.set(ext.id, ext.external.name);
     return map;
-  }, [activeSystems, space.externals]);
+  }, [activeSystems, space.externals, space.entity_names]);
 
   const entityDisplayName = (id: string): string => entityNameMap.get(id) ?? humanizeId(id);
 
@@ -350,6 +336,15 @@ export function EntityDetailPage({
     return [...map.values()];
   };
 
+  const compEndpointSummary = useMemo(
+    () => (compMatch ? getComponentRichEndpoints(space, compMatch.sys, compMatch.comp, diffMap) : null),
+    [compMatch, space, diffMap],
+  );
+  const compUnifiedEntrypoints = useMemo(
+    () => (compMatch ? buildUnifiedEntrypoints(compMatch.comp, space, diffMap) : null),
+    [compMatch, space, diffMap],
+  );
+
   // ── 1. FULL SERVICE / APP / MODULE VIEW ───────────────────────────────────
   if (compMatch) {
     const { sys, comp } = compMatch;
@@ -371,9 +366,9 @@ export function EntityDetailPage({
     const totalHandlers = comp.handlers.handlers.length + (comp.handlers.procedures?.length ?? 0);
     const totalData = relatedStores.length + relatedTopics.length;
 
-    const endpointSummary = getComponentRichEndpoints(space, sys, comp, diffMap);
+    const endpointSummary = compEndpointSummary!;
     const totalApis = endpointSummary.displayCount;
-    const unifiedEntrypoints = buildUnifiedEntrypoints(comp, space, diffMap);
+    const unifiedEntrypoints = compUnifiedEntrypoints!;
 
     const isModule = comp.component.kind === "module";
     const showApiTab = !isModule || totalApis > 0;
@@ -1024,330 +1019,57 @@ export function EntityDetailPage({
 
   // ── 2. FULL DATABASE VIEW (`store:*`) ─────────────────────────────────────
   if (storeMatch) {
-    const { sys, store } = storeMatch;
-    const combinedTables = getStoreTables(space, store, diffMap);
-
-    const writers = activeEdges.filter((e) => e.to === store.id && e.kind === "write");
-    const readers = activeEdges.filter((e) => e.to === store.id && e.kind === "read");
-    const uniqueWriterIds = [...new Set(writers.map((w) => w.from))];
-    const uniqueReaderIds = [...new Set(readers.map((r) => r.from))];
-    const showSystemCrumb = Boolean(sys && space.config.name.trim().toLowerCase() !== sys.system.name.trim().toLowerCase());
-    const storeKindLabel =
-      store.form === "cache"
-        ? "Cache"
-        : store.form === "database"
-          ? "Database"
-          : `Database · ${store.form}`;
-
     return (
-      <div className="detail-page">
-        {planContextBanner}
-        <div className="breadcrumb-bar">
-          <div className="breadcrumbs">
-            <button className="breadcrumb-btn" onClick={() => onOpenMap()}>{space.config.name}</button>
-            {showSystemCrumb && sys && (
-              <>
-                <span>/</span>
-                <button className="breadcrumb-btn" onClick={() => onOpenEntity(sys.id)}>{sys.system.name}</button>
-              </>
-            )}
-            <span>/</span>
-            <strong style={{ color: "var(--text)" }}>{store.name}</strong>
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button className="secondary-btn" onClick={onBack}>
-              <ArrowLeft size={14} /> Back
-            </button>
-          </div>
-        </div>
-
-        <div className="detail-hero" style={{ paddingBottom: 20 }}>
-          <div className="detail-hero-inner">
-            <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16 }}>
-              <div>
-                <div style={{ display: "flex", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
-                  <span className="badge teal">{storeKindLabel}</span>
-                  {showingProposed ? entityDiffBadge(store.id) : <span className="badge">Current System</span>}
-                  {store.tech && <span className="badge">{store.tech}</span>}
-                  <span className="badge">{combinedTables.length} {combinedTables.length === 1 ? "table" : "tables"}</span>
-                  {store.owner === "unknown" ? (
-                    <span className="badge amber"><ShieldAlert size={12} /> owner: unknown</span>
-                  ) : (
-                    <EntityLink id={store.owner} label={`Owner: ${entityDisplayName(store.owner)}`} variant="neutral" onOpen={(id) => onOpenEntity(id)} />
-                  )}
-                </div>
-                <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }} title={store.id}>{store.name}</h1>
-                {store.notes && <p style={{ margin: "8px 0 0 0", fontSize: 13.5, color: "var(--text-muted)" }}>{renderInlineBackticks(store.notes)}</p>}
-              </div>
-              <button className="secondary-btn" onClick={() => onOpenMap(store.id)}>
-                <Layers size={14} /> Show on System Map
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div className="detail-body">
-          <div className="detail-inner">
-            <div className="grid-2">
-              <div className="section-card">
-                <div className="section-title">Writers ({uniqueWriterIds.length})</div>
-                {uniqueWriterIds.length === 0 ? (
-                  <div style={{ fontSize: 12.5, color: "var(--text-faint)" }}>No services currently write directly to this store.</div>
-                ) : (
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {uniqueWriterIds.map((id) => (
-                      <EntityLink key={id} id={id} label={entityDisplayName(id)} onOpen={(x) => onOpenEntity(x)} />
-                    ))}
-                  </div>
-                )}
-              </div>
-              <div className="section-card">
-                <div className="section-title">Readers ({uniqueReaderIds.length})</div>
-                {uniqueReaderIds.length === 0 ? (
-                  <div style={{ fontSize: 12.5, color: "var(--text-faint)" }}>No services currently read directly from this store.</div>
-                ) : (
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {uniqueReaderIds.map((id) => (
-                      <EntityLink key={id} id={id} label={entityDisplayName(id)} onOpen={(x) => onOpenEntity(x)} />
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <DatabaseSchemaView
-              tables={combinedTables}
-              viewMode={dbView}
-              onChangeViewMode={(m) => {
-                setDbView(m);
-                onRoutePatch?.({ dbview: m });
-              }}
-              selectedTableName={selectedTableName}
-              onSelectTable={(t) => {
-                setSelectedTableName(t);
-                onRoutePatch?.({ table: t });
-              }}
-              onInspectTable={(t) => {
-                setSelectedTableName(t);
-                setDbView("tables");
-                onRoutePatch?.({ table: t, dbview: "tables" });
-              }}
-              diffByEntity={diffMap}
-            />
-          </div>
-        </div>
-      </div>
+      <StoreDetailView
+        space={space}
+        sys={storeMatch.sys}
+        store={storeMatch.store}
+        activeEdges={activeEdges}
+        diffMap={diffMap}
+        showingProposed={showingProposed}
+        planContextBanner={planContextBanner}
+        entityDiffBadge={entityDiffBadge}
+        entityDisplayName={entityDisplayName}
+        dbView={dbView}
+        onChangeDbView={(m) => {
+          setDbView(m);
+          onRoutePatch?.({ dbview: m });
+        }}
+        selectedTableName={selectedTableName}
+        onSelectTable={(t) => {
+          setSelectedTableName(t);
+          onRoutePatch?.({ table: t });
+        }}
+        onInspectTable={(t) => {
+          setSelectedTableName(t);
+          setDbView("tables");
+          onRoutePatch?.({ table: t, dbview: "tables" });
+        }}
+        onBack={onBack}
+        onOpenEntity={onOpenEntity}
+        onOpenMap={onOpenMap}
+      />
     );
   }
 
   // ── 3. FULL MESSAGE QUEUE / TOPIC VIEW (`topic:*`) ────────────────────────
   if (topicMatch) {
-    const { sys, topic } = topicMatch;
-    const publishers = activeEdges.filter((e) => e.to === topic.id && e.kind === "publish");
-    const consumers = activeEdges.filter((e) => e.from === topic.id && e.kind === "consume");
-    const uniquePublisherIds = [...new Set(publishers.map((p) => p.from))];
-    const uniqueConsumerIds = [...new Set(consumers.map((c) => c.to))];
-    const baselinePublisherIds = new Set(
-      space.edges.filter((e) => e.to === topic.id && e.kind === "publish").map((e) => e.from),
-    );
-    const baselineConsumerIds = new Set(
-      space.edges.filter((e) => e.from === topic.id && e.kind === "consume").map((e) => e.to),
-    );
-    const showSystemCrumb = Boolean(sys && space.config.name.trim().toLowerCase() !== sys.system.name.trim().toLowerCase());
-    const sortedMessages = [...(topic.messages ?? [])].sort((a, b) => {
-      const aChanged = diffMap.has(a.id) ? 1 : 0;
-      const bChanged = diffMap.has(b.id) ? 1 : 0;
-      return bChanged - aChanged;
-    });
-    const topicEventChanges = showingProposed
-      ? (fromCapability?.topology?.components ?? []).flatMap((c) =>
-          (c.work_items ?? []).flatMap((wi) =>
-            (wi.event_changes ?? [])
-              .filter(
-                (ec) =>
-                  ec.topic === topic.id ||
-                  ec.topic === topic.id.replace(/^topic:/, "") ||
-                  ec.event.startsWith(`message:${topic.id.replace(/^topic:/, "")}/`),
-              )
-              .map((ec) => ({ ...ec, ownerId: c.target })),
-          ),
-        )
-      : [];
-
     return (
-      <div className="detail-page">
-        {planContextBanner}
-        <div className="breadcrumb-bar">
-          <div className="breadcrumbs">
-            <button className="breadcrumb-btn" onClick={() => onOpenMap()}>{space.config.name}</button>
-            {showSystemCrumb && sys && (
-              <>
-                <span>/</span>
-                <button className="breadcrumb-btn" onClick={() => onOpenEntity(sys.id)}>{sys.system.name}</button>
-              </>
-            )}
-            <span>/</span>
-            <strong style={{ color: "var(--text)" }}>{topic.name}</strong>
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button className="secondary-btn" onClick={onBack}><ArrowLeft size={14} /> Back</button>
-          </div>
-        </div>
-
-        <div className="detail-hero" style={{ paddingBottom: 20 }}>
-          <div className="detail-hero-inner">
-            <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 16, flexWrap: "wrap" }}>
-              <div>
-                <div style={{ display: "flex", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
-                  <span className="badge violet">Event Stream · {topic.form}</span>
-                  {showingProposed ? entityDiffBadge(topic.id) : <span className="badge">Current System</span>}
-                  {topic.tech && <span className="badge">{renderInlineBackticks(topic.tech)}</span>}
-                  {topic.owner !== "unknown" && <EntityLink id={topic.owner} label={`Owner: ${entityDisplayName(topic.owner)}`} variant="neutral" onOpen={(id) => onOpenEntity(id)} />}
-                </div>
-                <h1 style={{ margin: 0, fontSize: 24, fontWeight: 800 }} title={topic.id}>{topic.name}</h1>
-              </div>
-              <button className="secondary-btn" onClick={() => onOpenMap(topic.id)}>
-                <Layers size={14} /> Show on System Map
-              </button>
-            </div>
-          </div>
-        </div>
-
-        <div className="detail-body">
-          <div className="detail-inner">
-            {topicEventChanges.length > 0 && (
-              <div
-                className="section-card"
-                style={{
-                  borderLeft: "4px solid var(--accent)",
-                  background: "var(--accent-soft)",
-                  borderColor: "var(--accent-border)",
-                }}
-              >
-                <div className="section-title" style={{ color: "var(--accent-ink)" }}>
-                  Planned Event Changes in This Capability ({topicEventChanges.length})
-                </div>
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  {topicEventChanges.map((ec, i) => (
-                    <div
-                      key={`${ec.event}-${ec.topic}-${i}`}
-                      style={{
-                        display: "flex",
-                        alignItems: "center",
-                        justifyContent: "space-between",
-                        gap: 8,
-                        flexWrap: "wrap",
-                        padding: "7px 10px",
-                        borderRadius: 7,
-                        background: "var(--surface)",
-                        border: "1px solid var(--border)",
-                        fontSize: 12.5,
-                      }}
-                    >
-                      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-                        <span className={`badge ${ec.change_kind === "added" ? "emerald" : ec.change_kind === "removed" ? "rose" : "amber"}`}>
-                          {ec.change_kind === "added" ? "+ Added" : ec.change_kind === "removed" ? "- Removed" : "~ Updated"}
-                        </span>
-                        <strong>{ec.event ? humanizeId(ec.event) : topic.name}</strong>
-                        <span className="badge" style={{ fontSize: 10 }}>{ec.direction}</span>
-                        {ec.summary && <span style={{ color: "var(--text-muted)" }}>{renderInlineBackticks(ec.summary)}</span>}
-                      </div>
-                      <EntityLink id={ec.ownerId} label={entityDisplayName(ec.ownerId)} variant="neutral" onOpen={(x) => onOpenEntity(x)} />
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-            <div className="grid-2">
-              <div className="section-card">
-                <div className="section-title">Publishers ({uniquePublisherIds.length})</div>
-                {uniquePublisherIds.length === 0 ? (
-                  <div style={{ fontSize: 12.5, color: "var(--text-faint)" }}>No services currently publish to this stream.</div>
-                ) : (
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {uniquePublisherIds.map((id) => {
-                      const isNewPub = showingProposed && !baselinePublisherIds.has(id);
-                      return (
-                        <span key={id} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                          <EntityLink id={id} label={entityDisplayName(id)} onOpen={(x) => onOpenEntity(x)} />
-                          {isNewPub && <span className="badge emerald" style={{ fontSize: 10 }}>+ Added</span>}
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-              <div className="section-card">
-                <div className="section-title">Consumers ({uniqueConsumerIds.length})</div>
-                {uniqueConsumerIds.length === 0 ? (
-                  <div style={{ fontSize: 12.5, color: "var(--text-faint)" }}>No services currently consume from this stream.</div>
-                ) : (
-                  <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                    {uniqueConsumerIds.map((id) => {
-                      const isNewCon = showingProposed && !baselineConsumerIds.has(id);
-                      return (
-                        <span key={id} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-                          <EntityLink id={id} label={entityDisplayName(id)} onOpen={(x) => onOpenEntity(x)} />
-                          {isNewCon && <span className="badge emerald" style={{ fontSize: 10 }}>+ Added</span>}
-                        </span>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            <div className="section-card">
-              <div className="section-title">Events &amp; Messages ({sortedMessages.length})</div>
-              {sortedMessages.map((m) => {
-                const msgDiff = diffMap.get(m.id);
-                const msgTitle = (m as { name?: string }).name ?? humanizeId(m.id);
-                return (
-                  <div
-                    key={m.id}
-                    style={{
-                      padding: "10px 8px",
-                      borderBottom: "1px solid var(--border)",
-                      background:
-                        msgDiff === "added"
-                          ? "var(--emerald-soft)"
-                          : msgDiff === "modified"
-                            ? "var(--amber-soft)"
-                            : msgDiff === "removed"
-                              ? "var(--rose-soft)"
-                              : undefined,
-                    }}
-                  >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
-                      <span
-                        style={{
-                          fontWeight: 700,
-                          fontSize: 13.5,
-                          textDecoration: msgDiff === "removed" ? "line-through" : undefined,
-                          color: msgDiff === "removed" ? "var(--rose-ink)" : undefined,
-                        }}
-                        title={m.id}
-                      >
-                        {msgTitle}
-                      </span>
-                      <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                        {msgDiff && (
-                          <span className={`badge ${msgDiff === "added" ? "emerald" : msgDiff === "modified" ? "amber" : "rose"}`}>
-                            {msgDiff === "added" ? "+ Added" : msgDiff === "modified" ? "~ Updated" : "- Removed"}
-                          </span>
-                        )}
-                        <span className="badge indigo">{m.semantics}</span>
-                      </div>
-                    </div>
-                    {m.summary && <p style={{ margin: "4px 0 0 0", fontSize: 13, color: "var(--text-muted)" }}>{renderInlineBackticks(m.summary)}</p>}
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      </div>
+      <TopicDetailView
+        space={space}
+        sys={topicMatch.sys}
+        topic={topicMatch.topic}
+        activeEdges={activeEdges}
+        diffMap={diffMap}
+        showingProposed={showingProposed}
+        fromCapability={fromCapability}
+        planContextBanner={planContextBanner}
+        entityDiffBadge={entityDiffBadge}
+        entityDisplayName={entityDisplayName}
+        onBack={onBack}
+        onOpenEntity={onOpenEntity}
+        onOpenMap={onOpenMap}
+      />
     );
   }
 

@@ -227,72 +227,69 @@ function qualifyScreens(screens: ScreensFile, compSlug: string): ScreensFile {
   };
 }
 
-function loadSystemsDir(
-  systemsDir: string,
+function loadSingleSystemFromDir(
+  sysDir: string,
+  sysSlug: string,
   cache: IncrementalFileCache,
   problems: SpaceProblem[],
-): LoadedSystem[] {
-  const systems: LoadedSystem[] = [];
+): LoadedSystem | null {
+  const sysYamlPath = path.join(sysDir, "system.yaml");
+  const rawSys = cache.readYaml<SystemFile>(sysYamlPath);
+  if (!rawSys) {
+    problems.push({
+      severity: "error",
+      code: "missing_system_yaml",
+      file: sysYamlPath,
+      message: `System directory ${sysSlug} is missing system.yaml`,
+    });
+    return null;
+  }
+  const sysCheck = validateSystemFile(rawSys);
+  if (!sysCheck.valid) {
+    problems.push({
+      severity: "error",
+      code: "invalid_system_yaml",
+      file: sysYamlPath,
+      message: sysCheck.errors.join("; "),
+    });
+  }
+  const systemId = qualifyId("system", rawSys.id);
+  const system: SystemFile = { ...rawSys, id: systemId };
 
-  for (const sysSlug of listSubdirs(systemsDir)) {
-    const sysDir = path.join(systemsDir, sysSlug);
-    const sysYamlPath = path.join(sysDir, "system.yaml");
-    const rawSys = cache.readYaml<SystemFile>(sysYamlPath);
-    if (!rawSys) {
+  // Optional stub contracts for mapped: false systems
+  let stub_contracts: ContractsFile | undefined;
+  const stubContractsPath = path.join(sysDir, "contracts.yaml");
+  const rawStubContracts = cache.readYaml<ContractsFile>(stubContractsPath);
+  if (rawStubContracts) {
+    const cCheck = validateContractsFile(rawStubContracts);
+    if (!cCheck.valid) {
       problems.push({
         severity: "error",
-        code: "missing_system_yaml",
-        file: sysYamlPath,
-        message: `System directory ${sysSlug} is missing system.yaml`,
+        code: "invalid_contracts_yaml",
+        file: stubContractsPath,
+        message: cCheck.errors.join("; "),
+      });
+    }
+    stub_contracts = qualifyContracts(rawStubContracts, sysSlug);
+  }
+
+  // Components
+  const components: LoadedComponent[] = [];
+  const componentsDir = path.join(sysDir, "components");
+  for (const compSlug of listSubdirs(componentsDir)) {
+    const compDir = path.join(componentsDir, compSlug);
+    const compYamlPath = path.join(compDir, "component.yaml");
+    const rawComp = cache.readYaml<ComponentFile>(compYamlPath);
+    if (!rawComp) {
+      problems.push({
+        severity: "error",
+        code: "missing_component_yaml",
+        file: compYamlPath,
+        message: `Component directory ${compSlug} is missing component.yaml`,
       });
       continue;
     }
-    const sysCheck = validateSystemFile(rawSys);
-    if (!sysCheck.valid) {
-      problems.push({
-        severity: "error",
-        code: "invalid_system_yaml",
-        file: sysYamlPath,
-        message: sysCheck.errors.join("; "),
-      });
-    }
-    const systemId = qualifyId("system", rawSys.id);
-    const system: SystemFile = { ...rawSys, id: systemId };
-
-    // Optional stub contracts for mapped: false systems
-    let stub_contracts: ContractsFile | undefined;
-    const stubContractsPath = path.join(sysDir, "contracts.yaml");
-    const rawStubContracts = cache.readYaml<ContractsFile>(stubContractsPath);
-    if (rawStubContracts) {
-      const cCheck = validateContractsFile(rawStubContracts);
-      if (!cCheck.valid) {
-        problems.push({
-          severity: "error",
-          code: "invalid_contracts_yaml",
-          file: stubContractsPath,
-          message: cCheck.errors.join("; "),
-        });
-      }
-      stub_contracts = qualifyContracts(rawStubContracts, sysSlug);
-    }
-
-    // Components
-    const components: LoadedComponent[] = [];
-    const componentsDir = path.join(sysDir, "components");
-    for (const compSlug of listSubdirs(componentsDir)) {
-      const compDir = path.join(componentsDir, compSlug);
-      const compYamlPath = path.join(compDir, "component.yaml");
-      const rawComp = cache.readYaml<ComponentFile>(compYamlPath);
-      if (!rawComp) {
-        problems.push({
-          severity: "error",
-          code: "missing_component_yaml",
-          file: compYamlPath,
-          message: `Component directory ${compSlug} is missing component.yaml`,
-        });
-        continue;
-      }
-      const compCheck = validateComponentFile(rawComp);
+    const compCheck = validateComponentFile(rawComp);
       if (!compCheck.valid) {
         problems.push({
           severity: "error",
@@ -478,7 +475,7 @@ function loadSystemsDir(
       topics.push(qualifyTopic(rawTopic));
     }
 
-    systems.push({
+    return {
       id: systemId,
       slug: sysSlug,
       dir: sysDir,
@@ -487,10 +484,110 @@ function loadSystemsDir(
       components,
       stores,
       topics,
-    });
-  }
+    };
+}
 
+export function loadSingleSystem(
+  spaceDir: string,
+  sysSlug: string,
+  cache: IncrementalFileCache = defaultFileCache,
+): { system: LoadedSystem | null; problems: SpaceProblem[] } {
+  const problems: SpaceProblem[] = [];
+  const sysDir = path.join(path.resolve(spaceDir), "systems", sysSlug);
+  if (!fs.existsSync(sysDir)) return { system: null, problems };
+  return { system: loadSingleSystemFromDir(sysDir, sysSlug, cache, problems), problems };
+}
+
+function loadSystemsDir(
+  systemsDir: string,
+  cache: IncrementalFileCache,
+  problems: SpaceProblem[],
+): LoadedSystem[] {
+  const systems: LoadedSystem[] = [];
+  for (const sysSlug of listSubdirs(systemsDir)) {
+    const loaded = loadSingleSystemFromDir(path.join(systemsDir, sysSlug), sysSlug, cache, problems);
+    if (loaded) systems.push(loaded);
+  }
   return systems;
+}
+
+export function loadSingleExternal(
+  spaceDir: string,
+  extSlug: string,
+  cache: IncrementalFileCache = defaultFileCache,
+): { external: LoadedExternal | null; problems: SpaceProblem[] } {
+  const problems: SpaceProblem[] = [];
+  const absDir = path.resolve(spaceDir);
+  const candidates = [path.join(absDir, "externals", extSlug)];
+  if (path.basename(path.dirname(absDir)) === "projects") {
+    candidates.push(path.resolve(absDir, "..", "..", "shared", "externals", extSlug));
+  }
+  for (const extDir of candidates) {
+    const extPath = path.join(extDir, "external.yaml");
+    const rawExt = cache.readYaml<ExternalFile>(extPath);
+    if (!rawExt) continue;
+    const res = validateExternalFile(rawExt);
+    if (!res.valid) {
+      problems.push({ severity: "error", code: "invalid_external_yaml", file: extPath, message: res.errors.join("; ") });
+    }
+    const extId = qualifyId("external", rawExt.id);
+    const contractsPath = path.join(extDir, "contracts.yaml");
+    const rawContracts = cache.readYaml<ContractsFile>(contractsPath);
+    if (rawContracts) {
+      const cRes = validateContractsFile(rawContracts);
+      if (!cRes.valid) {
+        problems.push({ severity: "error", code: "invalid_contracts_yaml", file: contractsPath, message: cRes.errors.join("; ") });
+      }
+    }
+    return {
+      external: {
+        id: extId,
+        slug: extSlug,
+        external: { ...rawExt, id: extId },
+        contracts: qualifyContracts(rawContracts ?? {}, extSlug),
+      },
+      problems,
+    };
+  }
+  return { external: null, problems };
+}
+
+export function loadSingleRepoEvidence(
+  spaceDir: string,
+  repoKey: string,
+  cache: IncrementalFileCache = defaultFileCache,
+  options: LoadSpaceOptions = {},
+): RepoEvidence | null {
+  const includeHeavyEvidence = options.includeHeavyEvidence ?? false;
+  const rDir = path.join(path.resolve(spaceDir), "evidence", repoKey);
+  if (!fs.existsSync(rDir)) return null;
+  const readEvidence = <T,>(file: string): T | undefined => {
+    try {
+      const value = cache.readJson<T>(file);
+      if (value !== undefined && (!value || typeof value !== "object" || Array.isArray(value))) {
+        return undefined;
+      }
+      return value;
+    } catch {
+      return undefined;
+    }
+  };
+  const repoPin = readEvidence<RepositoryPin>(path.join(rDir, "repository.json"));
+  if (!repoPin || !Array.isArray(repoPin.package_roots)) return null;
+  const inventory = readEvidence<SurfaceInventory>(path.join(rDir, "inventory.json"));
+  const anchors = readEvidence<CiteAnchorsFile>(path.join(rDir, "cite-anchors.json"));
+  const structure = readEvidence<StructureEvidence>(path.join(rDir, "structure.json"));
+  const call_graph = includeHeavyEvidence ? readEvidence<CallGraphEvidence>(path.join(rDir, "call-graph.json")) : undefined;
+  const screens = includeHeavyEvidence ? readEvidence<ScreenBlueprintEvidence>(path.join(rDir, "screens.json")) : undefined;
+  return {
+    repo_key: repoKey,
+    repository: repoPin,
+    inventory,
+    structure,
+    screens,
+    call_graph,
+    anchors,
+  };
 }
 
 function loadExternalsDir(
@@ -971,13 +1068,17 @@ function loadCapabilitiesDir(
   return capabilities;
 }
 
-export function loadSpace(
+export interface LoadSpaceOptions {
+  /** When false, skips reading & validating heavy on-demand evidence files
+   * (`call-graph.json`, `screens.json`). Defaults to true. */
+  readonly includeHeavyEvidence?: boolean;
+}
+
+export function readSpaceConfig(
   spaceDir: string,
   cache: IncrementalFileCache = defaultFileCache,
-): SpaceModel {
+): { configPath: string; config: SpaceConfig } {
   const absDir = path.resolve(spaceDir);
-  const problems: SpaceProblem[] = [];
-
   const configPath = fs.existsSync(path.join(absDir, "space.yaml"))
     ? path.join(absDir, "space.yaml")
     : fs.existsSync(path.join(absDir, "project.yaml"))
@@ -987,6 +1088,19 @@ export function loadSpace(
   if (!rawConfig) {
     throw new Error(`No space.yaml, workspace.yaml, or project.yaml found in ${absDir}`);
   }
+  return { configPath, config: rawConfig };
+}
+
+export function loadSpace(
+  spaceDir: string,
+  cache: IncrementalFileCache = defaultFileCache,
+  options: LoadSpaceOptions = {},
+): SpaceModel {
+  const absDir = path.resolve(spaceDir);
+  const problems: SpaceProblem[] = [];
+  const includeHeavyEvidence = options.includeHeavyEvidence ?? true;
+
+  const { configPath, config: rawConfig } = readSpaceConfig(absDir, cache);
   const cfgRes = validateWorkspaceFile(rawConfig);
   if (!cfgRes.valid) {
     problems.push({ severity: "error", code: "invalid_space_config", file: configPath, message: cfgRes.errors.join("; ") });
@@ -1103,7 +1217,9 @@ export function loadSpace(
         if (!Array.isArray(structure.packages) || sRes.errors.some(error => error.startsWith("/packages/"))) structure = undefined;
       }
     }
-    let call_graph = readEvidence<CallGraphEvidence>(path.join(rDir, "call-graph.json"));
+    let call_graph = includeHeavyEvidence
+      ? readEvidence<CallGraphEvidence>(path.join(rDir, "call-graph.json"))
+      : undefined;
     if (call_graph) {
       const cgRes = validateCached(call_graph, validateCallGraphEvidence);
       if (!cgRes.valid) {
@@ -1111,7 +1227,9 @@ export function loadSpace(
         if (!Array.isArray(call_graph.symbols) || cgRes.errors.some(error => error.startsWith("/symbols/"))) call_graph = undefined;
       }
     }
-    let screens = readEvidence<ScreenBlueprintEvidence>(path.join(rDir, "screens.json"));
+    let screens = includeHeavyEvidence
+      ? readEvidence<ScreenBlueprintEvidence>(path.join(rDir, "screens.json"))
+      : undefined;
     if (screens) {
       const scrRes = validateCached(screens, validateScreenBlueprintEvidence);
       if (!scrRes.valid) {

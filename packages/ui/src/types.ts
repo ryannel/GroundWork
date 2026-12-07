@@ -1299,6 +1299,8 @@ export interface SpacePayload {
   readonly roles: Readonly<Record<string, readonly string[]>>;
   readonly evidence?: Readonly<Record<string, RepoEvidencePayload>>;
   readonly component_code_info?: Readonly<Record<string, ComponentCodeInfoPayload>>;
+  /** Optional pre-resolved display names for neighbor entities in sliced entity-detail responses. */
+  readonly entity_names?: Readonly<Record<string, string>>;
   readonly completeness: {
     readonly unclaimed_repos: readonly string[];
     readonly unclaimed_package_roots: readonly string[];

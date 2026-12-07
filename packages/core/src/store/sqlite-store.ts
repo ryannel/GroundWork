@@ -2054,6 +2054,36 @@ export class SpaceStore {
     return { outgoing, incoming };
   }
 
+  getEdgesForScope(entityIds: readonly string[], systemId?: string): StoredEdgeRow[] {
+    if (entityIds.length === 0 && !systemId) return [];
+    const clauses: string[] = [];
+    const params: string[] = [];
+    if (entityIds.length > 0) {
+      const ph = entityIds.map(() => "?").join(", ");
+      clauses.push(`from_id IN (${ph})`, `to_id IN (${ph})`);
+      params.push(...entityIds, ...entityIds);
+    }
+    if (systemId) {
+      clauses.push("from_system_id = ?", "to_system_id = ?");
+      params.push(systemId, systemId);
+    }
+    return this.db
+      .prepare(`SELECT * FROM edges WHERE ${clauses.join(" OR ")} ORDER BY id`)
+      .all(...params) as unknown as StoredEdgeRow[];
+  }
+
+  getEntityNames(ids: readonly string[]): Record<string, string> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (unique.length === 0) return {};
+    const ph = unique.map(() => "?").join(", ");
+    const rows = this.db
+      .prepare(`SELECT id, name FROM entities WHERE id IN (${ph})`)
+      .all(...unique) as unknown as Array<{ id: string; name: string }>;
+    const out: Record<string, string> = {};
+    for (const r of rows) out[r.id] = r.name;
+    return out;
+  }
+
   getAllEdges(): StoredEdgeRow[] {
     return this.db.prepare("SELECT * FROM edges ORDER BY id").all() as unknown as StoredEdgeRow[];
   }

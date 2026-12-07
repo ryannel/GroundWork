@@ -2,11 +2,9 @@ import { AlertTriangle, ArrowLeft, Compass, FileCode2, Map as MapIcon, Search } 
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import type { SearchHit } from "./components/CommandPalette";
 import { IndexedCommandPalette } from "./components/IndexedCommandPalette";
-import { MapWorkspace } from "./components/MapWorkspace";
-import { SystemMapCanvas } from "./components/SystemMapCanvas";
 import { ThemeToggle } from "./components/shared/ThemeToggle";
 import { WorkspaceLanding } from "./components/WorkspaceLanding";
-import { fetchSpace, fetchWorkspaces, IS_STATIC_DEMO } from "./api";
+import { fetchEntityDetail, fetchSpace, fetchWorkspaces, IS_STATIC_DEMO } from "./api";
 import { LinkContext } from "./LinkContext";
 import {
   buildHref,
@@ -29,17 +27,27 @@ const EntityDetailPage = lazy(() => import("./components/EntityDetailPage").then
 const IndexedGapsView = lazy(() => import("./components/GapsView").then(module => ({ default: module.IndexedGapsView })));
 const GapsView = lazy(() => import("./components/GapsView").then(module => ({ default: module.GapsView })));
 const InspectorDrawer = lazy(() => import("./components/InspectorDrawer").then(module => ({ default: module.InspectorDrawer })));
+const MapWorkspace = lazy(() => import("./components/MapWorkspace").then(module => ({ default: module.MapWorkspace })));
 const PlanStudio = lazy(() => import("./components/PlanStudio").then(module => ({ default: module.PlanStudio })));
+const SystemMapCanvas = lazy(() => import("./components/SystemMapCanvas").then(module => ({ default: module.SystemMapCanvas })));
 
 export function App() {
   const [route, setRoute] = useState<AppRoute>(() => getCurrentRoute());
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [loadedSpace, setLoadedSpace] = useState<{ key: string; payload: SpacePayload } | null>(null);
   const [spaceError, setSpaceError] = useState<string>();
+  const [loadedEntity, setLoadedEntity] = useState<{ key: string; payload: SpacePayload } | null>(null);
+  const [entityError, setEntityError] = useState<string>();
   const hasMapCapability = route.kind === "map" && Boolean(route.capability);
   const liveMap = !IS_STATIC_DEMO && route.kind === "map" && !hasMapCapability;
   const liveGaps = !IS_STATIC_DEMO && route.kind === "gaps";
-  const useLegacySpace = !liveMap && !liveGaps;
+  const liveEntity =
+    !IS_STATIC_DEMO &&
+    route.kind === "entity" &&
+    !route.plan &&
+    !route.capability &&
+    !route.fromCapability;
+  const useLegacySpace = !liveMap && !liveGaps && !liveEntity;
   const [expandedSystems, setExpandedSystems] = useState<Set<string>>(new Set());
   const [cmdOpen, setCmdOpen] = useState(false);
   const [theme, setTheme] = useState<"light" | "dark">(() =>
@@ -60,7 +68,11 @@ export function App() {
   const activeProject = route.kind === "landing" ? undefined : route.project;
   const selectedMapId = route.kind === "map" ? route.select ?? null : null;
   const spaceKey = JSON.stringify([activeWs, activeProject]);
-  const space = useLegacySpace && loadedSpace?.key === spaceKey ? loadedSpace.payload : null;
+  const entityKey = route.kind === "entity" ? JSON.stringify([activeWs, activeProject, route.entityId]) : "";
+  const space = liveEntity
+    ? (loadedEntity?.key === entityKey ? loadedEntity.payload : null)
+    : (useLegacySpace && loadedSpace?.key === spaceKey ? loadedSpace.payload : null);
+  const activeError = liveEntity ? entityError : spaceError;
 
   // Listen to native Browser Back / Forward (and hashchange in static demo mode)
   useEffect(() => {
@@ -135,6 +147,55 @@ export function App() {
   }, [activeWs, activeProject, useLegacySpace, loadActiveSpace]);
 
   useEffect(() => {
+    if (!activeWs || !liveEntity || route.kind !== "entity") return;
+    const entityId = route.entityId;
+    const key = JSON.stringify([activeWs, activeProject, entityId]);
+    const controller = new AbortController();
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+    const loadEntity = async () => {
+      try {
+        const data = await fetchEntityDetail(activeWs, entityId, activeProject, controller.signal);
+        if (controller.signal.aborted) return;
+        setLoadedEntity({ key, payload: data });
+        setEntityError(undefined);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        const msg = error instanceof Error ? error.message : String(error);
+        if (msg.includes("being built") || msg.includes("503")) {
+          setEntityError("Indexing workspace…");
+          retryTimer = setTimeout(() => { void loadEntity(); }, 1200);
+        } else {
+          setEntityError(msg);
+        }
+      }
+    };
+
+    setEntityError(undefined);
+    void loadEntity();
+
+    const events = new EventSource("/api/events");
+    events.onmessage = (event) => {
+      try {
+        const message = JSON.parse(event.data) as { type: string; workspace?: string; project?: string | null; status?: string };
+        const sameWs = message.workspace?.replace(/^workspace:/, "") === activeWs.replace(/^workspace:/, "");
+        if (!sameWs) return;
+        if (activeProject && message.project?.replace(/^project:/, "") !== activeProject.replace(/^project:/, "")) return;
+        if (message.type === "reload" || (message.type === "map.index" && message.status === "ready")) {
+          void loadEntity();
+        }
+      } catch {
+        // Ignore malformed live-reload events.
+      }
+    };
+    return () => {
+      clearTimeout(retryTimer);
+      controller.abort();
+      events.close();
+    };
+  }, [activeWs, activeProject, liveEntity, route.kind === "entity" ? route.entityId : ""]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
@@ -145,6 +206,84 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  const navTargetIndex = useMemo(() => {
+    const map = new Map<string, { entityId: string; tab?: string; endpoint?: string; table?: string; handler?: string }>();
+    if (!space) return map;
+    for (const sys of space.systems) {
+      map.set(sys.id, { entityId: sys.id });
+      for (const st of sys.stores) {
+        map.set(st.id, { entityId: st.id });
+        for (const rec of st.records ?? []) {
+          if (!map.has(rec.id)) {
+            map.set(rec.id, { entityId: st.id, table: rec.table ?? rec.id.replace(/^schema:/, "") });
+          }
+        }
+      }
+      for (const top of sys.topics) {
+        map.set(top.id, { entityId: top.id });
+        for (const msg of top.messages ?? []) {
+          if (!map.has(msg.id)) map.set(msg.id, { entityId: top.id });
+        }
+      }
+      for (const comp of sys.components) {
+        map.set(comp.id, { entityId: comp.id });
+        const schemaToEp = new Map<string, string>();
+        for (const iface of comp.contracts.interfaces ?? []) {
+          if (!map.has(iface.id)) map.set(iface.id, { entityId: comp.id, tab: "entrypoints" });
+          for (const ep of iface.entries) {
+            if (!map.has(ep.id)) map.set(ep.id, { entityId: comp.id, tab: "entrypoints", endpoint: ep.id });
+            if (ep.request && !schemaToEp.has(ep.request)) schemaToEp.set(ep.request, ep.id);
+            if (ep.response && !schemaToEp.has(ep.response)) schemaToEp.set(ep.response, ep.id);
+          }
+        }
+        for (const schema of comp.contracts.schemas ?? []) {
+          if (!map.has(schema.id)) {
+            const refEp = schemaToEp.get(schema.id);
+            map.set(schema.id, { entityId: comp.id, tab: "entrypoints", ...(refEp ? { endpoint: refEp } : {}) });
+          }
+        }
+        for (const h of comp.handlers.handlers) {
+          if (!map.has(h.id)) map.set(h.id, { entityId: comp.id, tab: "entrypoints", handler: h.id });
+        }
+        for (const p of comp.handlers.procedures ?? []) {
+          if (!map.has(p.id)) map.set(p.id, { entityId: comp.id, tab: "entrypoints", handler: p.id });
+        }
+        for (const s of space.component_code_info?.[comp.id]?.matched_surfaces ?? []) {
+          if ((s.surface_id.startsWith("route:") || s.surface_id.startsWith("ws:")) && !map.has(s.surface_id)) {
+            map.set(s.surface_id, { entityId: comp.id, tab: "entrypoints", endpoint: s.surface_id });
+          }
+        }
+      }
+      for (const iface of sys.stub_contracts?.interfaces ?? []) {
+        if (!map.has(iface.id)) map.set(iface.id, { entityId: sys.id });
+        for (const ep of iface.entries) {
+          if (!map.has(ep.id)) map.set(ep.id, { entityId: sys.id, endpoint: ep.id });
+        }
+      }
+    }
+    for (const ext of space.externals) {
+      map.set(ext.id, { entityId: ext.id });
+      for (const iface of ext.contracts.interfaces ?? []) {
+        if (!map.has(iface.id)) map.set(iface.id, { entityId: ext.id });
+        for (const ep of iface.entries) {
+          if (!map.has(ep.id)) map.set(ep.id, { entityId: ext.id, endpoint: ep.id });
+        }
+      }
+    }
+    return map;
+  }, [space]);
+
+  const componentSlugIndex = useMemo(() => {
+    const map = new Map<string, string>();
+    if (!space) return map;
+    for (const sys of space.systems) {
+      for (const comp of sys.components) {
+        if (!map.has(comp.slug)) map.set(comp.slug, comp.id);
+      }
+    }
+    return map;
+  }, [space]);
+
   const resolveNavTarget = useCallback(
     (
       rawId: string,
@@ -153,66 +292,57 @@ export function App() {
       const base = rawId.split("#")[0]!;
       if (!space) return { entityId: base };
 
-      const systemsToSearch: readonly LoadedSystem[] = extraSystems
-        ? [...extraSystems, ...space.systems]
-        : space.systems;
-
-      for (const sys of systemsToSearch) {
-        if (sys.id === base) return { entityId: sys.id };
-        for (const st of sys.stores) {
-          if (st.id === base) return { entityId: st.id };
-          const rec = (st.records ?? []).find((r) => r.id === base);
-          if (rec) {
-            return { entityId: st.id, table: rec.table ?? rec.id.replace(/^schema:/, "") };
-          }
-        }
-        for (const top of sys.topics) {
-          if (top.id === base || (top.messages ?? []).some((m) => m.id === base)) {
-            return { entityId: top.id };
-          }
-        }
-        for (const comp of sys.components) {
-          if (comp.id === base) return { entityId: comp.id };
-          if (base.startsWith(`screen:${comp.slug}/`)) return { entityId: comp.id };
-          for (const iface of comp.contracts.interfaces ?? []) {
-            if (iface.id === base) return { entityId: comp.id, tab: "entrypoints" };
-            const ep = iface.entries.find((e) => e.id === base);
-            if (ep) return { entityId: comp.id, tab: "entrypoints", endpoint: ep.id };
-          }
-          if ((comp.contracts.schemas ?? []).some((s) => s.id === base)) {
-            const refEp = (comp.contracts.interfaces ?? [])
-              .flatMap((i) => i.entries)
-              .find((e) => e.request === base || e.response === base);
-            return { entityId: comp.id, tab: "entrypoints", ...(refEp ? { endpoint: refEp.id } : {}) };
-          }
-          if (comp.handlers.handlers.some((h) => h.id === base) || (comp.handlers.procedures ?? []).some((p) => p.id === base)) {
-            return { entityId: comp.id, tab: "entrypoints", handler: base };
-          }
-          // Match scanned route / ws_channel surface IDs
-          if (base.startsWith("route:") || base.startsWith("ws:")) {
-            const matchedSurfaces = space.component_code_info?.[comp.id]?.matched_surfaces ?? [];
-            if (matchedSurfaces.some((s) => s.surface_id === base)) {
-              return { entityId: comp.id, tab: "entrypoints", endpoint: base };
+      if (extraSystems && extraSystems.length > 0) {
+        for (const sys of extraSystems) {
+          if (sys.id === base) return { entityId: sys.id };
+          for (const st of sys.stores) {
+            if (st.id === base) return { entityId: st.id };
+            const rec = (st.records ?? []).find((r) => r.id === base);
+            if (rec) {
+              return { entityId: st.id, table: rec.table ?? rec.id.replace(/^schema:/, "") };
             }
           }
-        }
-        for (const iface of sys.stub_contracts?.interfaces ?? []) {
-          if (iface.id === base) return { entityId: sys.id };
-          const ep = iface.entries.find((e) => e.id === base);
-          if (ep) return { entityId: sys.id, endpoint: ep.id };
+          for (const top of sys.topics) {
+            if (top.id === base || (top.messages ?? []).some((m) => m.id === base)) {
+              return { entityId: top.id };
+            }
+          }
+          for (const comp of sys.components) {
+            if (comp.id === base) return { entityId: comp.id };
+            if (base.startsWith(`screen:${comp.slug}/`)) return { entityId: comp.id };
+            for (const iface of comp.contracts.interfaces ?? []) {
+              if (iface.id === base) return { entityId: comp.id, tab: "entrypoints" };
+              const ep = iface.entries.find((e) => e.id === base);
+              if (ep) return { entityId: comp.id, tab: "entrypoints", endpoint: ep.id };
+            }
+            if ((comp.contracts.schemas ?? []).some((s) => s.id === base)) {
+              const refEp = (comp.contracts.interfaces ?? [])
+                .flatMap((i) => i.entries)
+                .find((e) => e.request === base || e.response === base);
+              return { entityId: comp.id, tab: "entrypoints", ...(refEp ? { endpoint: refEp.id } : {}) };
+            }
+            if (comp.handlers.handlers.some((h) => h.id === base) || (comp.handlers.procedures ?? []).some((p) => p.id === base)) {
+              return { entityId: comp.id, tab: "entrypoints", handler: base };
+            }
+          }
+          for (const iface of sys.stub_contracts?.interfaces ?? []) {
+            if (iface.id === base) return { entityId: sys.id };
+            const ep = iface.entries.find((e) => e.id === base);
+            if (ep) return { entityId: sys.id, endpoint: ep.id };
+          }
         }
       }
-      for (const ext of space.externals) {
-        if (ext.id === base) return { entityId: ext.id };
-        for (const iface of ext.contracts.interfaces ?? []) {
-          if (iface.id === base) return { entityId: ext.id };
-          const ep = iface.entries.find((e) => e.id === base);
-          if (ep) return { entityId: ext.id, endpoint: ep.id };
-        }
+
+      const direct = navTargetIndex.get(base);
+      if (direct) return direct;
+      if (base.startsWith("screen:")) {
+        const slug = base.slice("screen:".length).split("/")[0];
+        const compId = slug ? componentSlugIndex.get(slug) : undefined;
+        if (compId) return { entityId: compId };
       }
       return { entityId: base };
     },
-    [space],
+    [space, navTargetIndex, componentSlugIndex],
   );
 
   const openEntity = useCallback(
@@ -572,7 +702,7 @@ export function App() {
           ) : route.kind === "gaps" && liveGaps ? (
             <IndexedGapsView key={spaceKey} workspace={route.ws} project={effectiveProject} onOpenEntity={openEntity} />
           ) : !space ? (
-            <div className="map-working" role="status">{spaceError ?? "Loading workspace…"}</div>
+            <div className="map-working" role="status">{activeError ?? "Loading workspace…"}</div>
           ) : route.kind === "entity" ? (
             <EntityDetailPage
               space={space}

@@ -2,8 +2,14 @@ import type { DbColumnSpec, DbTableSpec } from "../components/shared/DatabaseSch
 import { buildRichEndpoints, type RichEndpointSpec } from "../components/shared/ApiReferenceView";
 import type { LoadedComponent, LoadedSystem, ScannedSurface, SpacePayload, StoreFile } from "../types";
 
+const scannedSurfacesCache = new WeakMap<SpacePayload, ScannedSurface[]>();
+
 export function getAllScannedSurfaces(space: SpacePayload): ScannedSurface[] {
-  return Object.values(space.evidence ?? {}).flatMap((ev) => ev.inventory?.surfaces ?? []);
+  const cached = scannedSurfacesCache.get(space);
+  if (cached) return cached;
+  const result = Object.values(space.evidence ?? {}).flatMap((ev) => ev.inventory?.surfaces ?? []);
+  scannedSurfacesCache.set(space, result);
+  return result;
 }
 
 export function getComponentHome(sys: LoadedSystem, comp: LoadedComponent): { repo: string; path?: string } | null {

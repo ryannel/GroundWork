@@ -1,4 +1,3 @@
-import ELK from "elkjs/lib/elk.bundled.js";
 import { buildPrototypeUrl, IS_STATIC_DEMO } from "../api";
 import {
   ArrowRight,
@@ -27,9 +26,8 @@ import { ProgramBoard } from "./ProgramBoard";
 import { EntityLink } from "./shared/EntityLink";
 import { InteractiveViewport, type ContentBounds } from "./shared/InteractiveViewport";
 import { ScreenWireframeCard } from "./shared/ScreensExplorer";
+import { getSharedElk } from "../utils/elkWorker";
 import { SystemMapCanvas } from "./SystemMapCanvas";
-
-const elk = new ELK();
 
 interface Props {
   space: SpacePayload;
@@ -78,7 +76,7 @@ function ExecutionDag({
       children: plan.execution.work_items.map((w) => ({ id: w.id, width: 280, height: 118 })),
       edges: elkEdges,
     };
-    elk.layout(graph as never).then((res) => {
+    getSharedElk().layout(graph as never).then((res) => {
       setNodes(
         ((res.children ?? []) as Array<{ id: string; x?: number; y?: number; width?: number; height?: number }>).map((n) => ({
           id: n.id,
