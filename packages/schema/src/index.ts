@@ -37,6 +37,7 @@ import {
   capabilityDesignFileSchema,
   capabilityFileSchema,
   capabilityProofFileSchema,
+  capabilityRevisionFileSchema,
   capabilityTopologyFileSchema,
   changeRequestFileSchema,
   initiativeFileSchema,
@@ -117,6 +118,7 @@ export const validateCapabilityDataFile = makeValidator(ajv.compile(capabilityDa
 export const validateCapabilityTopologyFile = makeValidator(ajv.compile(capabilityTopologyFileSchema));
 export const validateCapabilityDeliveryFile = makeValidator(ajv.compile(capabilityDeliveryFileSchema));
 export const validateCapabilityProofFile = makeValidator(ajv.compile(capabilityProofFileSchema));
+export const validateCapabilityRevisionFile = makeValidator(ajv.compile(capabilityRevisionFileSchema));
 export const validateChangeRequestFile = makeValidator(ajv.compile(changeRequestFileSchema));
 
 export type * from "./map-view.js";

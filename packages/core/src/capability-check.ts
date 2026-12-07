@@ -4,10 +4,17 @@ import type {
   CapabilityChangeKind,
   CapabilityChangeSpec,
   CapabilityDataFile,
+  CapabilityRevisionStatus,
   DomainConceptSpec,
   InMotionProjectionSpec,
 } from "@groundwork/schema";
-import type { LoadedCapability, LoadedInitiative, SpaceModel } from "./model.js";
+import type {
+  LoadedCapability,
+  LoadedCapabilityRevision,
+  LoadedCapabilitySnapshot,
+  LoadedInitiative,
+  SpaceModel,
+} from "./model.js";
 
 // ── Types ───────────────────────────────────────────────────────────────────
 
@@ -69,14 +76,38 @@ export interface AmendmentSummary {
 export interface CapabilityEvaluationReport {
   readonly capability_id: string;
   readonly slug: string;
-  readonly disposition: LoadedCapability["manifest"]["approach"]["disposition"];
-  readonly posture: LoadedCapability["manifest"]["posture"];
+  readonly disposition: LoadedCapabilitySnapshot["manifest"]["approach"]["disposition"];
+  readonly posture: LoadedCapabilitySnapshot["manifest"]["posture"];
   readonly passed: boolean;
   readonly errors: readonly CapabilityFinding[];
   readonly warnings: readonly CapabilityFinding[];
   readonly projections: readonly ProjectionBoundaryResult[];
   readonly change_readiness: readonly ChangeReadiness[];
   readonly amendment_summary: AmendmentSummary;
+}
+
+export interface CapabilityRevisionEvaluationReport extends CapabilityEvaluationReport {
+  readonly revision_id: string;
+  readonly status: CapabilityRevisionStatus;
+  readonly base_rev_id: string;
+  readonly is_stale: boolean;
+  readonly validation_tier: "full" | "metadata_only";
+}
+
+export interface InReviewRevisionRef {
+  readonly capability_id: string;
+  readonly capability_slug: string;
+  readonly revision_id: string;
+  readonly summary: string;
+  readonly author: string;
+  readonly is_stale: boolean;
+  readonly issue?: string;
+  readonly propose_pr?: string;
+}
+
+export interface InReviewRevisionsSummary {
+  readonly in_review_count: number;
+  readonly in_review_revisions: readonly InReviewRevisionRef[];
 }
 
 export interface InitiativeEvaluationReport {
@@ -193,7 +224,7 @@ function isProjectionBroaderThanField(
 }
 
 export function checkProjectionBoundaries(
-  capability: LoadedCapability,
+  capability: LoadedCapabilitySnapshot,
 ): readonly ProjectionBoundaryResult[] {
   const data: CapabilityDataFile | undefined = capability.data;
   if (!data?.in_motion || data.in_motion.length === 0) return [];
@@ -253,7 +284,7 @@ export function checkProjectionBoundaries(
 
 // ── Amendments Summary ──────────────────────────────────────────────────────
 
-export function summarizeAmendments(capability: LoadedCapability): AmendmentSummary {
+export function summarizeAmendments(capability: LoadedCapabilitySnapshot): AmendmentSummary {
   const amendments = capability.manifest.amendments ?? [];
   if (amendments.length === 0) {
     return { latest_rev: 0, count: 0, affects_index: {} };
@@ -320,7 +351,7 @@ function detectChangeCycles(changes: readonly CapabilityChangeSpec[]): Set<strin
 
 export function computeChangeReadiness(
   _model: SpaceModel,
-  capability: LoadedCapability,
+  capability: LoadedCapabilitySnapshot,
 ): readonly ChangeReadiness[] {
   const changes = capability.delivery?.changes ?? [];
   if (changes.length === 0) return [];
@@ -436,7 +467,7 @@ const KNOWN_WALKTHROUGH_PREFIXES = [
   "external:",
 ] as const;
 
-function collectKnownEntityIds(model: SpaceModel, capability?: LoadedCapability): Set<string> {
+function collectKnownEntityIds(model: SpaceModel, capability?: LoadedCapabilitySnapshot): Set<string> {
   const ids = new Set<string>();
   for (const sys of model.systems) {
     ids.add(sys.id);
@@ -521,18 +552,22 @@ function checkPlainEnglishThen(
 
 export function evaluateCapability(
   model: SpaceModel,
-  capability: LoadedCapability,
+  capability: LoadedCapabilitySnapshot,
 ): CapabilityEvaluationReport {
   const errors: CapabilityFinding[] = [];
   const warnings: CapabilityFinding[] = [];
   const disposition = capability.manifest.approach.disposition;
   const posture = capability.manifest.posture;
 
-  // 0. Schema / load problems belonging to this capability directory
+  // 0. Schema / load problems belonging to this capability directory (excluding nested revisions/)
   const capRoot = path.resolve(capability.dir);
+  const revisionsPrefix = path.join(capRoot, "revisions") + path.sep;
   for (const prob of model.problems) {
     if (!prob.file) continue;
     const resolvedProbFile = path.resolve(model.root_dir, prob.file);
+    if (resolvedProbFile.startsWith(revisionsPrefix) || resolvedProbFile === path.join(capRoot, "revisions")) {
+      continue;
+    }
     if (resolvedProbFile === capRoot || resolvedProbFile.startsWith(capRoot + path.sep)) {
       const finding: CapabilityFinding = {
         severity: prob.severity,
@@ -894,6 +929,194 @@ export function evaluateCapability(
   };
 }
 
+// ── Tiered Capability Revision Evaluation ───────────────────────────────────
+
+/**
+ * Evaluates a single capability revision using tiered validation:
+ * - `in_review`: full `evaluateCapability()` on the revision snapshot + revision metadata & staleness checks.
+ * - `rejected` / `superseded` / `accepted`: validates `revision.yaml` metadata & required fields only
+ *   (does NOT run live Space entity checks against historical snapshots).
+ */
+export function evaluateCapabilityRevision(
+  model: SpaceModel,
+  capability: LoadedCapability,
+  revision: LoadedCapabilityRevision,
+): CapabilityRevisionEvaluationReport {
+  const revDir = path.resolve(revision.dir);
+  const revMetaPath = path.join(revDir, "revision.yaml");
+  const isStale = revision.meta.status === "in_review" && revision.meta.base_tree_sha256 !== capability.tree_sha256;
+
+  if (revision.meta.status !== "in_review") {
+    const errors: CapabilityFinding[] = [];
+    const warnings: CapabilityFinding[] = [];
+
+    for (const prob of model.problems) {
+      if (!prob.file) continue;
+      const resolvedProbFile = path.resolve(model.root_dir, prob.file);
+      if (resolvedProbFile === revMetaPath) {
+        const finding: CapabilityFinding = {
+          severity: prob.severity,
+          code: prob.code,
+          entity_id: prob.entity_id ?? capability.id,
+          message: `${prob.file}: ${prob.message}`,
+        };
+        if (prob.severity === "error") errors.push(finding);
+        else warnings.push(finding);
+      }
+    }
+
+    if (revision.meta.status === "rejected" && !revision.meta.decision_note?.trim()) {
+      errors.push({
+        severity: "error",
+        code: "missing_rejection_note",
+        entity_id: revision.meta.id,
+        message: `Rejected revision '${revision.meta.id}' on '${capability.id}' must include a non-empty decision_note.`,
+      });
+    }
+
+    return {
+      capability_id: capability.id,
+      slug: capability.slug,
+      disposition: revision.snapshot.manifest.approach.disposition,
+      posture: revision.snapshot.manifest.posture,
+      revision_id: revision.meta.id,
+      status: revision.meta.status,
+      base_rev_id: revision.meta.base_rev_id,
+      is_stale: false,
+      validation_tier: "metadata_only",
+      passed: errors.length === 0,
+      errors,
+      warnings,
+      projections: [],
+      change_readiness: [],
+      amendment_summary: summarizeAmendments(revision.snapshot),
+    };
+  }
+
+  // Full evaluation for in_review revisions
+  const baseReport = evaluateCapability(model, revision.snapshot);
+  const errors = [...baseReport.errors];
+  const warnings = [...baseReport.warnings];
+
+  // Validate base_rev_id references a known revision or "initial"
+  const knownBaseIds = new Set<string>(["initial"]);
+  if (capability.manifest.revision?.id) {
+    knownBaseIds.add(capability.manifest.revision.id);
+  }
+  for (const r of capability.revisions) {
+    if (r.meta.id !== revision.meta.id) {
+      knownBaseIds.add(r.meta.id);
+    }
+  }
+  if (!revision.meta.base_rev_id?.trim() || !knownBaseIds.has(revision.meta.base_rev_id)) {
+    errors.push({
+      severity: "error",
+      code: "invalid_base_rev_id",
+      entity_id: revision.meta.id,
+      message: `Revision '${revision.meta.id}' references unknown base_rev_id '${revision.meta.base_rev_id}'. Expected 'initial', current root revision, or an archived revision ID.`,
+    });
+  }
+
+  if (isStale) {
+    warnings.push({
+      severity: "warning",
+      code: "stale_revision_base",
+      entity_id: revision.meta.id,
+      message: `Revision '${revision.meta.id}' is stale: base_tree_sha256 (${revision.meta.base_tree_sha256.slice(0, 12)}) does not match current accepted root (${capability.tree_sha256.slice(0, 12)}). Rebase before accepting.`,
+    });
+  }
+
+  return {
+    ...baseReport,
+    revision_id: revision.meta.id,
+    status: revision.meta.status,
+    base_rev_id: revision.meta.base_rev_id,
+    is_stale: isStale,
+    validation_tier: "full",
+    passed: errors.length === 0,
+    errors,
+    warnings,
+  };
+}
+
+/**
+ * Checks a list of changed workspace-relative file paths (e.g. from a PR diff) for
+ * unintended edits to an accepted capability root while proposing an `in_review` revision
+ * of that same capability.
+ */
+export function checkUnintendedRootEditsDuringProposal(
+  changedFiles: readonly string[],
+): readonly CapabilityFinding[] {
+  const revEditedSlugs = new Map<string, Set<string>>();
+  const rootEditedFiles = new Map<string, string[]>();
+
+  for (const rawFile of changedFiles) {
+    const norm = rawFile.split(path.sep).join("/").replace(/^\.\//, "");
+    const revMatch = norm.match(/(?:^|\/)capabilities\/([^/]+)\/revisions\/([^/]+)\//);
+    if (revMatch) {
+      const slug = revMatch[1]!;
+      const revSlug = revMatch[2]!;
+      const set = revEditedSlugs.get(slug) ?? new Set<string>();
+      set.add(revSlug);
+      revEditedSlugs.set(slug, set);
+      continue;
+    }
+    const rootMatch = norm.match(/(?:^|\/)capabilities\/([^/]+)\/(.+)$/);
+    if (rootMatch) {
+      const slug = rootMatch[1]!;
+      const rel = rootMatch[2]!;
+      if (rel.startsWith("revisions/") || rel.startsWith("reviews/")) continue;
+      const list = rootEditedFiles.get(slug) ?? [];
+      list.push(norm);
+      rootEditedFiles.set(slug, list);
+    }
+  }
+
+  const findings: CapabilityFinding[] = [];
+  for (const [slug, revSlugs] of revEditedSlugs.entries()) {
+    const rootFiles = rootEditedFiles.get(slug);
+    if (rootFiles && rootFiles.length > 0) {
+      findings.push({
+        severity: "error",
+        code: "unintended_root_edit_during_proposal",
+        entity_id: `capability:${slug}`,
+        message: `Capability '${slug}' has both revision edits (${[...revSlugs].join(", ")}) and accepted root edits (${rootFiles.join(", ")}). Proposing a revision must not modify the accepted root directly.`,
+      });
+    }
+  }
+  return findings;
+}
+
+/**
+ * Summarizes all `in_review` capability revisions across a Space (or for a single capability).
+ */
+export function summarizeInReviewRevisions(
+  model: SpaceModel,
+  capabilitySlug?: string,
+): InReviewRevisionsSummary {
+  const refs: InReviewRevisionRef[] = [];
+  for (const cap of model.capabilities) {
+    if (capabilitySlug && cap.slug !== capabilitySlug) continue;
+    for (const rev of cap.revisions) {
+      if (rev.meta.status !== "in_review") continue;
+      refs.push({
+        capability_id: cap.id,
+        capability_slug: cap.slug,
+        revision_id: rev.meta.id,
+        summary: rev.meta.summary,
+        author: rev.meta.author,
+        is_stale: rev.is_stale,
+        ...(rev.meta.issue ? { issue: rev.meta.issue } : {}),
+        ...(rev.meta.propose_pr ? { propose_pr: rev.meta.propose_pr } : {}),
+      });
+    }
+  }
+  return {
+    in_review_count: refs.length,
+    in_review_revisions: refs,
+  };
+}
+
 // ── Initiative Evaluation ───────────────────────────────────────────────────
 
 export function evaluateInitiative(
@@ -1083,7 +1306,7 @@ function contractTestReferencesTopic(
 }
 
 export function computeCapabilityCoverage(
-  capability: LoadedCapability,
+  capability: LoadedCapabilitySnapshot,
 ): CapabilityCoveragePayload {
   const serviceTests = capability.proof?.service_tests ?? [];
   const contractTests = capability.proof?.contract_tests ?? [];

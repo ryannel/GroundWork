@@ -8,6 +8,7 @@ import {
   validateCapabilityDesignFile,
   validateCapabilityFile,
   validateCapabilityProofFile,
+  validateCapabilityRevisionFile,
   validateCapabilityTopologyFile,
   validateChangeRequestFile,
   validateCiteAnchors,
@@ -41,6 +42,7 @@ import {
   type CapabilityDesignFile,
   type CapabilityFile,
   type CapabilityProofFile,
+  type CapabilityRevisionFile,
   type CapabilityTopologyFile,
   type ChangeRequestFile,
   type CiteAnchorsFile,
@@ -75,9 +77,12 @@ import {
   type TopicFile,
   type WalkthroughsFile,
 } from "@groundwork/schema";
+import { computeCapabilityTreeSha256 } from "./capability-tree-hash.js";
 import { defaultFileCache, type IncrementalFileCache } from "./file-cache.js";
 import type {
   LoadedCapability,
+  LoadedCapabilityRevision,
+  LoadedCapabilitySnapshot,
   LoadedComponent,
   LoadedExternal,
   LoadedInitiative,
@@ -710,25 +715,29 @@ function loadInitiativesDir(
   return initiatives;
 }
 
-function loadCapabilitiesDir(
-  capabilitiesDir: string,
+export function loadCapabilitySnapshot(
+  dir: string,
+  slug: string,
+  expectedCapId: string | undefined,
   cache: IncrementalFileCache,
   problems: SpaceProblem[],
-): LoadedCapability[] {
-  const capabilities: LoadedCapability[] = [];
-  for (const slug of listSubdirs(capabilitiesDir)) {
-    const dir = path.join(capabilitiesDir, slug);
-    const manifestPath = path.join(dir, "capability.yaml");
-    const rawManifest = cache.readYaml<CapabilityFile>(manifestPath);
-    if (!rawManifest) {
+  options: { readonly validateSchema?: boolean } = {},
+): LoadedCapabilitySnapshot | undefined {
+  const shouldValidate = options.validateSchema !== false;
+  const manifestPath = path.join(dir, "capability.yaml");
+  const rawManifest = cache.readYaml<CapabilityFile>(manifestPath);
+  if (!rawManifest) {
+    if (shouldValidate) {
       problems.push({
         severity: "error",
         code: "missing_capability_yaml",
         file: manifestPath,
         message: `Capability directory ${slug} is missing capability.yaml`,
       });
-      continue;
     }
+    return undefined;
+  }
+  if (shouldValidate) {
     const mRes = validateCapabilityFile(rawManifest);
     if (!mRes.valid) {
       problems.push({
@@ -738,12 +747,23 @@ function loadCapabilitiesDir(
         message: mRes.errors.join("; "),
       });
     }
-    const capId = qualifyId("capability", rawManifest.id);
+  }
+  const capId = qualifyId("capability", rawManifest.id);
+  if (expectedCapId && capId !== expectedCapId) {
+    problems.push({
+      severity: "error",
+      code: "mismatch_revision_capability_id",
+      file: manifestPath,
+      entity_id: capId,
+      message: `Revision capability.yaml declares id '${capId}' which does not match parent capability '${expectedCapId}'.`,
+    });
+  }
 
-    // Optional walkthroughs.yaml with fallback to inline manifest.walkthroughs
-    const wtPath = path.join(dir, "walkthroughs.yaml");
-    let walkthroughs = cache.readYaml<WalkthroughsFile>(wtPath);
-    if (walkthroughs) {
+  // Optional walkthroughs.yaml with fallback to inline manifest.walkthroughs
+  const wtPath = path.join(dir, "walkthroughs.yaml");
+  let walkthroughs = cache.readYaml<WalkthroughsFile>(wtPath);
+  if (walkthroughs) {
+    if (shouldValidate) {
       const wRes = validateWalkthroughsFile(walkthroughs);
       if (!wRes.valid) {
         problems.push({
@@ -753,90 +773,119 @@ function loadCapabilitiesDir(
           message: wRes.errors.join("; "),
         });
       }
-    } else if (rawManifest.walkthroughs && rawManifest.walkthroughs.length > 0) {
-      walkthroughs = {
-        schema_version: 2,
-        capability: capId,
-        walkthroughs: rawManifest.walkthroughs,
-      };
     }
+  } else if (rawManifest.walkthroughs && rawManifest.walkthroughs.length > 0) {
+    walkthroughs = {
+      schema_version: 2,
+      capability: capId,
+      walkthroughs: rawManifest.walkthroughs,
+    };
+  }
 
-    // Optional design/design.yaml
-    const designPath = path.join(dir, "design", "design.yaml");
-    const design = cache.readYaml<CapabilityDesignFile>(designPath);
-    if (design) {
-      const dRes = validateCapabilityDesignFile(design);
-      if (!dRes.valid) {
-        problems.push({
-          severity: "error",
-          code: "invalid_capability_design",
-          file: designPath,
-          message: dRes.errors.join("; "),
-        });
-      }
+  // Optional design/design.yaml
+  const designPath = path.join(dir, "design", "design.yaml");
+  const design = cache.readYaml<CapabilityDesignFile>(designPath);
+  if (design && shouldValidate) {
+    const dRes = validateCapabilityDesignFile(design);
+    if (!dRes.valid) {
+      problems.push({
+        severity: "error",
+        code: "invalid_capability_design",
+        file: designPath,
+        message: dRes.errors.join("; "),
+      });
     }
+  }
 
-    // Optional system/data.yaml
-    const dataPath = path.join(dir, "system", "data.yaml");
-    const data = cache.readYaml<CapabilityDataFile>(dataPath);
-    if (data) {
-      const dataRes = validateCapabilityDataFile(data);
-      if (!dataRes.valid) {
-        problems.push({
-          severity: "error",
-          code: "invalid_capability_data",
-          file: dataPath,
-          message: dataRes.errors.join("; "),
-        });
-      }
+  // Optional system/data.yaml
+  const dataPath = path.join(dir, "system", "data.yaml");
+  const data = cache.readYaml<CapabilityDataFile>(dataPath);
+  if (data && shouldValidate) {
+    const dataRes = validateCapabilityDataFile(data);
+    if (!dataRes.valid) {
+      problems.push({
+        severity: "error",
+        code: "invalid_capability_data",
+        file: dataPath,
+        message: dataRes.errors.join("; "),
+      });
     }
+  }
 
-    // Optional system/topology.yaml
-    const topologyPath = path.join(dir, "system", "topology.yaml");
-    const topology = cache.readYaml<CapabilityTopologyFile>(topologyPath);
-    if (topology) {
-      const tRes = validateCapabilityTopologyFile(topology);
-      if (!tRes.valid) {
-        problems.push({
-          severity: "error",
-          code: "invalid_capability_topology",
-          file: topologyPath,
-          message: tRes.errors.join("; "),
-        });
-      }
+  // Optional system/topology.yaml
+  const topologyPath = path.join(dir, "system", "topology.yaml");
+  const topology = cache.readYaml<CapabilityTopologyFile>(topologyPath);
+  if (topology && shouldValidate) {
+    const tRes = validateCapabilityTopologyFile(topology);
+    if (!tRes.valid) {
+      problems.push({
+        severity: "error",
+        code: "invalid_capability_topology",
+        file: topologyPath,
+        message: tRes.errors.join("; "),
+      });
     }
+  }
 
-    // Optional delivery/delivery.yaml
-    const deliveryPath = path.join(dir, "delivery", "delivery.yaml");
-    const delivery = cache.readYaml<CapabilityDeliveryFile>(deliveryPath);
-    if (delivery) {
-      const delRes = validateCapabilityDeliveryFile(delivery);
-      if (!delRes.valid) {
-        problems.push({
-          severity: "error",
-          code: "invalid_capability_delivery",
-          file: deliveryPath,
-          message: delRes.errors.join("; "),
-        });
-      }
+  // Optional delivery/delivery.yaml
+  const deliveryPath = path.join(dir, "delivery", "delivery.yaml");
+  const delivery = cache.readYaml<CapabilityDeliveryFile>(deliveryPath);
+  if (delivery && shouldValidate) {
+    const delRes = validateCapabilityDeliveryFile(delivery);
+    if (!delRes.valid) {
+      problems.push({
+        severity: "error",
+        code: "invalid_capability_delivery",
+        file: deliveryPath,
+        message: delRes.errors.join("; "),
+      });
     }
+  }
 
-    // Optional proof/proof.yaml
-    const proofPath = path.join(dir, "proof", "proof.yaml");
-    const proof = cache.readYaml<CapabilityProofFile>(proofPath);
-    if (proof) {
-      const pRes = validateCapabilityProofFile(proof);
-      if (!pRes.valid) {
-        problems.push({
-          severity: "error",
-          code: "invalid_capability_proof",
-          file: proofPath,
-          message: pRes.errors.join("; "),
-        });
-      }
+  // Optional proof/proof.yaml
+  const proofPath = path.join(dir, "proof", "proof.yaml");
+  const proof = cache.readYaml<CapabilityProofFile>(proofPath);
+  if (proof && shouldValidate) {
+    const pRes = validateCapabilityProofFile(proof);
+    if (!pRes.valid) {
+      problems.push({
+        severity: "error",
+        code: "invalid_capability_proof",
+        file: proofPath,
+        message: pRes.errors.join("; "),
+      });
     }
+  }
 
-    // Optional reviews/*.yaml (notes & change requests)
+  return {
+    id: capId,
+    slug,
+    dir,
+    manifest: { ...rawManifest, id: capId },
+    ...(walkthroughs ? { walkthroughs } : {}),
+    ...(design ? { design } : {}),
+    ...(data ? { data } : {}),
+    ...(topology ? { topology } : {}),
+    ...(delivery ? { delivery } : {}),
+    ...(proof ? { proof } : {}),
+  };
+}
+
+function loadCapabilitiesDir(
+  capabilitiesDir: string,
+  cache: IncrementalFileCache,
+  problems: SpaceProblem[],
+): LoadedCapability[] {
+  const capabilities: LoadedCapability[] = [];
+  for (const slug of listSubdirs(capabilitiesDir)) {
+    const dir = path.join(capabilitiesDir, slug);
+    const rootSnapshot = loadCapabilitySnapshot(dir, slug, undefined, cache, problems);
+    if (!rootSnapshot) continue;
+
+    const capId = rootSnapshot.id;
+    const rootTreeSha = computeCapabilityTreeSha256(dir);
+
+    // Optional legacy reviews/*.yaml (read-only on root only; never loaded inside revisions/*/)
     const reviews: ChangeRequestFile[] = [];
     const reviewsDir = path.join(dir, "reviews");
     for (const rf of listYamlFiles(reviewsDir)) {
@@ -855,18 +904,68 @@ function loadCapabilitiesDir(
       reviews.push(rawRev);
     }
 
+    // Optional revisions/<rev-slug>/
+    const revisions: LoadedCapabilityRevision[] = [];
+    const revisionsDir = path.join(dir, "revisions");
+    for (const revSlug of listSubdirs(revisionsDir)) {
+      const revDir = path.join(revisionsDir, revSlug);
+      const revMetaPath = path.join(revDir, "revision.yaml");
+      const rawMeta = cache.readYaml<CapabilityRevisionFile>(revMetaPath);
+      if (!rawMeta) {
+        problems.push({
+          severity: "error",
+          code: "missing_revision_yaml",
+          file: revMetaPath,
+          entity_id: capId,
+          message: `Revision directory '${revSlug}' under '${slug}' is missing revision.yaml`,
+        });
+        continue;
+      }
+      const metaRes = validateCapabilityRevisionFile(rawMeta);
+      if (!metaRes.valid) {
+        problems.push({
+          severity: "error",
+          code: "invalid_revision_yaml",
+          file: revMetaPath,
+          entity_id: capId,
+          message: metaRes.errors.join("; "),
+        });
+      }
+      if (rawMeta.capability && qualifyId("capability", rawMeta.capability) !== capId) {
+        problems.push({
+          severity: "error",
+          code: "mismatch_revision_capability_id",
+          file: revMetaPath,
+          entity_id: capId,
+          message: `Revision '${revSlug}' revision.yaml declares capability '${rawMeta.capability}' which does not match '${capId}'.`,
+        });
+      }
+
+      const isArchived = rawMeta.status === "superseded" || rawMeta.status === "rejected";
+      const revSnapshot = loadCapabilitySnapshot(revDir, slug, capId, cache, problems, {
+        validateSchema: !isArchived,
+      });
+      if (!revSnapshot) continue;
+
+      const revTreeSha = computeCapabilityTreeSha256(revDir);
+      const isStale = rawMeta.status === "in_review" && rawMeta.base_tree_sha256 !== rootTreeSha;
+      revisions.push({
+        meta: {
+          ...rawMeta,
+          capability: qualifyId("capability", rawMeta.capability),
+        },
+        snapshot: revSnapshot,
+        dir: revDir,
+        tree_sha256: revTreeSha,
+        is_stale: isStale,
+      });
+    }
+
     capabilities.push({
-      id: capId,
-      slug,
-      dir,
-      manifest: { ...rawManifest, id: capId },
-      ...(walkthroughs ? { walkthroughs } : {}),
-      ...(design ? { design } : {}),
-      ...(data ? { data } : {}),
-      ...(topology ? { topology } : {}),
-      ...(delivery ? { delivery } : {}),
-      ...(proof ? { proof } : {}),
+      ...rootSnapshot,
       reviews,
+      tree_sha256: rootTreeSha,
+      revisions,
     });
   }
   return capabilities;

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isArchivedCapabilityRevisionDir } from "./capability-tree-hash.js";
 
 export interface IdMoveFileChange {
   readonly file: string;
@@ -24,6 +25,7 @@ function collectTextFiles(rootDir: string): string[] {
       if (SKIP_DIRS.has(entry.name)) continue;
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
+        if (isArchivedCapabilityRevisionDir(full)) continue;
         walk(full);
       } else if (entry.isFile() && REWRITE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) {
         out.push(full);

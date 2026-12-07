@@ -5,6 +5,8 @@ description: Turn a product or engineering brief (greenfield or brownfield) into
 
 # GroundWork Initiatives & Capabilities (v2)
 
+> **Routing:** Use `groundwork-plan` for **brand-new Capabilities** (`capability init`) or initial greenfield shaping. To **revise, amend, rebase, accept, reject, or address review feedback on an existing Capability**, use `groundwork-amend-capability` instead.
+
 Use this skill as the **primary planning workflow** whenever designing a new feature, product milestone, or architectural change on top of a GroundWork Space. (Legacy `plans/` v1 commands remain supported for older workspaces, but all new work should use **Initiatives & Capabilities v2**.)
 
 ## Workflow

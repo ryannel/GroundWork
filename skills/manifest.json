@@ -39,8 +39,14 @@
     },
     {
       "name": "groundwork-plan",
-      "description": "Turn a project brief (greenfield or brownfield/hybrid) into a structured GroundWork 4-Pillar Plan (Scope & ADRs, Architecture, Design, Execution, Proof), validate it, align visually in Plan Studio, and export to GitHub Issues, Orchestrate, or direct execution.",
+      "description": "Turn a product or engineering brief (greenfield or brownfield) into a structured GroundWork v2 Initiative & Capability spec (Brief, Walkthroughs, Consumer Experience, Systems & Data, Delivery & Rollout, Proof), validate it with capability check, align visually in Capabilities Studio, and deliver cleanly.",
       "path": "skills/groundwork-plan/SKILL.md",
+      "version": "2.0.0"
+    },
+    {
+      "name": "groundwork-amend-capability",
+      "description": "Amend, revise, propose a new Revision, address review feedback, rebase, accept, or reject an existing GroundWork Capability. Use whenever modifying an existing Capability spec rather than creating a brand-new one.",
+      "path": "skills/groundwork-amend-capability/SKILL.md",
       "version": "1.0.0"
     }
   ]

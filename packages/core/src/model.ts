@@ -5,6 +5,7 @@ import type {
   CapabilityDesignFile,
   CapabilityFile,
   CapabilityProofFile,
+  CapabilityRevisionFile,
   CapabilityTopologyFile,
   ChangeRequestFile,
   CiteAnchorsFile,
@@ -121,7 +122,7 @@ export interface LoadedInitiative {
   readonly manifest: InitiativeFile;
 }
 
-export interface LoadedCapability {
+export interface LoadedCapabilitySnapshot {
   readonly id: string; // canonical: capability:<slug>
   readonly slug: string;
   readonly dir: string;
@@ -132,7 +133,20 @@ export interface LoadedCapability {
   readonly topology?: CapabilityTopologyFile;
   readonly delivery?: CapabilityDeliveryFile;
   readonly proof?: CapabilityProofFile;
+}
+
+export interface LoadedCapabilityRevision {
+  readonly meta: CapabilityRevisionFile;
+  readonly snapshot: LoadedCapabilitySnapshot;
+  readonly dir: string;
+  readonly tree_sha256: string;
+  readonly is_stale: boolean;
+}
+
+export interface LoadedCapability extends LoadedCapabilitySnapshot {
   readonly reviews: readonly ChangeRequestFile[];
+  readonly tree_sha256: string;
+  readonly revisions: readonly LoadedCapabilityRevision[];
 }
 
 export interface SpaceModel {

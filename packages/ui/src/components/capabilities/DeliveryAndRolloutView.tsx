@@ -20,6 +20,7 @@ import { useEffect, useMemo, useState } from "react";
 import type { EntityNavOptions } from "../../router";
 import type {
   CapabilityChangeSpec,
+  CapabilitySemanticDiff,
   ChangeBlockerPayload,
   LoadedCapabilityPayload,
   ProductionRolloutStep,
@@ -28,10 +29,13 @@ import type {
 import { EntityKindIcon, EntityLink } from "../shared/EntityLink";
 import "./delivery-proof.css";
 import { humanizeId, renderInlineText, resolveEntityMeta } from "./humanize";
+import { RevDeltaPill, RevTabSummaryStrip, RevWasNow } from "./RevisionDiffChrome";
 
 export interface DeliveryAndRolloutViewProps {
   readonly space: SpacePayload;
   readonly capability: LoadedCapabilityPayload;
+  readonly revDiff?: CapabilitySemanticDiff;
+  readonly revAgainstLabel?: string;
   readonly onOpenEntity: (entityId: string, navOptions?: EntityNavOptions) => void;
   readonly onNavigateTab: (tab: string) => void;
 }
@@ -173,12 +177,32 @@ function cardAccentKind(chg: CapabilityChangeSpec, wave: number, isDb: boolean):
 export function DeliveryAndRolloutView({
   space,
   capability,
+  revDiff,
+  revAgainstLabel,
   onOpenEntity,
   onNavigateTab,
 }: DeliveryAndRolloutViewProps): React.JSX.Element {
   const delivery = capability.delivery;
   const changes = delivery?.changes ?? [];
   const milestones = delivery?.milestones ?? [];
+
+  const delDiff = revDiff?.delivery;
+  const changeDeltaById = useMemo(
+    () => new Map((delDiff?.changes ?? []).map((c) => [c.id, c])),
+    [delDiff],
+  );
+  const removedChanges = useMemo(
+    () => (delDiff?.changes ?? []).filter((c) => c.kind === "removed"),
+    [delDiff],
+  );
+  const rolloutDeltaByStep = useMemo(
+    () => new Map((delDiff?.production_rollout ?? []).map((r) => [r.step, r])),
+    [delDiff],
+  );
+  const removedRolloutSteps = useMemo(
+    () => (delDiff?.production_rollout ?? []).filter((r) => r.kind === "removed"),
+    [delDiff],
+  );
 
   const [activeView, setActiveView] = useState<ViewTab>("board");
   const [columnMode, setColumnMode] = useState<ColumnMode>("waves");
@@ -613,6 +637,7 @@ export function DeliveryAndRolloutView({
 
   return (
     <div className="dp-shell">
+      <RevTabSummaryStrip tab="delivery" diff={revDiff} againstLabel={revAgainstLabel} />
       {/* 1. Top Unblocking & Sequencing Strategy Callout */}
       <section className="dp-strategy-banner">
         <div className="dp-strategy-top">
@@ -888,9 +913,11 @@ export function DeliveryAndRolloutView({
                                   );
                                   const hasConflict = (graph.conflictIds.get(chg.id)?.length ?? 0) > 0;
 
+                                  const chgDelta = changeDeltaById.get(chg.id);
                                   const cardClasses = [
                                     "dp-step-card",
                                     `accent-${accent}`,
+                                    chgDelta ? "rev-delta-card" : "",
                                     isSelected || isPinned ? "selected" : "",
                                     isUp ? "upstream" : "",
                                     isDown ? "downstream" : "",
@@ -923,6 +950,7 @@ export function DeliveryAndRolloutView({
                                           {isBlocked ? "Needs Decision" : isWave0Ready ? "Ready (Wave 0)" : `After Wave ${Math.max(0, waveIdx - 1)}`}
                                         </span>
                                         <div className="dp-tag-group">
+                                          {chgDelta && <RevDeltaPill kind={chgDelta.kind} />}
                                           {isUp && <span className="dp-pill rose">Depends On</span>}
                                           {isDown && <span className="dp-pill emerald">Unblocks</span>}
                                           {isCritical && !isUp && !isDown && (
@@ -930,6 +958,26 @@ export function DeliveryAndRolloutView({
                                           )}
                                         </div>
                                       </div>
+
+                                      {chgDelta && (chgDelta.wave_from !== undefined || chgDelta.migration_changed || chgDelta.rollout_changed || (chgDelta.depends_on_added?.length ?? 0) > 0 || (chgDelta.depends_on_removed?.length ?? 0) > 0) && (
+                                        <div style={{ display: "flex", gap: 4, flexWrap: "wrap", marginTop: 4 }}>
+                                          {chgDelta.wave_from !== undefined && chgDelta.wave_to !== undefined && (
+                                            <RevWasNow label="Wave" from={chgDelta.wave_from} to={chgDelta.wave_to} />
+                                          )}
+                                          {chgDelta.migration_changed && (
+                                            <span className="rev-was-now">Migration Δ</span>
+                                          )}
+                                          {chgDelta.rollout_changed && (
+                                            <span className="rev-was-now">Rollout / Flag Δ</span>
+                                          )}
+                                          {chgDelta.depends_on_added && chgDelta.depends_on_added.length > 0 && (
+                                            <span className="rev-was-now">+dep: {chgDelta.depends_on_added.map(humanizeId).join(", ")}</span>
+                                          )}
+                                          {chgDelta.depends_on_removed && chgDelta.depends_on_removed.length > 0 && (
+                                            <span className="rev-was-now">-dep: {chgDelta.depends_on_removed.map(humanizeId).join(", ")}</span>
+                                          )}
+                                        </div>
+                                      )}
 
                                       <div className="dp-card-title">
                                         {renderInlineText(cleanPlainTitle(chg.title, lane.name))}
@@ -1036,6 +1084,29 @@ export function DeliveryAndRolloutView({
               )}
             </div>
           </div>
+
+          {removedChanges.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8, marginTop: 12 }}>
+              <div style={{ fontSize: 11.5, fontWeight: 700, color: "var(--rev-violet-ink)", textTransform: "uppercase", letterSpacing: "0.04em" }}>
+                Removed in this Revision ({removedChanges.length})
+              </div>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))", gap: 10 }}>
+                {removedChanges.map((rc) => (
+                  <div key={`rm-chg-${rc.id}`} className="dp-step-card rev-delta-ghost" style={{ cursor: "default" }}>
+                    <div className="dp-card-tags">
+                      <RevDeltaPill kind="removed" />
+                      {rc.wave_from !== undefined && (
+                        <span className="badge" style={{ fontSize: 10.5 }}>Was Wave {rc.wave_from}</span>
+                      )}
+                    </div>
+                    <div className="dp-card-title" style={{ textDecoration: "line-through" }}>
+                      {renderInlineText(cleanPlainTitle(rc.title))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Selected Step Right-Hand Slide-Over Inspector Drawer */}
           {selectedChange && (() => {
@@ -1467,35 +1538,54 @@ export function DeliveryAndRolloutView({
       {/* 4C. Production Rollout Sequence View */}
       {activeView === "rollout" && (
         <section className="dp-timeline" aria-label="Production rollout sequence">
-          {rolloutSteps.map((step, idx) => (
-            <div key={step.step} className="dp-timeline-step">
+          {rolloutSteps.map((step, idx) => {
+            const stepDelta = rolloutDeltaByStep.get(step.step);
+            return (
+              <div key={step.step} className={`dp-timeline-step ${stepDelta ? "rev-delta-card" : ""}`} style={stepDelta ? { paddingLeft: 10, borderRadius: 8 } : undefined}>
+                <div className="dp-timeline-rail-col">
+                  <div className="dp-step-num">{step.step}</div>
+                  {idx < rolloutSteps.length - 1 && <div className="dp-timeline-connector" aria-hidden="true" />}
+                </div>
+                <div className="dp-step-content">
+                  <div className="dp-step-title" style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span>{renderInlineText(humanizeRolloutJargon(step.title))}</span>
+                    {stepDelta && <RevDeltaPill kind={stepDelta.kind} />}
+                  </div>
+                  <div className="dp-step-detail">{renderInlineText(humanizeRolloutJargon(step.detail))}</div>
+                  {(step.verification_signal || step.rollback) && (
+                    <div className="dp-step-signals">
+                      {step.verification_signal && (
+                        <div className="dp-signal-box verify">
+                          <div className="dp-signal-label">
+                            <CheckCircle2 size={13} /> Production Verification Signal
+                          </div>
+                          <div className="dp-signal-body">{renderInlineText(step.verification_signal)}</div>
+                        </div>
+                      )}
+                      {step.rollback && (
+                        <div className="dp-signal-box rollback">
+                          <div className="dp-signal-label">
+                            <RotateCcw size={13} /> Instant Rollback Playbook
+                          </div>
+                          <div className="dp-signal-body">{renderInlineText(step.rollback)}</div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {removedRolloutSteps.map((rs) => (
+            <div key={`rm-rollout-${rs.step}`} className="dp-timeline-step rev-delta-ghost" style={{ padding: "8px 12px", borderRadius: 8 }}>
               <div className="dp-timeline-rail-col">
-                <div className="dp-step-num">{step.step}</div>
-                {idx < rolloutSteps.length - 1 && <div className="dp-timeline-connector" aria-hidden="true" />}
+                <div className="dp-step-num">{rs.step}</div>
               </div>
               <div className="dp-step-content">
-                <div className="dp-step-title">{renderInlineText(humanizeRolloutJargon(step.title))}</div>
-                <div className="dp-step-detail">{renderInlineText(humanizeRolloutJargon(step.detail))}</div>
-                {(step.verification_signal || step.rollback) && (
-                  <div className="dp-step-signals">
-                    {step.verification_signal && (
-                      <div className="dp-signal-box verify">
-                        <div className="dp-signal-label">
-                          <CheckCircle2 size={13} /> Production Verification Signal
-                        </div>
-                        <div className="dp-signal-body">{renderInlineText(step.verification_signal)}</div>
-                      </div>
-                    )}
-                    {step.rollback && (
-                      <div className="dp-signal-box rollback">
-                        <div className="dp-signal-label">
-                          <RotateCcw size={13} /> Instant Rollback Playbook
-                        </div>
-                        <div className="dp-signal-body">{renderInlineText(step.rollback)}</div>
-                      </div>
-                    )}
-                  </div>
-                )}
+                <div className="dp-step-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <span style={{ textDecoration: "line-through" }}>{renderInlineText(rs.title)}</span>
+                  <RevDeltaPill kind="removed" />
+                </div>
               </div>
             </div>
           ))}

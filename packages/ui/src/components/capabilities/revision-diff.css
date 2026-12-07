@@ -1,0 +1,675 @@
+/* ── Orthogonal Indigo/Violet Revision Diff (`Rev Δ`) Channel ──────────────────
+ * Strictly separate from emerald/amber/rose Capability-vs-As-Is diff pills.
+ */
+
+:root {
+  --rev-delta: #6366f1;
+  --rev-delta-strong: #4f46e5;
+  --rev-delta-ink: #3730a3;
+  --rev-delta-bg: rgba(99, 102, 241, 0.08);
+  --rev-delta-bg-hover: rgba(99, 102, 241, 0.14);
+  --rev-delta-border: rgba(99, 102, 241, 0.34);
+  --rev-delta-ring: rgba(99, 102, 241, 0.22);
+  --rev-violet: #7c3aed;
+  --rev-violet-bg: rgba(124, 58, 237, 0.08);
+  --rev-violet-border: rgba(124, 58, 237, 0.32);
+  --rev-violet-ink: #5b21b6;
+  --rev-banner-bg: #f5f3ff;
+  --rev-banner-border: rgba(99, 102, 241, 0.28);
+  --rev-banner-muted-bg: var(--surface-subtle, #f8fafc);
+  --rev-banner-muted-border: var(--border);
+  --rev-security-bg: rgba(220, 38, 38, 0.08);
+  --rev-security-border: rgba(220, 38, 38, 0.35);
+  --rev-security-ink: #991b1b;
+}
+
+[data-theme="dark"] {
+  --rev-delta: #818cf8;
+  --rev-delta-strong: #6366f1;
+  --rev-delta-ink: #c7d2fe;
+  --rev-delta-bg: rgba(129, 140, 248, 0.13);
+  --rev-delta-bg-hover: rgba(129, 140, 248, 0.2);
+  --rev-delta-border: rgba(129, 140, 248, 0.38);
+  --rev-delta-ring: rgba(129, 140, 248, 0.26);
+  --rev-violet: #a78bfa;
+  --rev-violet-bg: rgba(167, 139, 250, 0.14);
+  --rev-violet-border: rgba(167, 139, 250, 0.36);
+  --rev-violet-ink: #ddd6fe;
+  --rev-banner-bg: rgba(79, 70, 229, 0.14);
+  --rev-banner-border: rgba(129, 140, 248, 0.34);
+  --rev-banner-muted-bg: rgba(148, 163, 184, 0.08);
+  --rev-banner-muted-border: var(--border);
+  --rev-security-bg: rgba(239, 68, 68, 0.16);
+  --rev-security-border: rgba(248, 113, 113, 0.42);
+  --rev-security-ink: #fecaca;
+}
+
+/* ── Header: Revision Switcher, Discovery Pill & Subtle GitHub Link ───────── */
+
+.cap-rev-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cap-rev-switcher-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.cap-rev-switcher-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+}
+
+.cap-rev-switcher-btn:hover {
+  background: var(--surface-hover, var(--surface-subtle));
+  border-color: var(--border-strong, var(--border));
+}
+
+.cap-rev-switcher-btn.is-in-review {
+  border-color: var(--rev-delta-border);
+  background: var(--rev-delta-bg);
+  color: var(--rev-delta-ink);
+}
+
+.cap-rev-switcher-btn.is-archived {
+  border-color: var(--border);
+  background: var(--rev-banner-muted-bg);
+  color: var(--text-muted);
+}
+
+.cap-rev-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.cap-rev-dot.accepted {
+  background: #10b981;
+}
+
+.cap-rev-dot.in_review {
+  background: var(--rev-delta);
+  box-shadow: 0 0 0 2px var(--rev-delta-ring);
+}
+
+.cap-rev-dot.superseded {
+  background: var(--text-faint);
+}
+
+.cap-rev-dot.rejected {
+  background: #f43f5e;
+}
+
+.cap-rev-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 90;
+  min-width: 280px;
+  max-width: 340px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.cap-rev-menu-section {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-faint);
+  padding: 6px 8px 3px;
+}
+
+.cap-rev-menu-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.cap-rev-menu-item:hover {
+  background: var(--surface-subtle, rgba(148, 163, 184, 0.1));
+}
+
+.cap-rev-menu-item.active {
+  background: var(--rev-delta-bg);
+  border-color: var(--rev-delta-border);
+}
+
+.cap-rev-menu-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cap-rev-menu-item-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.cap-rev-menu-item-sub {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 220px;
+}
+
+.cap-rev-menu-divider {
+  height: 1px;
+  background: var(--border);
+  margin: 4px 2px;
+}
+
+.cap-rev-menu-footer-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 7px 8px;
+  border-radius: 7px;
+  border: none;
+  background: transparent;
+  color: var(--rev-delta-ink);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cap-rev-menu-footer-btn:hover {
+  background: var(--rev-delta-bg);
+}
+
+.cap-rev-discovery-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--rev-delta-border);
+  background: var(--rev-delta-bg);
+  color: var(--rev-delta-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease, transform 120ms ease;
+}
+
+.cap-rev-discovery-pill:hover {
+  background: var(--rev-delta-bg-hover);
+}
+
+.cap-github-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  transition: color 120ms ease, background 120ms ease, border-color 120ms ease;
+}
+
+.cap-github-link:hover {
+  color: var(--text);
+  background: var(--surface-subtle, rgba(148, 163, 184, 0.1));
+  border-color: var(--border);
+}
+
+.cap-github-link.is-discussion {
+  color: var(--rev-delta-ink);
+  border-color: var(--rev-delta-border);
+  background: var(--rev-delta-bg);
+  font-weight: 600;
+}
+
+.cap-github-link.is-discussion:hover {
+  background: var(--rev-delta-bg-hover);
+}
+
+/* ── Sticky Non-Default Revision Banner ──────────────────────────────────── */
+
+.cap-rev-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 20px;
+  background: var(--rev-banner-bg);
+  border-top: 1px solid var(--rev-banner-border);
+  border-bottom: 1px solid var(--rev-banner-border);
+  font-size: 12.5px;
+}
+
+.cap-rev-banner.is-archived {
+  background: var(--rev-banner-muted-bg);
+  border-top-color: var(--rev-banner-muted-border);
+  border-bottom-color: var(--rev-banner-muted-border);
+}
+
+.cap-rev-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.cap-rev-banner-id {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--rev-delta-bg);
+  border: 1px solid var(--rev-delta-border);
+  color: var(--rev-delta-ink);
+}
+
+.cap-rev-banner-summary {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.cap-rev-banner-meta {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.cap-rev-banner-note {
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 2px 8px;
+}
+
+.cap-rev-stale-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: #b45309;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .cap-rev-stale-pill {
+  color: #fcd34d;
+}
+
+.cap-rev-banner-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cap-rev-diff-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--rev-delta-border);
+  background: var(--surface);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.cap-rev-diff-toggle.active {
+  background: var(--rev-delta);
+  border-color: var(--rev-delta-strong);
+  color: #ffffff;
+}
+
+.cap-rev-target-seg {
+  display: inline-flex;
+  border-radius: 6px;
+  border: 1px solid var(--rev-delta-border);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.cap-rev-target-seg button {
+  border: none;
+  background: transparent;
+  padding: 3px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.cap-rev-target-seg button.active {
+  background: var(--rev-delta-bg);
+  color: var(--rev-delta-ink);
+}
+
+/* ── Tab Bar Delta Indicators ─────────────────────────────────────────────── */
+
+.rev-tab-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--rev-delta-bg);
+  border: 1px solid var(--rev-delta-border);
+  color: var(--rev-delta-ink);
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.3;
+  margin-left: 4px;
+}
+
+.rev-tab-badge.dropped {
+  background: var(--rev-violet-bg);
+  border-color: var(--rev-violet-border);
+  color: var(--rev-violet-ink);
+  text-decoration: line-through;
+}
+
+.cap-studio-tab.rev-unchanged {
+  opacity: 0.56;
+}
+
+.cap-studio-tab.rev-unchanged:hover,
+.cap-studio-tab.rev-unchanged.active {
+  opacity: 1;
+}
+
+/* ── Orthogonal Rev Δ Pills, Cards, Was→Now, Summary Strip ────────────────── */
+
+.rev-delta-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.45;
+  white-space: nowrap;
+  border: 1px solid var(--rev-delta-border);
+  background: var(--rev-delta-bg);
+  color: var(--rev-delta-ink);
+}
+
+.rev-delta-pill.added {
+  background: var(--rev-delta);
+  border-color: var(--rev-delta-strong);
+  color: #ffffff;
+}
+
+.rev-delta-pill.modified {
+  background: var(--rev-delta-bg);
+  border-color: var(--rev-delta-border);
+  color: var(--rev-delta-ink);
+}
+
+.rev-delta-pill.removed {
+  background: var(--rev-violet-bg);
+  border-color: var(--rev-violet-border);
+  color: var(--rev-violet-ink);
+  text-decoration: line-through;
+}
+
+.rev-delta-card {
+  border-left: 3px solid var(--rev-delta) !important;
+  box-shadow: inset 0 0 0 1px var(--rev-delta-ring);
+}
+
+.rev-delta-ring {
+  box-shadow: 0 0 0 2px var(--rev-delta-ring), inset 3px 0 0 var(--rev-delta) !important;
+}
+
+.rev-delta-ghost {
+  border: 1px dashed var(--rev-violet-border) !important;
+  background: var(--rev-violet-bg) !important;
+  opacity: 0.85;
+}
+
+.rev-was-now {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--rev-delta-bg);
+  border: 1px solid var(--rev-delta-border);
+  color: var(--rev-delta-ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.rev-was-now .rev-was {
+  text-decoration: line-through;
+  opacity: 0.72;
+}
+
+.rev-was-now .rev-arrow {
+  opacity: 0.6;
+}
+
+.rev-prose-toggle {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 6px;
+  border: 1px solid var(--rev-delta-border);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.rev-prose-toggle button {
+  border: none;
+  background: transparent;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.rev-prose-toggle button.active {
+  background: var(--rev-delta-bg);
+  color: var(--rev-delta-ink);
+}
+
+.rev-prose-before-box {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px dashed var(--rev-violet-border);
+  background: var(--rev-violet-bg);
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+/* ── Top-of-Tab Summary Strip & Security Alert Banner ─────────────────────── */
+
+.rev-summary-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.rev-summary-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--rev-delta-bg);
+  border: 1px solid var(--rev-delta-border);
+  color: var(--rev-delta-ink);
+  font-size: 12.5px;
+}
+
+.rev-summary-strip-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rev-security-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--rev-security-bg);
+  border: 1px solid var(--rev-security-border);
+  color: var(--rev-security-ink);
+  font-size: 12.5px;
+}
+
+.rev-security-alert ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* ── Left Rail & Initiative Portfolio Badges ──────────────────────────────── */
+
+.cap-rail-review-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--rev-delta-ink);
+  margin-left: 4px;
+}
+
+.init-cap-review-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--rev-delta-border);
+  background: var(--rev-delta-bg);
+  color: var(--rev-delta-ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.init-cap-review-pill:hover {
+  background: var(--rev-delta-bg-hover);
+}
+
+/* ── Revision History Drawer Cards ────────────────────────────────────────── */
+
+.rev-history-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+}
+
+.rev-history-card.is-active {
+  border-color: var(--rev-delta-border);
+  box-shadow: 0 0 0 2px var(--rev-delta-ring);
+}
+
+.rev-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.rev-history-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+/* ── Systems & Data Changed-Only Filter Toggle ────────────────────────────── */
+
+.rev-changed-only-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--rev-delta-border);
+  background: var(--surface);
+  color: var(--rev-delta-ink);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.rev-changed-only-btn.active {
+  background: var(--rev-delta);
+  border-color: var(--rev-delta-strong);
+  color: #ffffff;
+}

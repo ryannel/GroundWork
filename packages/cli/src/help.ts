@@ -536,34 +536,54 @@ EXAMPLES
   capability: `GROUNDWORK-CAPABILITY(1)        GroundWork CLI        GROUNDWORK-CAPABILITY(1)
 
 NAME
-    groundwork capability — scaffold, list, validate, and inspect v2 capabilities
+    groundwork capability — scaffold, list, validate, and revise v2 capabilities
 
 SYNOPSIS
     groundwork capability init <slug> [--title <title>] [--disposition build|manual|buy|defer] [--initiative <id>] [--workspace <ws>] [--project <id>] [--json]
     groundwork capability list [--workspace <ws>] [--project <id>] [--json]
-    groundwork capability check [<id-or-slug>] [--workspace <ws>] [--project <id>] [--json]
+    groundwork capability check [<id-or-slug>] [--rev <rev-slug>] [--workspace <ws>] [--project <id>] [--json]
     groundwork capability next <id-or-slug> [--workspace <ws>] [--project <id>] [--json]
+    groundwork capability propose <cap> <rev-slug> --summary "<why>" [--issue <num|url>] [--open-issue] [--author "<name>"] [--workspace <ws>] [--project <id>] [--json]
+    groundwork capability revisions <cap> [--workspace <ws>] [--project <id>] [--json]
+    groundwork capability diff <cap> [--rev <rev-slug>] [--against base|accepted|<rev>] [--format text|markdown|json] [--workspace <ws>] [--project <id>] [--json]
+    groundwork capability rebase <cap> <rev-slug> [--dry-run] [--workspace <ws>] [--project <id>] [--json]
+    groundwork capability accept <cap> <rev-slug> [--note "<decision-note>"] [--dry-run] [--workspace <ws>] [--project <id>] [--json]
+    groundwork capability reject <cap> <rev-slug> --note "<rationale>" [--dry-run] [--workspace <ws>] [--project <id>] [--json]
 
 DESCRIPTION
-    Scaffolds, inspects, and validates v2 Capability specs under capabilities/<slug>/.
+    Scaffolds, inspects, validates, and manages Git-native proposed revisions for
+    v2 Capability specs under capabilities/<slug>/.
     \`init\` scaffolds plain-English v2 capability YAML files pre-populated with
     \`system_context\` synthesized from the Space's systems and components.
-    \`check\` validates schema correctness, static projection secret/audience
-    boundaries, walkthrough -> proof references, design medium files, plain-English
-    accessibility lints (YAML # truncation, raw IDs in prose, missing summaries,
-    unknown bare actors), and per-change readiness.
+    \`check\` validates accepted roots, all \`in_review\` revisions (or a single
+    revision with \`--rev\`), unintended root edits during proposals, static
+    projection secret/audience boundaries, walkthrough -> proof references,
+    design medium files, plain-English lints, and per-change readiness.
+    \`propose\` snapshots the accepted root into capabilities/<cap>/revisions/<rev-slug>/
+    so amendments can be reviewed and diffed without mutating the accepted root.
 
 SUBCOMMANDS
-    init   Scaffold a new v2 capability directory with synthesized system_context.
-    list   List all capabilities with posture, disposition, and change counts.
-    check  Evaluate one capability (or all capabilities) and fail on errors.
-    next   Show ready, blocked, and draft Changes for a capability.
+    init       Scaffold a new v2 capability directory with synthesized system_context.
+    list       List all capabilities with posture, disposition, change counts, and in_review revision counts.
+    check      Evaluate accepted roots + in_review revisions (or one revision with --rev).
+    next       Show ready, blocked, and draft Changes for a capability.
+    propose    Snapshot the accepted capability root into revisions/<rev-slug>/ (offline by default; pass --open-issue to open a GitHub Issue).
+    revisions  List the accepted root and all proposed/archived revisions with staleness and Issue links.
+    diff       Compute a 6-tab semantic diff for a revision (text, PR-ready markdown, or json).
+    rebase     3-way rebase a stale in_review revision onto the latest accepted root.
+    accept     Promote a validated, up-to-date in_review revision to the accepted root and archive the previous root.
+    reject     Mark an in_review revision as rejected with a required --note rationale.
 
 EXAMPLES
     groundwork capability init fraud-hold --title "Pre-Capture Fraud Hold" --workspace workspace:oss-dogfood --project project:astronomy-shop
     groundwork capability list --workspace workspace:personal
     groundwork capability check --workspace workspace:personal
-    groundwork capability next campaign-prep-and-mcp --workspace workspace:personal
+    groundwork capability propose fraud-hold add-sms-challenge --summary "Add SMS challenge fallback" --issue 42 --workspace workspace:oss-dogfood
+    groundwork capability revisions fraud-hold --workspace workspace:oss-dogfood
+    groundwork capability diff fraud-hold --rev add-sms-challenge --format markdown --workspace workspace:oss-dogfood
+    groundwork capability rebase fraud-hold add-sms-challenge --dry-run --workspace workspace:oss-dogfood
+    groundwork capability accept fraud-hold add-sms-challenge --note "Approved in arch review" --workspace workspace:oss-dogfood
+    groundwork capability reject fraud-hold add-sms-challenge --note "Deferring to Q3" --workspace workspace:oss-dogfood
 `,
 
   initiative: `GROUNDWORK-INITIATIVE(1)        GroundWork CLI        GROUNDWORK-INITIATIVE(1)

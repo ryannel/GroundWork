@@ -296,6 +296,57 @@ export interface WalkthroughsFile {
   readonly walkthroughs: readonly WalkthroughDef[];
 }
 
+export type CapabilityRevisionStatus = "in_review" | "accepted" | "superseded" | "rejected";
+
+export interface CapabilityRootRevisionMeta {
+  readonly id: string;
+  readonly seq: number;
+  readonly accepted_at?: string;
+  readonly tree_sha256?: string;
+  readonly issue?: string;
+  readonly pr?: string;
+  readonly summary?: string;
+}
+
+export interface CapabilityRevisionFile {
+  readonly schema_version: 2;
+  readonly id: string;
+  readonly capability: string;
+  readonly status: CapabilityRevisionStatus;
+  readonly seq?: number;
+  readonly base_rev_id: string;
+  readonly base_tree_sha256: string;
+  readonly summary: string;
+  readonly author: string;
+  readonly created_at: string;
+  readonly issue?: string;
+  readonly propose_pr?: string;
+  readonly decided_at?: string;
+  readonly decided_by?: string;
+  readonly decision_note?: string;
+  readonly superseded_by?: string;
+}
+
+export interface CapabilityRevisionSummary {
+  readonly id: string;
+  readonly status: CapabilityRevisionStatus;
+  readonly seq?: number;
+  readonly base_rev_id: string;
+  readonly base_tree_sha256: string;
+  readonly is_stale: boolean;
+  readonly summary: string;
+  readonly author: string;
+  readonly created_at: string;
+  readonly issue?: string;
+  readonly propose_pr?: string;
+  readonly decided_at?: string;
+  readonly decided_by?: string;
+  readonly decision_note?: string;
+  readonly superseded_by?: string;
+  readonly changed_tabs?: readonly string[];
+  readonly changed_count?: number;
+}
+
 export interface CapabilityFile {
   readonly schema_version: 2;
   readonly id: string;
@@ -305,6 +356,7 @@ export interface CapabilityFile {
   readonly posture: CapabilityPosture;
   readonly approach: CapabilityApproach;
   readonly brief: CapabilityBrief;
+  readonly revision?: CapabilityRootRevisionMeta;
   readonly decisions?: readonly CapabilityDecision[];
   readonly questions?: readonly CapabilityQuestion[];
   readonly assumptions?: readonly CapabilityAssumption[];

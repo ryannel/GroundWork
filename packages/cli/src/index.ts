@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
+  acceptCapabilityRevision,
   applyPlan,
   buildDesignBrief,
   buildHandlersBrief,
@@ -12,13 +13,17 @@ import {
   buildStepGraph,
   buildSpaceBindings,
   checkPlanDrift,
+  checkUnintendedRootEditsDuringProposal,
   checkWorkspaceRepos,
   computeBaseLock,
   computeChangeReadiness,
   computeCompleteness,
   computePlanNext,
+  detectWorkspaceGitHubMeta,
+  diffCapabilitySnapshots,
   discoverWorkspaces,
   evaluateCapability,
+  evaluateCapabilityRevision,
   evaluateComponentHandlers,
   evaluateInitiative,
   evaluatePlanGates,
@@ -26,10 +31,13 @@ import {
   exportPlanMarkdown,
   exportPlanOrchestrate,
   findNearestWorkspaceDir,
+  formatCapabilityRevisionDiffMarkdown,
   initCapability,
   initPlan,
+  listCapabilityRevisions,
   loadSpace,
   moveId,
+  proposeCapabilityRevision,
   queryContext,
   queryFind,
   queryImpact,
@@ -37,16 +45,23 @@ import {
   querySql,
   queryTrace,
   reanchorMovedCitesInSpace,
+  rebaseCapabilityRevision,
   reconcilePlanAgainstSpace,
   refreshWorkspaceRepos,
+  rejectCapabilityRevision,
   resolveSpaceDir,
   scaffoldComponentHandlers,
+  summarizeInReviewRevisions,
   syncComponentFromEvidence,
   syncSkillsToWorkspace,
   syncSpaceFromEvidence,
   withSpaceStore,
+  type CapabilitySemanticDiff,
   type ContextFocus,
   type ContextPacket,
+  type LoadedCapability,
+  type LoadedCapabilityRevision,
+  type LoadedCapabilitySnapshot,
   type PlanTemplateKind,
 } from "@groundwork/core";
 import { exportJsonSchemas, generateSchemaMarkdown, type PlanGate } from "@groundwork/schema";
@@ -77,6 +92,7 @@ const BOOLEAN_FLAGS = new Set([
   "--skip-install",
   "--skip-build",
   "--skip-scan",
+  "--open-issue",
 ]);
 
 function getFlag(args: string[], name: string): string | undefined {
@@ -178,6 +194,185 @@ function assertSubcommand(
     );
   }
   return true;
+}
+
+function resolveCapabilityAuthor(args: string[], spaceDir: string, fallback: string): string {
+  const explicit = getFlag(args, "--author") ?? getFlag(args, "--decided-by");
+  if (explicit?.trim()) return explicit.trim();
+  try {
+    const gitName = execFileSync("git", ["config", "user.name"], {
+      cwd: spaceDir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (gitName) return gitName;
+  } catch {
+    // ignore if not a git repo or git not configured
+  }
+  return process.env.USER?.trim() || fallback;
+}
+
+function getGitChangedFilesInDir(dir: string): string[] {
+  try {
+    const out = execFileSync("git", ["status", "--porcelain", "--untracked-files=all"], {
+      cwd: dir,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    return out
+      .split(/\r?\n/)
+      .map((line) => line.trimEnd())
+      .filter(Boolean)
+      .map((line) => {
+        const raw = line.slice(3).trim();
+        const arrowIdx = raw.indexOf(" -> ");
+        return arrowIdx >= 0 ? raw.slice(arrowIdx + 4).trim() : raw;
+      })
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function formatCapabilityDiffText(
+  cap: LoadedCapability,
+  revId: string,
+  againstRevId: string,
+  diff: CapabilitySemanticDiff,
+  isStale: boolean,
+): string {
+  const lines: string[] = [];
+  lines.push(
+    `Capability diff: ${cap.id} (${againstRevId} → ${revId}) — ${diff.summary.total_changes} change${diff.summary.total_changes === 1 ? "" : "s"} across ${diff.summary.changed_tabs.length} tab${diff.summary.changed_tabs.length === 1 ? "" : "s"}`,
+  );
+  if (diff.summary.changed_tabs.length > 0) {
+    lines.push(`  Changed tabs: ${diff.summary.changed_tabs.join(", ")}`);
+  }
+  if (isStale) {
+    lines.push(
+      `  [WARNING] Stale base: accepted root has changed since this revision was proposed. Run 'groundwork capability rebase ${cap.slug} ${revId}' before accepting.`,
+    );
+  }
+  if (diff.summary.security_alerts.length > 0) {
+    lines.push(`  [SECURITY ALERTS]`);
+    for (const alert of diff.summary.security_alerts) {
+      lines.push(`    ! ${alert}`);
+    }
+  }
+  if (diff.summary.disposition_changed) {
+    lines.push(`  Disposition: ${diff.summary.disposition_changed.from} → ${diff.summary.disposition_changed.to}`);
+  }
+  if (diff.summary.posture_changed) {
+    lines.push(`  Posture: ${diff.summary.posture_changed.from} → ${diff.summary.posture_changed.to}`);
+  }
+  if (diff.summary.total_changes === 0) {
+    lines.push("  No semantic differences detected.");
+    return lines.join("\n");
+  }
+  if (diff.summary.changed_tabs.includes("brief")) {
+    lines.push("  Brief:");
+    for (const fd of diff.brief.field_deltas) lines.push(`    - ${fd.field}: ${fd.from ?? "(empty)"} → ${fd.to ?? "(empty)"}`);
+    for (const ld of diff.brief.list_deltas) {
+      for (const a of ld.added) lines.push(`    + ${ld.list}: ${a}`);
+      for (const r of ld.removed) lines.push(`    - ${ld.list}: ${r}`);
+    }
+    for (const d of diff.brief.decisions) lines.push(`    - decision ${d.id} [${d.kind}]: ${d.title}`);
+    for (const q of diff.brief.questions) lines.push(`    - question ${q.id} [${q.kind}]: ${q.text}`);
+  }
+  if (diff.summary.changed_tabs.includes("walkthroughs")) {
+    lines.push("  Walkthroughs:");
+    for (const w of diff.walkthroughs.walkthroughs) {
+      lines.push(`    - ${w.id} [${w.kind}]: ${w.title} (${w.steps.length} step delta${w.steps.length === 1 ? "" : "s"})`);
+    }
+  }
+  if (diff.summary.changed_tabs.includes("design")) {
+    lines.push("  Design:");
+    for (const s of diff.design.screens) lines.push(`    - screen ${s.id} [${s.kind}]${s.mockup_file_changed ? " (HTML mockup changed)" : ""}`);
+    for (const i of diff.design.interfaces) lines.push(`    - interface ${i.id} [${i.kind}] (${i.operations.length} op delta${i.operations.length === 1 ? "" : "s"})`);
+  }
+  if (diff.summary.changed_tabs.includes("system")) {
+    lines.push("  System:");
+    for (const c of diff.system.components) lines.push(`    - component ${c.id} [${c.kind}] (${c.work_items.length} work-item delta${c.work_items.length === 1 ? "" : "s"})`);
+    for (const dc of diff.system.domain_concepts) lines.push(`    - concept ${dc.id} [${dc.kind}]`);
+    for (const st of diff.system.at_rest) lines.push(`    - store ${st.id} [${st.kind}]`);
+    for (const ca of diff.system.caches) lines.push(`    - cache ${ca.id} [${ca.kind}]`);
+    for (const pr of diff.system.in_motion) lines.push(`    - projection ${pr.id} [${pr.kind}]`);
+    for (const r of diff.system.rules) lines.push(`    - rule ${r.id} [${r.kind}]`);
+  }
+  if (diff.summary.changed_tabs.includes("delivery")) {
+    lines.push("  Delivery:");
+    for (const ch of diff.delivery.changes) lines.push(`    - change ${ch.id} [${ch.kind}]: ${ch.title}`);
+    for (const ms of diff.delivery.milestones) lines.push(`    - milestone ${ms.id} [${ms.kind}]: ${ms.name}`);
+    for (const ro of diff.delivery.production_rollout) lines.push(`    - rollout step ${ro.step} [${ro.kind}]: ${ro.title}`);
+  }
+  if (diff.summary.changed_tabs.includes("proof")) {
+    lines.push("  Proof:");
+    for (const t of diff.proof.service_tests) lines.push(`    - service test ${t.id} [${t.kind}]`);
+    for (const t of diff.proof.contract_tests) lines.push(`    - contract test ${t.id} [${t.kind}]`);
+    for (const t of diff.proof.end_to_end_tests) lines.push(`    - e2e test ${t.id} [${t.kind}]`);
+    for (const s of diff.proof.slos) lines.push(`    - slo ${s.metric} [${s.kind}]: ${s.budget_from ?? "—"} → ${s.budget_to ?? "—"}`);
+  }
+  return lines.join("\n");
+}
+
+function findCapabilityAcrossTargets(
+  targets: Array<{ projectId?: string; spaceDir: string; space: ReturnType<typeof loadSpace> }>,
+  capArg: string,
+): { projectId?: string; spaceDir: string; space: ReturnType<typeof loadSpace>; cap: LoadedCapability } {
+  for (const { projectId, spaceDir, space } of targets) {
+    const cap = space.capabilities.find(
+      (c) => c.id === capArg || c.id === `capability:${capArg}` || c.slug === capArg,
+    );
+    if (cap) {
+      return { projectId, spaceDir, space, cap };
+    }
+  }
+  const available = targets.flatMap((t) => t.space.capabilities.map((c) => c.id)).join(", ");
+  throw new Error(
+    `Capability not found: ${capArg}.${available ? ` Available: ${available}` : " No capabilities exist in this workspace."}`,
+  );
+}
+
+function resolveSnapshotForAgainst(
+  cap: LoadedCapability,
+  against: string,
+  targetRev?: LoadedCapabilityRevision,
+): { snapshot: LoadedCapabilitySnapshot; dir: string; revId: string } {
+  if (against === "accepted") {
+    return {
+      snapshot: cap,
+      dir: cap.dir,
+      revId: cap.manifest.revision?.id ?? "initial",
+    };
+  }
+  if (against === "base") {
+    if (targetRev) {
+      const archived = cap.revisions.find((r) => r.meta.id === targetRev.meta.base_rev_id);
+      if (archived) {
+        return { snapshot: archived.snapshot, dir: archived.dir, revId: archived.meta.id };
+      }
+    } else if (cap.manifest.revision?.id) {
+      const prev = cap.revisions.find((r) => r.meta.superseded_by === cap.manifest.revision?.id);
+      if (prev) {
+        return { snapshot: prev.snapshot, dir: prev.dir, revId: prev.meta.id };
+      }
+    }
+    return {
+      snapshot: cap,
+      dir: cap.dir,
+      revId: cap.manifest.revision?.id ?? "initial",
+    };
+  }
+  if (cap.manifest.revision?.id === against) {
+    return { snapshot: cap, dir: cap.dir, revId: against };
+  }
+  const named = cap.revisions.find((r) => r.meta.id === against);
+  if (!named) {
+    throw new Error(
+      `Comparison revision '${against}' not found on capability '${cap.slug}'. Expected 'base', 'accepted', or a known revision ID.`,
+    );
+  }
+  return { snapshot: named.snapshot, dir: named.dir, revId: named.meta.id };
 }
 
 function formatContextPacket(packet: ContextPacket): string {
@@ -573,6 +768,9 @@ async function main(): Promise<void> {
         const planReports = space.plans.map((p) => evaluatePlanGates(space, p, p.manifest.status));
         const initiativeReports = space.initiatives.map((init) => evaluateInitiative(space, init));
         const capabilityReports = space.capabilities.map((cap) => evaluateCapability(space, cap));
+        const capabilityRevisionReports = space.capabilities.flatMap((cap) =>
+          cap.revisions.map((rev) => evaluateCapabilityRevision(space, cap, rev)),
+        );
 
         const blockingGaps = ledger.entries.filter((g) => g.blocking);
         const scannerErrors = blockingGaps.filter((g) => g.tier === "scanner_error");
@@ -590,7 +788,8 @@ async function main(): Promise<void> {
             blockingGaps.length === 0 &&
             planReports.every((r) => r.passed) &&
             initiativeReports.every((r) => r.passed) &&
-            capabilityReports.every((r) => r.passed),
+            capabilityReports.every((r) => r.passed) &&
+            capabilityRevisionReports.every((r) => r.passed),
           problems: allProblems,
           gaps_count: ledger.summary.total,
           scanner_findings_by_code: scannerFindings,
@@ -621,6 +820,17 @@ async function main(): Promise<void> {
             errors: r.errors.length,
             warnings: r.warnings.length,
             failed_projections: r.projections.filter((p) => p.status === "fail").length,
+          })),
+          capability_revisions: capabilityRevisionReports.map((r) => ({
+            capability_id: r.capability_id,
+            slug: r.slug,
+            revision_id: r.revision_id,
+            status: r.status,
+            validation_tier: r.validation_tier,
+            is_stale: r.is_stale,
+            passed: r.passed,
+            errors: r.errors.length,
+            warnings: r.warnings.length,
           })),
         };
         if (asJson) {
@@ -676,13 +886,21 @@ async function main(): Promise<void> {
             );
             for (const err of cr.errors) console.log(`    [error] ${err.code}: ${err.message}`);
           }
+          for (const rr of capabilityRevisionReports) {
+            if (rr.status !== "in_review" && rr.passed && rr.warnings.length === 0) continue;
+            console.log(
+              `  Revision ${rr.capability_id}@${rr.revision_id} [${rr.status}/${rr.validation_tier}${rr.is_stale ? "/stale" : ""}]: ${rr.passed ? "PASS" : "FAIL"} (${rr.errors.length} errors, ${rr.warnings.length} warnings)`,
+            );
+            for (const err of rr.errors) console.log(`    [error] ${err.code}: ${err.message}`);
+          }
         }
         const hasErrors =
           allProblems.some((p) => p.severity === "error") ||
           blockingGaps.length > 0 ||
           planReports.some((r) => !r.passed) ||
           initiativeReports.some((r) => !r.passed) ||
-          capabilityReports.some((r) => !r.passed);
+          capabilityReports.some((r) => !r.passed) ||
+          capabilityRevisionReports.some((r) => !r.passed);
         if (hasErrors) process.exit(1);
         return;
       }
@@ -1434,7 +1652,20 @@ async function main(): Promise<void> {
 
     if (cmd === "capability") {
       const sub = pos[1];
-      if (!assertSubcommand("capability", sub, ["init", "list", "check", "next"])) {
+      if (
+        !assertSubcommand("capability", sub, [
+          "init",
+          "list",
+          "check",
+          "next",
+          "propose",
+          "revisions",
+          "diff",
+          "rebase",
+          "accept",
+          "reject",
+        ])
+      ) {
         return;
       }
 
@@ -1475,6 +1706,7 @@ async function main(): Promise<void> {
           space.capabilities.map((cap) => {
             const report = evaluateCapability(space, cap);
             const readiness = report.change_readiness;
+            const inReviewSummary = summarizeInReviewRevisions(space, cap.slug);
             return {
               ...(projectId ? { project_id: projectId } : {}),
               space_id: space.config.id,
@@ -1488,6 +1720,7 @@ async function main(): Promise<void> {
               ready_changes: readiness.filter((r) => r.status === "ready").length,
               blocked_changes: readiness.filter((r) => r.status === "blocked").length,
               draft_changes: readiness.filter((r) => r.status === "draft").length,
+              in_review_count: inReviewSummary.in_review_count,
               passed: report.passed,
               errors: report.errors.length,
               warnings: report.warnings.length,
@@ -1510,8 +1743,9 @@ async function main(): Promise<void> {
             r.changes_count > 0
               ? ` · changes: ${r.ready_changes} ready, ${r.blocked_changes} blocked${r.draft_changes > 0 ? `, ${r.draft_changes} draft` : ""}`
               : "";
+          const revInfo = r.in_review_count > 0 ? ` · ${r.in_review_count} in_review` : "";
           console.log(
-            `  - ${projPrefix}${r.id} [${r.disposition}/${r.posture}] ${status} — ${r.title}${changeInfo}`,
+            `  - ${projPrefix}${r.id} [${r.disposition}/${r.posture}] ${status} — ${r.title}${changeInfo}${revInfo}`,
           );
         }
         return;
@@ -1519,16 +1753,107 @@ async function main(): Promise<void> {
 
       if (sub === "check") {
         const capArg = pos[2];
+        const revArg = getFlag(args, "--rev");
         const targets = resolveSpacesFromArgs(args);
+
+        if (revArg) {
+          const matchedCaps: Array<{
+            projectId?: string;
+            spaceDir: string;
+            space: ReturnType<typeof loadSpace>;
+            cap: LoadedCapability;
+            rev: LoadedCapabilityRevision;
+          }> = [];
+          for (const { projectId, spaceDir, space } of targets) {
+            const caps = capArg
+              ? space.capabilities.filter(
+                  (c) => c.id === capArg || c.id === `capability:${capArg}` || c.slug === capArg,
+                )
+              : space.capabilities;
+            for (const cap of caps) {
+              const rev = cap.revisions.find((r) => r.meta.id === revArg);
+              if (rev) {
+                matchedCaps.push({ projectId, spaceDir, space, cap, rev });
+              }
+            }
+          }
+          if (matchedCaps.length === 0) {
+            throw new Error(
+              capArg
+                ? `Revision '${revArg}' not found on capability '${capArg}'.`
+                : `Revision '${revArg}' not found in workspace.`,
+            );
+          }
+          const revReports = matchedCaps.map(({ projectId, spaceDir, space, cap, rev }) => {
+            const report = evaluateCapabilityRevision(space, cap, rev);
+            const rootEditFindings =
+              rev.meta.status === "in_review"
+                ? checkUnintendedRootEditsDuringProposal(getGitChangedFilesInDir(spaceDir)).filter(
+                    (f) => f.entity_id === cap.id,
+                  )
+                : [];
+            return { projectId, report, rootEditFindings };
+          });
+          const allPassed = revReports.every((r) => r.report.passed && r.rootEditFindings.length === 0);
+          if (asJson) {
+            console.log(
+              JSON.stringify(
+                {
+                  passed: allPassed,
+                  revisions: revReports.map((r) => ({
+                    ...(r.projectId ? { project_id: r.projectId } : {}),
+                    ...r.report,
+                  })),
+                  root_edit_findings: revReports.flatMap((r) => r.rootEditFindings),
+                },
+                null,
+                2,
+              ),
+            );
+          } else {
+            for (const { projectId, report, rootEditFindings } of revReports) {
+              const projPrefix = projectId ? `[${projectId}] ` : "";
+              const revPassed = report.passed && rootEditFindings.length === 0;
+              console.log(
+                `${projPrefix}Revision ${report.capability_id}@${report.revision_id} [${report.status}/${report.validation_tier}${report.is_stale ? "/stale" : ""}]: ${revPassed ? "PASS" : "FAIL"} (${report.errors.length + rootEditFindings.length} errors, ${report.warnings.length} warnings)`,
+              );
+              for (const err of report.errors) console.log(`  [error] ${err.code}: ${err.message}`);
+              for (const err of rootEditFindings) console.log(`  [error] ${err.code}: ${err.message}`);
+              for (const warn of report.warnings) console.log(`  [warning] ${warn.code}: ${warn.message}`);
+            }
+          }
+          if (!allPassed) process.exit(1);
+          return;
+        }
+
         const matches: Array<{ projectId?: string; report: ReturnType<typeof evaluateCapability> }> = [];
-        for (const { projectId, space } of targets) {
+        const revisionMatches: Array<{ projectId?: string; report: ReturnType<typeof evaluateCapabilityRevision> }> = [];
+        const rootEditFindings: ReturnType<typeof checkUnintendedRootEditsDuringProposal>[number][] = [];
+        const checkedSpaceDirs = new Set<string>();
+
+        for (const { projectId, spaceDir, space } of targets) {
           const caps = capArg
             ? space.capabilities.filter(
                 (c) => c.id === capArg || c.id === `capability:${capArg}` || c.slug === capArg,
               )
             : space.capabilities;
+          const capIds = new Set(caps.map((c) => c.id));
           for (const cap of caps) {
             matches.push({ projectId, report: evaluateCapability(space, cap) });
+            for (const rev of cap.revisions) {
+              if (rev.meta.status === "in_review") {
+                revisionMatches.push({ projectId, report: evaluateCapabilityRevision(space, cap, rev) });
+              }
+            }
+          }
+          if (!checkedSpaceDirs.has(spaceDir)) {
+            checkedSpaceDirs.add(spaceDir);
+            const findings = checkUnintendedRootEditsDuringProposal(getGitChangedFilesInDir(spaceDir));
+            for (const f of findings) {
+              if (!capArg || (f.entity_id && capIds.has(f.entity_id))) {
+                rootEditFindings.push(f);
+              }
+            }
           }
         }
         if (capArg && matches.length === 0) {
@@ -1537,7 +1862,10 @@ async function main(): Promise<void> {
             `Capability not found: ${capArg}.${available ? ` Available: ${available}` : " No capabilities exist in this workspace."}`,
           );
         }
-        const allPassed = matches.every((m) => m.report.passed);
+        const allPassed =
+          matches.every((m) => m.report.passed) &&
+          revisionMatches.every((r) => r.report.passed) &&
+          rootEditFindings.length === 0;
         if (asJson) {
           console.log(
             JSON.stringify(
@@ -1547,6 +1875,11 @@ async function main(): Promise<void> {
                   ...(m.projectId ? { project_id: m.projectId } : {}),
                   ...m.report,
                 })),
+                revisions: revisionMatches.map((r) => ({
+                  ...(r.projectId ? { project_id: r.projectId } : {}),
+                  ...r.report,
+                })),
+                root_edit_findings: rootEditFindings,
               },
               null,
               2,
@@ -1566,8 +1899,330 @@ async function main(): Promise<void> {
             for (const err of report.errors) console.log(`  [error] ${err.code}: ${err.message}`);
             for (const warn of report.warnings) console.log(`  [warning] ${warn.code}: ${warn.message}`);
           }
+          for (const { projectId, report } of revisionMatches) {
+            const projPrefix = projectId ? `[${projectId}] ` : "";
+            console.log(
+              `${projPrefix}Revision ${report.capability_id}@${report.revision_id} [${report.status}${report.is_stale ? "/stale" : ""}]: ${report.passed ? "PASS" : "FAIL"} (${report.errors.length} errors, ${report.warnings.length} warnings)`,
+            );
+            for (const err of report.errors) console.log(`  [error] ${err.code}: ${err.message}`);
+            for (const warn of report.warnings) console.log(`  [warning] ${warn.code}: ${warn.message}`);
+          }
+          for (const err of rootEditFindings) {
+            console.log(`[error] ${err.code}: ${err.message}`);
+          }
         }
         if (!allPassed) process.exit(1);
+        return;
+      }
+
+      if (sub === "propose") {
+        const capArg = pos[2];
+        const revSlug = pos[3];
+        const summary = getFlag(args, "--summary");
+        if (!capArg || !revSlug || !summary) {
+          throw new Error(
+            'Missing required arguments. Usage: groundwork capability propose <cap> <rev-slug> --summary "<why>" [--issue <num|url>] [--open-issue] [--author "<name>"] [--workspace <ws>] [--project <id>] [--json]',
+          );
+        }
+        const targets = resolveSpacesFromArgs(args);
+        const { spaceDir, cap } = findCapabilityAcrossTargets(targets, capArg);
+        const author = resolveCapabilityAuthor(args, spaceDir, "author");
+        let issue = getFlag(args, "--issue");
+        const openIssue = hasFlag(args, "--open-issue");
+
+        if (openIssue && !issue) {
+          try {
+            const issueTitle = `[${cap.slug}] ${summary.trim()}`;
+            const issueBody = [
+              `Proposed revision \`${revSlug}\` for capability \`${cap.id}\` (${cap.manifest.title}).`,
+              "",
+              `**Summary:** ${summary.trim()}`,
+              `**Author:** ${author}`,
+              `**Path:** \`capabilities/${cap.slug}/revisions/${revSlug}/\``,
+            ].join("\n");
+            issue = execFileSync(
+              "gh",
+              ["issue", "create", "--title", issueTitle, "--body", issueBody],
+              {
+                cwd: spaceDir,
+                encoding: "utf8",
+                stdio: ["ignore", "pipe", "pipe"],
+              },
+            ).trim();
+          } catch (ghErr) {
+            const msg = ghErr instanceof Error ? ghErr.message : String(ghErr);
+            throw new Error(
+              `Failed to open GitHub issue via 'gh issue create' (cwd: ${spaceDir}): ${msg}. Pass --issue <num|url> or omit --open-issue to propose offline.`,
+            );
+          }
+        }
+
+        const res = proposeCapabilityRevision({
+          spaceDir,
+          capSlug: cap.slug,
+          revSlug,
+          summary,
+          author,
+          ...(issue ? { issue } : {}),
+        });
+
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(
+            `Proposed revision '${res.revision_id}' for ${res.capability_id} (base: ${res.meta.base_rev_id}, ${res.copied_files.length} files copied)`,
+          );
+          console.log(`  Dir: capabilities/${res.capability_slug}/revisions/${res.revision_id}/`);
+          if (res.meta.issue) {
+            console.log(`  Issue: ${res.meta.issue}`);
+          }
+          console.log("");
+          console.log("========================================================================");
+          console.log(`Edit ONLY files under capabilities/${res.capability_slug}/revisions/${res.revision_id}/`);
+          console.log(`Do NOT modify files in the accepted root capabilities/${res.capability_slug}/ directly.`);
+          console.log("========================================================================");
+        }
+        return;
+      }
+
+      if (sub === "revisions") {
+        const capArg = pos[2];
+        if (!capArg) {
+          throw new Error(
+            "Missing <cap>. Usage: groundwork capability revisions <cap> [--workspace <ws>] [--project <id>] [--json]",
+          );
+        }
+        const targets = resolveSpacesFromArgs(args);
+        const { cap } = findCapabilityAcrossTargets(targets, capArg);
+        const res = listCapabilityRevisions(cap);
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        console.log(`Capability ${res.capability_id} — Revisions:`);
+        const accSeq = res.accepted.seq !== undefined ? ` · rev ${res.accepted.seq}` : "";
+        const accIssue = res.accepted.issue ? ` · ${res.accepted.issue}` : "";
+        console.log(
+          `  * ${res.accepted.id} [accepted${accSeq}] up-to-date — ${res.accepted.summary}${accIssue}`,
+        );
+        if (res.revisions.length === 0) {
+          console.log("  (no proposed or archived revisions)");
+          return;
+        }
+        for (const r of res.revisions) {
+          const freshness = r.is_stale ? "stale" : "up-to-date";
+          const changes =
+            r.changed_count !== undefined
+              ? `, ${r.changed_count} change${r.changed_count === 1 ? "" : "s"}`
+              : "";
+          const issuePart = r.issue ? ` · issue: ${r.issue}` : "";
+          const supersededPart = r.superseded_by ? ` · superseded by ${r.superseded_by}` : "";
+          console.log(
+            `  - ${r.id} [${r.status}] ${freshness} (base: ${r.base_rev_id}${changes}) — ${r.summary}${issuePart}${supersededPart}`,
+          );
+        }
+        return;
+      }
+
+      if (sub === "diff") {
+        const capArg = pos[2];
+        if (!capArg) {
+          throw new Error(
+            "Missing <cap>. Usage: groundwork capability diff <cap> [--rev <rev-slug>] [--against base|accepted|<rev>] [--format text|markdown|json] [--workspace <ws>] [--project <id>] [--json]",
+          );
+        }
+        const targets = resolveSpacesFromArgs(args);
+        const { spaceDir, space, cap } = findCapabilityAcrossTargets(targets, capArg);
+        const revArg = getFlag(args, "--rev");
+        const format = asJson
+          ? "json"
+          : parseEnum(getFlag(args, "--format"), ["text", "markdown", "json"] as const, "--format", "text");
+
+        let targetRev: LoadedCapabilityRevision | undefined;
+        let targetSnapshot: LoadedCapabilitySnapshot;
+        let targetDir: string;
+        let targetRevId: string;
+
+        if (revArg) {
+          if (cap.manifest.revision?.id === revArg) {
+            targetSnapshot = cap;
+            targetDir = cap.dir;
+            targetRevId = revArg;
+          } else {
+            const foundRev = cap.revisions.find((r) => r.meta.id === revArg);
+            if (!foundRev) {
+              throw new Error(`Revision '${revArg}' not found on capability '${cap.slug}'.`);
+            }
+            targetRev = foundRev;
+            targetSnapshot = foundRev.snapshot;
+            targetDir = foundRev.dir;
+            targetRevId = foundRev.meta.id;
+          }
+        } else {
+          const inReview = cap.revisions.filter((r) => r.meta.status === "in_review");
+          if (inReview.length === 0) {
+            throw new Error(
+              `No 'in_review' revisions found on capability '${cap.slug}'. Specify --rev <rev-slug> to diff a specific revision.`,
+            );
+          }
+          const newest = [...inReview].sort((a, b) => b.meta.created_at.localeCompare(a.meta.created_at))[0]!;
+          targetRev = newest;
+          targetSnapshot = newest.snapshot;
+          targetDir = newest.dir;
+          targetRevId = newest.meta.id;
+        }
+
+        const againstArg = getFlag(args, "--against") ?? "base";
+        const base = resolveSnapshotForAgainst(cap, againstArg, targetRev);
+        const diff = diffCapabilitySnapshots(base.snapshot, targetSnapshot, {
+          baseDir: base.dir,
+          targetDir,
+        });
+        const isStale = targetRev ? targetRev.is_stale : false;
+
+        if (format === "json") {
+          console.log(
+            JSON.stringify(
+              {
+                capability_id: cap.id,
+                capability_slug: cap.slug,
+                revision_id: targetRevId,
+                against_rev_id: base.revId,
+                is_stale: isStale,
+                diff,
+              },
+              null,
+              2,
+            ),
+          );
+          return;
+        }
+
+        if (format === "markdown") {
+          const ghMeta = detectWorkspaceGitHubMeta(spaceDir, space.config);
+          const studioUrl = ghMeta.ui_url
+            ? `${ghMeta.ui_url.replace(/\/$/, "")}/capabilities/${cap.slug}?rev=${encodeURIComponent(targetRevId)}`
+            : undefined;
+          const md = formatCapabilityRevisionDiffMarkdown(diff, {
+            capability_id: cap.id,
+            capability_title: cap.manifest.title,
+            revision_id: targetRevId,
+            base_rev_id: base.revId,
+            status: targetRev ? targetRev.meta.status : "accepted",
+            summary: targetRev?.meta.summary ?? cap.manifest.revision?.summary ?? cap.manifest.title,
+            ...(targetRev?.meta.author ? { author: targetRev.meta.author } : {}),
+            is_stale: isStale,
+            ...(targetRev?.meta.issue
+              ? { issue: targetRev.meta.issue }
+              : cap.manifest.revision?.issue
+                ? { issue: cap.manifest.revision.issue }
+                : {}),
+            ...(studioUrl ? { studio_url: studioUrl } : {}),
+          });
+          process.stdout.write(md);
+          return;
+        }
+
+        console.log(formatCapabilityDiffText(cap, targetRevId, base.revId, diff, isStale));
+        return;
+      }
+
+      if (sub === "rebase") {
+        const capArg = pos[2];
+        const revSlug = pos[3];
+        if (!capArg || !revSlug) {
+          throw new Error(
+            "Missing <cap> <rev-slug>. Usage: groundwork capability rebase <cap> <rev-slug> [--dry-run] [--workspace <ws>] [--project <id>] [--json]",
+          );
+        }
+        const targets = resolveSpacesFromArgs(args);
+        const { spaceDir, cap } = findCapabilityAcrossTargets(targets, capArg);
+        const dryRun = hasFlag(args, "--dry-run");
+        const res = rebaseCapabilityRevision({
+          spaceDir,
+          capSlug: cap.slug,
+          revSlug,
+          dryRun,
+        });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else if (res.already_up_to_date) {
+          console.log(`Revision '${res.revision_id}' on ${res.capability_id} is already up-to-date with '${res.new_base_rev_id}'.`);
+        } else if (res.conflicts.length > 0) {
+          console.log(
+            `${res.dry_run ? "[dry-run] " : ""}Rebase of '${res.revision_id}' onto '${res.new_base_rev_id}' encountered ${res.conflicts.length} conflict(s):`,
+          );
+          for (const c of res.conflicts) console.log(`  ! ${c}`);
+        } else {
+          console.log(
+            `${res.dry_run ? "[dry-run] " : ""}Rebased '${res.revision_id}' on ${res.capability_id} from '${res.old_base_rev_id}' to '${res.new_base_rev_id}' (${res.updated_files.length} file(s) updated).`,
+          );
+        }
+        if (res.conflicts.length > 0) process.exit(1);
+        return;
+      }
+
+      if (sub === "accept") {
+        const capArg = pos[2];
+        const revSlug = pos[3];
+        if (!capArg || !revSlug) {
+          throw new Error(
+            'Missing <cap> <rev-slug>. Usage: groundwork capability accept <cap> <rev-slug> [--note "<decision-note>"] [--dry-run] [--workspace <ws>] [--project <id>] [--json]',
+          );
+        }
+        const targets = resolveSpacesFromArgs(args);
+        const { spaceDir, cap } = findCapabilityAcrossTargets(targets, capArg);
+        const note = getFlag(args, "--note");
+        const pr = getFlag(args, "--pr");
+        const decidedBy = resolveCapabilityAuthor(args, spaceDir, "reviewer");
+        const dryRun = hasFlag(args, "--dry-run");
+        const res = acceptCapabilityRevision({
+          spaceDir,
+          capSlug: cap.slug,
+          revSlug,
+          decidedBy,
+          ...(note ? { note } : {}),
+          ...(pr ? { pr } : {}),
+          dryRun,
+        });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(
+            `${res.dry_run ? "[dry-run] " : ""}Accepted revision '${res.revision_id}' as rev ${res.seq} on ${res.capability_id} (archived previous root as '${res.archived_root_rev_id}', ${res.diff.summary.total_changes} semantic change(s)).`,
+          );
+        }
+        return;
+      }
+
+      if (sub === "reject") {
+        const capArg = pos[2];
+        const revSlug = pos[3];
+        const note = getFlag(args, "--note");
+        if (!capArg || !revSlug || !note) {
+          throw new Error(
+            'Missing required arguments. Usage: groundwork capability reject <cap> <rev-slug> --note "<rationale>" [--dry-run] [--workspace <ws>] [--project <id>] [--json]',
+          );
+        }
+        const targets = resolveSpacesFromArgs(args);
+        const { spaceDir, cap } = findCapabilityAcrossTargets(targets, capArg);
+        const decidedBy = resolveCapabilityAuthor(args, spaceDir, "reviewer");
+        const dryRun = hasFlag(args, "--dry-run");
+        const res = rejectCapabilityRevision({
+          spaceDir,
+          capSlug: cap.slug,
+          revSlug,
+          decidedBy,
+          note,
+          dryRun,
+        });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(
+            `${res.dry_run ? "[dry-run] " : ""}Rejected revision '${res.revision_id}' on ${res.capability_id} (note: ${res.meta.decision_note}).`,
+          );
+        }
         return;
       }
 

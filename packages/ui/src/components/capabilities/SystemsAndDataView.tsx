@@ -29,6 +29,7 @@ import type {
   BusinessRuleSpec,
   CacheAndEphemeralSpec,
   CapabilityChangeKind,
+  CapabilitySemanticDiff,
   ComponentWorkSlice,
   ConceptLifecycle,
   DataAtRestSpec,
@@ -63,11 +64,14 @@ import {
   resolveEntityMeta,
   type ResolvedEntityMeta,
 } from "./humanize";
+import { RevDeltaPill, RevTabSummaryStrip, RevWasNow } from "./RevisionDiffChrome";
 import "./systems-data.css";
 
 export interface SystemsAndDataViewProps {
   readonly space: SpacePayload;
   readonly capability: LoadedCapabilityPayload;
+  readonly revDiff?: CapabilitySemanticDiff;
+  readonly revAgainstLabel?: string;
   readonly onOpenEntity: (entityId: string, navOptions?: EntityNavOptions) => void;
   readonly onNavigateTab: (tab: string) => void;
 }
@@ -1546,6 +1550,8 @@ function DomainConceptCard({
 export function SystemsAndDataView({
   space,
   capability,
+  revDiff,
+  revAgainstLabel,
   onOpenEntity,
   onNavigateTab,
 }: SystemsAndDataViewProps) {
@@ -1553,7 +1559,30 @@ export function SystemsAndDataView({
   const [mapMode, setMapMode] = useState<"before" | "diff" | "after">("diff");
   const [topoScope, setTopoScope] = useState<"changed" | "all">("changed");
   const [railQuery, setRailQuery] = useState("");
+  const [changedOnly, setChangedOnly] = useState(false);
   const [selectedId, setSelectedId] = useState<string>("");
+
+  const sysDiff = revDiff?.system;
+  const compDeltaById = useMemo(
+    () => new Map((sysDiff?.components ?? []).map((c) => [c.id, c])),
+    [sysDiff],
+  );
+  const storeDeltaById = useMemo(
+    () => new Map((sysDiff?.at_rest ?? []).map((s) => [s.id, s])),
+    [sysDiff],
+  );
+  const cacheDeltaById = useMemo(
+    () => new Map((sysDiff?.caches ?? []).map((c) => [c.id, c])),
+    [sysDiff],
+  );
+  const inMotionDeltaById = useMemo(
+    () => new Map((sysDiff?.in_motion ?? []).map((p) => [p.id, p])),
+    [sysDiff],
+  );
+  const ruleDeltas = sysDiff?.rules ?? [];
+  const hasDomainModelDeltas = Boolean(
+    sysDiff && (sysDiff.domain_concepts.length > 0 || sysDiff.in_motion.length > 0 || sysDiff.rules.length > 0),
+  );
   const [subTab, setSubTab] = useState<ServiceSubTab>("work");
   const [apiFilterMode, setApiFilterMode] = useState<"changed" | "full">("changed");
   const [apiSearch, setApiSearch] = useState("");
@@ -1885,27 +1914,36 @@ export function SystemsAndDataView({
 
   const filteredServices = useMemo(() => {
     const q = railQuery.trim().toLowerCase();
-    if (!q) return serviceItems;
-    return serviceItems.filter(
-      (i) => i.name.toLowerCase().includes(q) || i.subtitle.toLowerCase().includes(q),
-    );
-  }, [serviceItems, railQuery]);
+    return serviceItems.filter((i) => {
+      if (changedOnly && sysDiff && !compDeltaById.has(i.id)) return false;
+      if (!q) return true;
+      return i.name.toLowerCase().includes(q) || i.subtitle.toLowerCase().includes(q);
+    });
+  }, [serviceItems, railQuery, changedOnly, sysDiff, compDeltaById]);
 
   const filteredStoresAndCaches = useMemo(() => {
     const q = railQuery.trim().toLowerCase();
-    if (!q) return storeAndCacheItems;
-    return storeAndCacheItems.filter(
-      (i) => i.name.toLowerCase().includes(q) || i.subtitle.toLowerCase().includes(q),
-    );
-  }, [storeAndCacheItems, railQuery]);
+    return storeAndCacheItems.filter((i) => {
+      if (changedOnly && sysDiff && !storeDeltaById.has(i.id) && !cacheDeltaById.has(i.id)) return false;
+      if (!q) return true;
+      return i.name.toLowerCase().includes(q) || i.subtitle.toLowerCase().includes(q);
+    });
+  }, [storeAndCacheItems, railQuery, changedOnly, sysDiff, storeDeltaById, cacheDeltaById]);
 
   const filteredTopics = useMemo(() => {
     const q = railQuery.trim().toLowerCase();
-    if (!q) return topicItems;
-    return topicItems.filter(
-      (i) => i.name.toLowerCase().includes(q) || i.subtitle.toLowerCase().includes(q),
-    );
-  }, [topicItems, railQuery]);
+    return topicItems.filter((i) => {
+      if (
+        changedOnly &&
+        sysDiff &&
+        !(i.topicProjections ?? []).some((p) => inMotionDeltaById.has(p.id))
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return i.name.toLowerCase().includes(q) || i.subtitle.toLowerCase().includes(q);
+    });
+  }, [topicItems, railQuery, changedOnly, sysDiff, inMotionDeltaById]);
 
   const selectItem = (id: string) => {
     setSelectedId(id);
@@ -2273,16 +2311,29 @@ export function SystemsAndDataView({
       <div className="sd-workspace">
         {/* Left Component & Data Rail (280px) */}
         <aside className="sd-rail">
-          {allRailItems.length > 5 && (
-            <div className="sd-rail-search">
-              <Search size={13} />
-              <input
-                type="text"
-                value={railQuery}
-                onChange={(e) => setRailQuery(e.target.value)}
-                placeholder="Filter services & data..."
-                aria-label="Filter services and data"
-              />
+          {(allRailItems.length > 5 || Boolean(sysDiff)) && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "8px 10px 0" }}>
+              {allRailItems.length > 5 && (
+                <div className="sd-rail-search" style={{ margin: 0 }}>
+                  <Search size={13} />
+                  <input
+                    type="text"
+                    value={railQuery}
+                    onChange={(e) => setRailQuery(e.target.value)}
+                    placeholder="Filter services & data..."
+                    aria-label="Filter services and data"
+                  />
+                </div>
+              )}
+              {sysDiff && (
+                <button
+                  type="button"
+                  className={`rev-changed-only-btn ${changedOnly ? "active" : ""}`}
+                  onClick={() => setChangedOnly((v) => !v)}
+                >
+                  {changedOnly ? "Showing Rev Δ only" : "Changed only (Rev Δ)"}
+                </button>
+              )}
             </div>
           )}
 
@@ -2320,6 +2371,9 @@ export function SystemsAndDataView({
                       <span className="sd-rail-body">
                         <span className="sd-rail-title-row">
                           <span className="sd-rail-title">{item.name}</span>
+                          {compDeltaById.get(item.id) && (
+                            <span className="rev-tab-badge">Δ</span>
+                          )}
                           {diffCls && (
                             <span
                               className={`sd-rail-dot ${diffCls}`}
@@ -2375,6 +2429,9 @@ export function SystemsAndDataView({
                         <span className="sd-rail-body">
                           <span className="sd-rail-title-row">
                             <span className="sd-rail-title">{item.name}</span>
+                            {(storeDeltaById.has(item.id) || cacheDeltaById.has(item.id)) && (
+                              <span className="rev-tab-badge">Δ</span>
+                            )}
                             {diffCls && (
                               <span
                                 className={`sd-rail-dot ${diffCls}`}
@@ -2425,6 +2482,9 @@ export function SystemsAndDataView({
                         <span className="sd-rail-body">
                           <span className="sd-rail-title-row">
                             <span className="sd-rail-title">{item.name}</span>
+                            {(item.topicProjections ?? []).some((p) => inMotionDeltaById.has(p.id)) && (
+                              <span className="rev-tab-badge">Δ</span>
+                            )}
                             {diffCls && (
                               <span
                                 className={`sd-rail-dot ${diffCls}`}
@@ -2466,6 +2526,7 @@ export function SystemsAndDataView({
                   <span className="sd-rail-body">
                     <span className="sd-rail-title-row">
                       <span className="sd-rail-title">Data Models & Payloads</span>
+                      {hasDomainModelDeltas && <span className="rev-tab-badge">Δ</span>}
                     </span>
                     <span className="sd-rail-sub">
                       {overviewStats.concepts} {overviewStats.concepts === 1 ? "model" : "models"} ·{" "}
@@ -2481,6 +2542,110 @@ export function SystemsAndDataView({
 
         {/* Right Detail Stage */}
         <main className="sd-stage">
+          {revDiff && (
+            <div style={{ padding: "12px 20px 0" }}>
+              <RevTabSummaryStrip tab="system" diff={revDiff} againstLabel={revAgainstLabel} />
+              {activeItem?.category === "service" && compDeltaById.get(activeItem.id) && (() => {
+                const cd = compDeltaById.get(activeItem.id)!;
+                const matchingRules = ruleDeltas.filter((r) => r.where === activeItem.id);
+                return (
+                  <div className="rev-summary-strip" style={{ marginBottom: 10 }}>
+                    <div className="rev-summary-strip-left">
+                      <RevDeltaPill kind={cd.kind} />
+                      <strong>{activeItem.name}</strong>
+                      {cd.change_kind_from && cd.change_kind_to && (
+                        <RevWasNow label="Change kind" from={cd.change_kind_from} to={cd.change_kind_to} />
+                      )}
+                      {cd.work_items.length > 0 && (
+                        <span>
+                          {cd.work_items.length} work {cd.work_items.length === 1 ? "slice" : "slices"} updated
+                        </span>
+                      )}
+                      {matchingRules.length > 0 && (
+                        <span>· {matchingRules.length} business {matchingRules.length === 1 ? "rule" : "rules"} Δ</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+              {activeItem?.category === "store" && storeDeltaById.get(activeItem.id) && (() => {
+                const sd = storeDeltaById.get(activeItem.id)!;
+                return (
+                  <div className="rev-summary-strip" style={{ marginBottom: 10 }}>
+                    <div className="rev-summary-strip-left">
+                      <RevDeltaPill kind={sd.kind} />
+                      <strong>{activeItem.name}</strong>
+                      {sd.tables_added && sd.tables_added.length > 0 && (
+                        <span>+{sd.tables_added.join(", ")}</span>
+                      )}
+                      {sd.tables_removed && sd.tables_removed.length > 0 && (
+                        <span style={{ textDecoration: "line-through" }}>-{sd.tables_removed.join(", ")}</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+              {activeItem?.category === "cache" && cacheDeltaById.get(activeItem.id) && (() => {
+                const cd = cacheDeltaById.get(activeItem.id)!;
+                return (
+                  <div className="rev-summary-strip" style={{ marginBottom: 10 }}>
+                    <div className="rev-summary-strip-left">
+                      <RevDeltaPill kind={cd.kind} />
+                      <strong>{activeItem.name}</strong>
+                      {cd.changed_fields && cd.changed_fields.length > 0 && (
+                        <span>Updated: {cd.changed_fields.join(", ")}</span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+              {selectedId === DOMAIN_MODELS_ID && sysDiff && hasDomainModelDeltas && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 6, marginBottom: 10 }}>
+                  {sysDiff.domain_concepts.map((dc) => (
+                    <div key={`dc-${dc.id}`} className={`rev-summary-strip ${dc.kind === "removed" ? "rev-delta-ghost" : ""}`}>
+                      <div className="rev-summary-strip-left">
+                        <RevDeltaPill kind={dc.kind} />
+                        <strong>Concept: {dc.name ?? humanizeId(dc.id)}</strong>
+                        {dc.attributes_added && dc.attributes_added.length > 0 && (
+                          <span>+{dc.attributes_added.join(", ")}</span>
+                        )}
+                        {dc.attributes_removed && dc.attributes_removed.length > 0 && (
+                          <span style={{ textDecoration: "line-through" }}>-{dc.attributes_removed.join(", ")}</span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {sysDiff.in_motion.map((im) => (
+                    <div
+                      key={`im-${im.id}`}
+                      className={im.omits_removed && im.omits_removed.length > 0 ? "rev-security-alert" : "rev-summary-strip"}
+                    >
+                      <div className="rev-summary-strip-left">
+                        <RevDeltaPill kind={im.kind} />
+                        <strong>Projection: {humanizeId(im.id)}</strong>
+                        {im.omits_removed && im.omits_removed.length > 0 && (
+                          <strong>Removed from omits[]: {im.omits_removed.join(", ")}</strong>
+                        )}
+                        {im.picks_added && im.picks_added.length > 0 && (
+                          <span>+picks: {im.picks_added.join(", ")}</span>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                  {sysDiff.rules.map((r) => (
+                    <div key={`rule-${r.id}`} className="rev-summary-strip">
+                      <div className="rev-summary-strip-left">
+                        <RevDeltaPill kind={r.kind} />
+                        <strong>Rule: {humanizeId(r.id)}</strong>
+                        {r.where && <span>in {humanizeId(r.where)}</span>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* ── CASE A: Selected Service / App / Module ─────────────────── */}
           {activeItem?.category === "service" && serviceDetail && (() => {
             const systemSummary = serviceDetail.meta.component?.component.does;

@@ -46,7 +46,7 @@ export interface InitiativeViewProps {
   readonly onSelectTab?: (tab: string) => void;
   readonly onSelectCapability: (
     capabilitySlug: string,
-    opts?: { initiative?: string; tab?: string },
+    opts?: { initiative?: string; tab?: string; rev?: string; diff?: "base" | "accepted" | "off" },
   ) => void;
   readonly onOpenEntity: (entityId: string, navOptions?: EntityNavOptions) => void;
   readonly onRefresh?: () => void;
@@ -550,18 +550,17 @@ export function InitiativeView({
           </div>
 
           <div className="cap-studio-actions">
-            <button
-              type="button"
-              className="cap-notes-btn"
-              onClick={() => setNotesOpen(true)}
-              title="View or add review feedback saved to this workspace's reviews/ files in Git"
-            >
-              <MessageSquare size={14} />
-              <span>Feedback &amp; Notes</span>
-              {totalReviewCount > 0 && (
-                <span className="cap-notes-count">{totalReviewCount}</span>
-              )}
-            </button>
+            {totalReviewCount > 0 && (
+              <button
+                type="button"
+                className="cap-github-link"
+                onClick={() => setNotesOpen(true)}
+                title="View archived legacy review notes"
+              >
+                <MessageSquare size={13} />
+                <span>Archived Notes ({totalReviewCount})</span>
+              </button>
+            )}
           </div>
         </div>
 
@@ -894,11 +893,19 @@ export function InitiativeView({
                       const capOpenQuestions = (loaded?.manifest.questions ?? []).filter(
                         (q) => q.status !== "answered",
                       ).length;
+                      const inReviewRevs =
+                        summary?.in_review_revisions ??
+                        (loaded?.revisions ?? [])
+                          .filter((r) => r.status === "in_review")
+                          .map((r) => ({ id: r.id, summary: r.summary, author: r.author, is_stale: r.is_stale }));
+                      const inReviewCount = summary?.in_review_count ?? inReviewRevs.length;
+                      const firstInReview = inReviewRevs[0];
 
                       return (
-                        <button
+                        <div
                           key={capRef.capability}
-                          type="button"
+                          role={targetSlug ? "button" : undefined}
+                          tabIndex={targetSlug ? 0 : -1}
                           className={`cap-portfolio-card ${disposition}`}
                           onClick={() => {
                             if (targetSlug) {
@@ -907,7 +914,15 @@ export function InitiativeView({
                               });
                             }
                           }}
-                          disabled={!targetSlug}
+                          onKeyDown={(e) => {
+                            if (targetSlug && (e.key === "Enter" || e.key === " ")) {
+                              e.preventDefault();
+                              onSelectCapability(targetSlug, {
+                                initiative: initiative.slug,
+                              });
+                            }
+                          }}
+                          aria-disabled={!targetSlug || undefined}
                         >
                           <div className="cap-pcard-top">
                             <div className="cap-pcard-badges">
@@ -924,6 +939,24 @@ export function InitiativeView({
                                 >
                                   {formatPostureLabel(posture)}
                                 </span>
+                              )}
+                              {inReviewCount > 0 && firstInReview && targetSlug && (
+                                <button
+                                  type="button"
+                                  className="init-cap-review-pill"
+                                  title={`Open proposed revision: ${firstInReview.summary}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onSelectCapability(targetSlug, {
+                                      initiative: initiative.slug,
+                                      rev: firstInReview.id,
+                                      diff: "base",
+                                    });
+                                  }}
+                                >
+                                  <span className="cap-rev-dot in_review" aria-hidden="true" />
+                                  {inReviewCount === 1 ? "In Review" : `${inReviewCount} In Review`}
+                                </button>
                               )}
                             </div>
 
@@ -997,7 +1030,7 @@ export function InitiativeView({
                               </span>
                             )}
                           </div>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>

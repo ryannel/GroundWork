@@ -12,7 +12,7 @@ import type {
   TopicFile,
 } from "@groundwork/schema";
 import { buildIndex, type DerivedEdge, type EdgeKind } from "./index-builder.js";
-import type { LoadedCapability, LoadedComponent, LoadedSystem, SpaceModel } from "./model.js";
+import type { LoadedCapabilitySnapshot, LoadedComponent, LoadedSystem, SpaceModel } from "./model.js";
 import type { DiffEntry } from "./plan-apply.js";
 
 export interface CapabilityDiffResult {
@@ -176,7 +176,7 @@ function toDiffKind(kind?: CapabilityChangeKind): DiffEntry["kind"] | undefined 
  */
 export function synthesizeCapabilityDiff(
   space: SpaceModel,
-  capability: LoadedCapability,
+  capability: LoadedCapabilitySnapshot,
 ): CapabilityDiffResult {
   const afterSystems: MutableSystem[] = structuredClone(space.systems) as unknown as MutableSystem[];
   const diff: DiffEntry[] = [];

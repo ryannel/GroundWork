@@ -269,6 +269,8 @@ describe("Schema enhancements, plain-English synthesis, diff fixes, linter, and 
           ],
         },
         reviews: [],
+        tree_sha256: "",
+        revisions: [],
       };
 
       const res = synthesizeCapabilityDiff(space, cap);
@@ -361,6 +363,8 @@ describe("Schema enhancements, plain-English synthesis, diff fixes, linter, and 
           ],
         },
         reviews: [],
+        tree_sha256: "",
+        revisions: [],
       };
 
       const report = evaluateCapability(space, cap);

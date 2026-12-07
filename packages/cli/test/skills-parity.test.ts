@@ -12,7 +12,7 @@ const EXAMPLE_ACME = path.join(REPO_ROOT, "packages/core/test/fixtures/acme-org"
 const TSX_LOADER = createRequire(import.meta.url).resolve("tsx");
 
 describe("GroundWork skills parity", () => {
-  it("manifest lists all 7 GroundWork skills with valid frontmatter and existing files", () => {
+  it("manifest lists all 8 GroundWork skills with valid frontmatter and existing files", () => {
     const manifestPath = path.join(SKILLS_DIR, "manifest.json");
     expect(fs.existsSync(manifestPath)).toBe(true);
     const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8")) as {
@@ -21,7 +21,7 @@ describe("GroundWork skills parity", () => {
     };
 
     expect(manifest.schema_version).toBe(1);
-    expect(manifest.skills.length).toBe(7);
+    expect(manifest.skills.length).toBe(8);
 
     for (const s of manifest.skills) {
       const abs = path.join(REPO_ROOT, s.path);

@@ -19,19 +19,26 @@ import type { EntityNavOptions } from "../../router";
 import type {
   CapabilityChangeKind,
   CapabilityDesignScreenSpec,
+  CapabilitySemanticDiff,
   DesignInterfaceOperation,
   DesignInterfaceSpec,
   FieldDiffSpec,
+  InterfaceOperationDelta,
   LoadedCapabilityPayload,
   SpacePayload,
 } from "../../types";
 import { humanizeId, renderInlineText, resolveEntityMeta, safeText } from "./humanize";
+import { RevDeltaPill, RevTabSummaryStrip } from "./RevisionDiffChrome";
 import { ScreenStage } from "./ScreenStage";
 import "./walkthrough-ux.css";
 
 export interface ConsumerExperienceViewProps {
   readonly space: SpacePayload;
   readonly capability: LoadedCapabilityPayload;
+  readonly revDiff?: CapabilitySemanticDiff;
+  readonly revAgainstLabel?: string;
+  readonly activeRevId?: string;
+  readonly baseRevId?: string;
   readonly theme: "light" | "dark";
   readonly onOpenEntity: (entityId: string, navOptions?: EntityNavOptions) => void;
   readonly onNavigateTab: (tab: string, opts?: { wt?: string; step?: number }) => void;
@@ -144,15 +151,17 @@ function FieldDiffTable({
 
 function OperationCard({
   op,
+  revOpDelta,
 }: {
   readonly op: DesignInterfaceOperation;
+  readonly revOpDelta?: InterfaceOperationDelta;
 }) {
   const methodLabel = op.method ? op.method.toUpperCase() : "RPC";
   const endpointLabel = op.path ?? op.rpc ?? "Operation";
   const hasHeaders = Boolean(op.response_headers && Object.keys(op.response_headers).length > 0);
 
   return (
-    <div className="cx-op-card">
+    <div className={`cx-op-card ${revOpDelta ? "rev-delta-card" : ""}`}>
       <div className="cx-op-head">
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span className={`cx-method-badge ${methodClass(op.method)}`}>{methodLabel}</span>
@@ -160,6 +169,7 @@ function OperationCard({
           {op.change_kind && op.change_kind !== "unchanged" && (
             <span className={`cx-diff-pill ${op.change_kind}`}>{diffLabel(op.change_kind)}</span>
           )}
+          {revOpDelta && <RevDeltaPill kind={revOpDelta.kind} />}
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           {op.idempotency_key && (
@@ -230,9 +240,20 @@ function OperationCard({
   );
 }
 
+function opDeltaKey(op: DesignInterfaceOperation): string {
+  if (op.rpc) return `RPC ${op.rpc}`;
+  const method = op.method?.toUpperCase() ?? "";
+  const p = op.path ?? "";
+  return `${method} ${p}`.trim() || "operation";
+}
+
 export function ConsumerExperienceView({
   space,
   capability,
+  revDiff,
+  revAgainstLabel,
+  activeRevId,
+  baseRevId,
   theme,
   onOpenEntity,
   onNavigateTab,
@@ -242,6 +263,19 @@ export function ConsumerExperienceView({
   const interfaces: readonly DesignInterfaceSpec[] = design?.interfaces ?? [];
   const devex = design?.developer_experience;
   const walkthroughs = capability.walkthroughs?.walkthroughs ?? capability.manifest.walkthroughs ?? [];
+
+  const screenDeltaById = useMemo(
+    () => new Map((revDiff?.design.screens ?? []).map((s) => [s.id, s])),
+    [revDiff],
+  );
+  const removedScreens = useMemo(
+    () => (revDiff?.design.screens ?? []).filter((s) => s.kind === "removed"),
+    [revDiff],
+  );
+  const ifaceDeltaById = useMemo(
+    () => new Map((revDiff?.design.interfaces ?? []).map((i) => [i.id, i])),
+    [revDiff],
+  );
 
   const hasScreens = screens.length > 0;
   const hasInterfaces = interfaces.length > 0 || Boolean(devex);
@@ -350,6 +384,7 @@ export function ConsumerExperienceView({
   return (
     <div className="cx-page">
       <div className="cx-container">
+        <RevTabSummaryStrip tab="design" diff={revDiff} againstLabel={revAgainstLabel} />
         {/* Consumer Journey Header */}
         <section className="cx-hero">
           <div className="cx-hero-copy">
@@ -420,11 +455,12 @@ export function ConsumerExperienceView({
               {screens.map((sc) => {
                 const isSelected = sc.screen === activeScreen.screen;
                 const scTitle = sc.title ?? humanizeId(sc.screen);
+                const scDelta = screenDeltaById.get(sc.screen);
                 return (
                   <button
                     key={sc.screen}
                     type="button"
-                    className={`cx-screen-card-btn ${isSelected ? "active" : ""}`}
+                    className={`cx-screen-card-btn ${isSelected ? "active" : ""} ${scDelta ? "rev-delta-card" : ""}`}
                     onClick={() => {
                       setSelectedScreenId(sc.screen);
                       setHighlightedRegion(undefined);
@@ -434,11 +470,14 @@ export function ConsumerExperienceView({
                       <strong className="cx-screen-card-title">
                         {scTitle}
                       </strong>
-                      {sc.change_kind !== "unchanged" && (
-                        <span className={`cx-diff-pill ${sc.change_kind}`}>
-                          {diffLabel(sc.change_kind)}
-                        </span>
-                      )}
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+                        {scDelta && <RevDeltaPill kind={scDelta.kind} />}
+                        {sc.change_kind !== "unchanged" && (
+                          <span className={`cx-diff-pill ${sc.change_kind}`}>
+                            {diffLabel(sc.change_kind)}
+                          </span>
+                        )}
+                      </span>
                     </div>
                     <div style={{ fontSize: 11.5, color: "var(--text-faint)", minWidth: 0, width: "100%" }}>
                       {sc.route && (
@@ -450,6 +489,20 @@ export function ConsumerExperienceView({
                   </button>
                 );
               })}
+              {removedScreens.map((sc) => (
+                <div
+                  key={`rm-screen-${sc.id}`}
+                  className="cx-screen-card-btn rev-delta-ghost"
+                  style={{ cursor: "default" }}
+                >
+                  <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 6, width: "100%" }}>
+                    <strong className="cx-screen-card-title" style={{ textDecoration: "line-through" }}>
+                      {sc.title ?? humanizeId(sc.id)}
+                    </strong>
+                    <RevDeltaPill kind="removed" />
+                  </div>
+                </div>
+              ))}
             </div>
 
             {/* Main Split: ScreenStage + What Changed & Data Connections */}
@@ -459,6 +512,10 @@ export function ConsumerExperienceView({
                 capability={capability}
                 screen={activeScreen}
                 highlight={highlightedRegion}
+                activeRevId={activeRevId}
+                baseRevId={baseRevId}
+                revDiffActive={Boolean(revDiff)}
+                screenChanged={Boolean(screenDeltaById.get(activeScreen.screen))}
                 theme={theme}
                 onSelectRegion={(regionId) => setHighlightedRegion(regionId)}
               />
@@ -735,16 +792,32 @@ export function ConsumerExperienceView({
                 </div>
 
                 {/* Operations */}
-                {activeInterface.operations && activeInterface.operations.length > 0 && (
-                  <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                    {activeInterface.operations.map((op, idx) => (
-                      <OperationCard
-                        key={`${op.method ?? "rpc"}-${op.path ?? op.rpc ?? idx}`}
-                        op={op}
-                      />
-                    ))}
-                  </div>
-                )}
+                {activeInterface.operations && activeInterface.operations.length > 0 && (() => {
+                  const ifaceDelta = ifaceDeltaById.get(activeInterface.surface);
+                  const opDeltaByKey = new Map((ifaceDelta?.operations ?? []).map((o) => [o.key, o]));
+                  const removedOps = (ifaceDelta?.operations ?? []).filter((o) => o.kind === "removed");
+                  return (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
+                      {activeInterface.operations.map((op, idx) => (
+                        <OperationCard
+                          key={`${op.method ?? "rpc"}-${op.path ?? op.rpc ?? idx}`}
+                          op={op}
+                          revOpDelta={opDeltaByKey.get(opDeltaKey(op))}
+                        />
+                      ))}
+                      {removedOps.map((rop) => (
+                        <div key={`rm-op-${rop.key}`} className="cx-op-card rev-delta-ghost" style={{ padding: "10px 14px" }}>
+                          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                            <RevDeltaPill kind="removed" />
+                            <span className="mono" style={{ textDecoration: "line-through", fontSize: 12.5 }}>
+                              {rop.key}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
 
                 {/* Interface-level Call -> Response Examples */}
                 {activeInterface.examples && activeInterface.examples.length > 0 && (

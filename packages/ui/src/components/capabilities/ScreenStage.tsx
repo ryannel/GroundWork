@@ -27,6 +27,10 @@ export interface ScreenStageProps {
   readonly screen: CapabilityDesignScreenSpec;
   readonly initialState?: string;
   readonly highlight?: string;
+  readonly activeRevId?: string;
+  readonly baseRevId?: string;
+  readonly revDiffActive?: boolean;
+  readonly screenChanged?: boolean;
   readonly theme: "light" | "dark";
   readonly compact?: boolean;
   readonly userSees?: string;
@@ -100,6 +104,10 @@ export function ScreenStage({
   screen,
   initialState,
   highlight,
+  activeRevId,
+  baseRevId,
+  revDiffActive = false,
+  screenChanged = false,
   theme,
   compact = false,
   userSees,
@@ -114,8 +122,13 @@ export function ScreenStage({
   const [activeState, setActiveState] = useState<string>(initialState ?? states[0]?.id ?? "default");
   const [viewport, setViewport] = useState<"desktop" | "mobile">("desktop");
   const [xray, setXray] = useState(false);
+  const [abMode, setAbMode] = useState<"rev" | "base">("rev");
   const [activeHotspotId, setActiveHotspotId] = useState<string | null>(highlight ?? null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+
+  useEffect(() => {
+    setAbMode("rev");
+  }, [activeRevId, revDiffActive]);
 
   useEffect(() => {
     setActiveState(initialState ?? states[0]?.id ?? "default");
@@ -255,7 +268,12 @@ export function ScreenStage({
     return list;
   }, [medium.hotspots, screen.regions]);
 
-  const iframeKey = `${screen.screen}:${medium.path ?? medium.url ?? ""}:${theme}:${xray ? "1" : "0"}`;
+  const effectiveAssetRev = revDiffActive && abMode === "base" ? baseRevId : activeRevId;
+  const showAbToggle = Boolean(
+    revDiffActive && activeRevId && (medium.kind === "html-mockup" || medium.kind === "image") && medium.path,
+  );
+
+  const iframeKey = `${screen.screen}:${medium.path ?? medium.url ?? ""}:${effectiveAssetRev ?? "accepted"}:${theme}:${xray ? "1" : "0"}`;
 
   const iframeSrc = useMemo(() => {
     if (medium.kind === "html-mockup" && medium.path) {
@@ -265,10 +283,11 @@ export function ScreenStage({
         medium.path,
         space.project_id ?? undefined,
         {
-          state: initialState ?? states[0]?.id ?? "default",
+          state: activeState,
           xray,
           highlight: activeHotspotId ?? highlight,
           theme,
+          ...(effectiveAssetRev ? { rev: effectiveAssetRev } : {}),
         },
       );
     }
@@ -283,12 +302,12 @@ export function ScreenStage({
     space.workspace.id,
     space.project_id,
     capability.slug,
-    initialState,
-    states,
+    activeState,
     xray,
     activeHotspotId,
     highlight,
     theme,
+    effectiveAssetRev,
   ]);
 
   const assetImageSrc = useMemo(() => {
@@ -298,10 +317,11 @@ export function ScreenStage({
         capability.slug,
         medium.path,
         space.project_id ?? undefined,
+        effectiveAssetRev,
       );
     }
     return null;
-  }, [medium.kind, medium.path, space.workspace.id, space.project_id, capability.slug]);
+  }, [medium.kind, medium.path, space.workspace.id, space.project_id, capability.slug, effectiveAssetRev]);
 
   const showViewportToggle = Boolean(iframeSrc);
   const showXrayToggle = medium.kind === "html-mockup" && Boolean(medium.path);
@@ -429,6 +449,29 @@ export function ScreenStage({
         </div>
 
         <div className="cx-stage-controls">
+          {showAbToggle && (
+            <div
+              className="cap-rev-target-seg"
+              role="group"
+              aria-label="Compare revision vs base visual"
+              title={screenChanged ? "Compare this revision's screen against base" : "Toggle between revision and base visual"}
+            >
+              <button
+                type="button"
+                className={abMode === "rev" ? "active" : ""}
+                onClick={() => setAbMode("rev")}
+              >
+                Rev
+              </button>
+              <button
+                type="button"
+                className={abMode === "base" ? "active" : ""}
+                onClick={() => setAbMode("base")}
+              >
+                Base
+              </button>
+            </div>
+          )}
           {showXrayToggle && (
             <button
               type="button"

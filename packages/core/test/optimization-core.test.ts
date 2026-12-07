@@ -130,12 +130,12 @@ describe("SQLite SpaceStore + AI query primitives", () => {
     }
   });
 
-  it("syncs all 7 bundled GroundWork skills and writes .groundwork/skills-lock.json", () => {
+  it("syncs all bundled GroundWork skills and writes .groundwork/skills-lock.json", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-skills-"));
     try {
       const first = syncSkillsToWorkspace(tmpDir);
-      expect(first.total).toBe(7);
-      expect(first.written.length).toBe(7);
+      expect(first.total).toBe(8);
+      expect(first.written.length).toBe(8);
       expect(fs.existsSync(first.lockfile_path)).toBe(true);
       expect(first.symlinks.map((s) => s.link_path)).toEqual([
         ".claude/skills",
@@ -153,7 +153,7 @@ describe("SQLite SpaceStore + AI query primitives", () => {
 
       const second = syncSkillsToWorkspace(tmpDir);
       expect(second.written.length).toBe(0);
-      expect(second.unchanged.length).toBe(7);
+      expect(second.unchanged.length).toBe(8);
       expect(second.symlinks.every((s) => s.status === "unchanged")).toBe(true);
 
       // Existing real directory is preserved via per-skill symlinks

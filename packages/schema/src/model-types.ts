@@ -99,6 +99,11 @@ export interface GlossaryEntry {
   readonly system_id?: string;
 }
 
+export interface SpaceGitHubConfig {
+  readonly repo?: string;
+  readonly issues_url?: string;
+}
+
 export interface SpaceConfig {
   readonly schema_version: SchemaVersion;
   readonly id: string;
@@ -107,6 +112,8 @@ export interface SpaceConfig {
   readonly summary?: string;
   readonly description?: string;
   readonly private?: boolean;
+  readonly github?: SpaceGitHubConfig;
+  readonly ui_url?: string;
   readonly repos?: Readonly<Record<string, RepoConfig>>;
   readonly teams?: readonly Team[];
   readonly actors?: readonly Actor[];

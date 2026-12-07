@@ -17,14 +17,18 @@ import {
   computeTriggerReachability,
   defaultFileCache,
   deriveSurfaceCountsByModule,
+  detectWorkspaceGitHubMeta,
+  diffCapabilitySnapshots,
   discoverWorkspaces,
   evaluateCapability,
+  evaluateCapabilityRevision,
   evaluateComponentHandlers,
   evaluateInitiative,
   evaluatePlanGates,
   findTriggerSymbol,
   getSupersededPlanSlugs,
   isPlanSupersededByCapability,
+  listCapabilityRevisions,
   loadJsonObjectSafe,
   loadSpace,
   MAX_EXPANDED_SYSTEMS,
@@ -41,7 +45,12 @@ import {
   resolveSpaceDir,
   summarizeAmendments,
   synthesizeCapabilityDiff,
+  type CapabilitySemanticDiff,
   type ContextFocus,
+  type LoadedCapability,
+  type LoadedCapabilityRevision,
+  type LoadedCapabilitySnapshot,
+  type SpaceModel,
   type SpaceStore,
 } from "@groundwork/core";
 import type {
@@ -49,6 +58,7 @@ import type {
   CallGraphEvidence,
   CallGraphLogicNode,
   CallGraphSymbol,
+  CapabilityRevisionSummary,
   MapView,
   ScreenBlueprintEvidence,
   WalkthroughsFile,
@@ -156,6 +166,263 @@ function readRequestBody(req: http.IncomingMessage): Promise<string> {
     req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
     req.on("error", reject);
   });
+}
+
+const SAFE_SLUG_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/;
+
+function isSafeSlug(slug: string): boolean {
+  return Boolean(slug) && !slug.includes("..") && !slug.includes("/") && !slug.includes("\\") && SAFE_SLUG_RE.test(slug);
+}
+
+function readRootCapabilityRevisionId(capDir: string): string | undefined {
+  const manifestPath = path.join(capDir, "capability.yaml");
+  if (!fs.existsSync(manifestPath)) return undefined;
+  try {
+    const raw = yaml.load(fs.readFileSync(manifestPath, "utf8")) as { revision?: { id?: string } } | undefined;
+    return typeof raw?.revision?.id === "string" && raw.revision.id.trim() ? raw.revision.id.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Resolves a capability design/asset file path, optionally scoped to a revision (`&rev=<revId>`).
+ * Resolution order when `revId` is present:
+ *   1. If `capabilities/<slug>/revisions/<revId>` exists:
+ *      - `revisions/<revId>/design/<relFile>`
+ *      - `revisions/<revId>/<relFile>`
+ *      - fallback to shared `capabilities/<slug>/assets/<relFile>` (or `capabilities/<slug>/<relFile>` when `relFile` starts with `assets/`)
+ *   2. Else if `revId === root.manifest.revision?.id`:
+ *      - root `capabilities/<slug>/design/<relFile>`
+ *      - root `capabilities/<slug>/<relFile>`
+ */
+function resolveCapabilityFileForRev(
+  spaceDir: string,
+  capabilitySlug: string,
+  relFile: string,
+  revId?: string,
+): { designRoot: string; targetPath: string } | undefined {
+  const capDir = path.resolve(spaceDir, "capabilities", capabilitySlug);
+  const rootDesignDir = path.join(capDir, "design");
+
+  if (revId) {
+    const revDir = path.join(capDir, "revisions", revId);
+    const revDesignDir = path.join(revDir, "design");
+    if (fs.existsSync(revDir) && fs.statSync(revDir).isDirectory()) {
+      const candidates = [
+        path.resolve(revDesignDir, relFile),
+        path.resolve(revDir, relFile),
+        path.resolve(capDir, "assets", relFile),
+        ...(relFile.replace(/\\/g, "/").startsWith("assets/") ? [path.resolve(capDir, relFile)] : []),
+      ];
+      for (const cand of candidates) {
+        if (isPathInside(spaceDir, cand) && fs.existsSync(cand) && fs.statSync(cand).isFile()) {
+          return { designRoot: revDesignDir, targetPath: cand };
+        }
+      }
+      return undefined;
+    }
+
+    // If the revision was promoted & its directory removed, check if revId matches root.manifest.revision.id
+    const rootRevId = readRootCapabilityRevisionId(capDir);
+    if (rootRevId !== revId) {
+      return undefined;
+    }
+  }
+
+  const candidateFromDesign = path.resolve(rootDesignDir, relFile);
+  const candidateFromCap = path.resolve(capDir, relFile);
+  const targetPath = fs.existsSync(candidateFromDesign) ? candidateFromDesign : candidateFromCap;
+  if (isPathInside(spaceDir, targetPath) && fs.existsSync(targetPath) && fs.statSync(targetPath).isFile()) {
+    return { designRoot: rootDesignDir, targetPath };
+  }
+  return undefined;
+}
+
+function serializeCapabilitySnapshot(
+  space: SpaceModel,
+  cap: LoadedCapability,
+  snapshot: LoadedCapabilitySnapshot,
+  baseCompiledTokens: ReturnType<typeof compileDtcgTokens>["tokens"] | undefined,
+  revisions: readonly CapabilityRevisionSummary[],
+  rev?: LoadedCapabilityRevision,
+) {
+  const validation = rev ? evaluateCapabilityRevision(space, cap, rev) : evaluateCapability(space, snapshot);
+  const readiness = computeChangeReadiness(space, snapshot);
+  const projection_checks = checkProjectionBoundaries(snapshot);
+  const amendment_summary = summarizeAmendments(snapshot);
+  const coverage = computeCapabilityCoverage(snapshot);
+  const synthesized = synthesizeCapabilityDiff(space, snapshot);
+  const parentInit =
+    (snapshot.manifest.initiative
+      ? space.initiatives.find((i) => i.id === snapshot.manifest.initiative)
+      : undefined) ??
+    space.initiatives.find((i) => i.manifest.capabilities.some((ref) => ref.capability === snapshot.id));
+  const parent_initiative = parentInit
+    ? { id: parentInit.id, slug: parentInit.slug, title: parentInit.manifest.title }
+    : undefined;
+  const inherited_decisions = parentInit
+    ? (parentInit.manifest.decisions ?? []).filter(
+        (d) =>
+          !d.applies_to ||
+          d.applies_to.length === 0 ||
+          d.applies_to.includes(snapshot.id) ||
+          d.applies_to.includes(snapshot.slug),
+      )
+    : [];
+  const walkthroughs: WalkthroughsFile | undefined =
+    snapshot.walkthroughs ??
+    (snapshot.manifest.walkthroughs && snapshot.manifest.walkthroughs.length > 0
+      ? {
+          schema_version: 2,
+          capability: snapshot.id,
+          walkthroughs: snapshot.manifest.walkthroughs,
+        }
+      : undefined);
+
+  return {
+    id: snapshot.id,
+    slug: snapshot.slug,
+    manifest: snapshot.manifest,
+    ...(cap.manifest.revision ? { revision: cap.manifest.revision } : {}),
+    revisions,
+    ...(parent_initiative ? { parent_initiative } : {}),
+    inherited_decisions,
+    ...(walkthroughs ? { walkthroughs } : {}),
+    ...(snapshot.design ? { design: snapshot.design } : {}),
+    ...(snapshot.data ? { data: snapshot.data } : {}),
+    ...(snapshot.topology ? { topology: snapshot.topology } : {}),
+    ...(snapshot.delivery ? { delivery: snapshot.delivery } : {}),
+    ...(snapshot.proof ? { proof: snapshot.proof } : {}),
+    reviews: cap.reviews,
+    validation,
+    readiness,
+    projection_checks,
+    amendment_summary,
+    coverage,
+    after_systems: synthesized.after_systems,
+    after_edges: synthesized.after_edges,
+    diff: synthesized.diff,
+    ...(baseCompiledTokens ? { compiled_tokens: baseCompiledTokens } : {}),
+  };
+}
+
+export interface SerializedCapabilityRevisionPayload {
+  readonly revision: CapabilityRevisionSummary;
+  readonly capability: ReturnType<typeof serializeCapabilitySnapshot>;
+  readonly against_rev_id: string;
+  readonly against_label: string;
+  readonly diff: CapabilitySemanticDiff;
+}
+
+export function serializeCapabilityRevision(
+  groundworkRoot: string,
+  wsId: string,
+  capabilitySlug: string,
+  revSlug: string,
+  opts: { projectId?: string; against?: string } = {},
+): SerializedCapabilityRevisionPayload {
+  const workspaces = discoverWorkspaces(groundworkRoot);
+  const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
+  if (!ws) throw new Error(`Workspace not found: ${wsId}`);
+  const effectiveProject = opts.projectId ?? (ws.mode === "multi-project" ? ws.projects[0] : undefined);
+  const spaceDir = resolveSpaceDir(ws, effectiveProject);
+  const space = loadSpace(spaceDir);
+  const cap = space.capabilities.find(
+    (c) => c.slug === capabilitySlug || c.id === capabilitySlug || c.id === `capability:${capabilitySlug}`,
+  );
+  if (!cap) throw new Error(`Capability not found: ${capabilitySlug}`);
+
+  const revList = listCapabilityRevisions(cap);
+  const baseCompiledTokens = space.design_system?.tokens
+    ? compileDtcgTokens(space.design_system.tokens as Record<string, unknown>).tokens
+    : undefined;
+
+  const matchedRev = cap.revisions.find((r) => r.meta.id === revSlug);
+  const isAcceptedRootRev = !matchedRev && cap.manifest.revision?.id === revSlug;
+
+  if (!matchedRev && !isAcceptedRootRev) {
+    throw new Error(`Revision '${revSlug}' not found on capability '${cap.slug}'`);
+  }
+
+  const targetSnapshot: LoadedCapabilitySnapshot = matchedRev ? matchedRev.snapshot : cap;
+  const targetDir = matchedRev ? matchedRev.dir : cap.dir;
+  const revisionSummary: CapabilityRevisionSummary = matchedRev
+    ? revList.revisions.find((r) => r.id === matchedRev.meta.id)!
+    : revList.accepted;
+
+  const against = opts.against?.trim() || "base";
+  let baseSnapshot: LoadedCapabilitySnapshot;
+  let baseDir: string;
+  let against_rev_id: string;
+  let against_label: string;
+
+  if (against === "accepted") {
+    baseSnapshot = cap;
+    baseDir = cap.dir;
+    against_rev_id = cap.manifest.revision?.id ?? "initial";
+    against_label = "Accepted";
+  } else if (against === "base") {
+    if (matchedRev) {
+      const archived = cap.revisions.find((r) => r.meta.id === matchedRev.meta.base_rev_id);
+      if (archived) {
+        baseSnapshot = archived.snapshot;
+        baseDir = archived.dir;
+        against_rev_id = archived.meta.id;
+        against_label = archived.meta.id;
+      } else {
+        baseSnapshot = cap;
+        baseDir = cap.dir;
+        against_rev_id = cap.manifest.revision?.id ?? "initial";
+        against_label = "Accepted";
+      }
+    } else {
+      const prev = cap.revisions.find((r) => r.meta.superseded_by === revSlug);
+      if (prev) {
+        baseSnapshot = prev.snapshot;
+        baseDir = prev.dir;
+        against_rev_id = prev.meta.id;
+        against_label = prev.meta.id;
+      } else {
+        baseSnapshot = cap;
+        baseDir = cap.dir;
+        against_rev_id = revSlug;
+        against_label = "Accepted";
+      }
+    }
+  } else if (cap.manifest.revision?.id === against) {
+    baseSnapshot = cap;
+    baseDir = cap.dir;
+    against_rev_id = against;
+    against_label = "Accepted";
+  } else {
+    const other = cap.revisions.find((r) => r.meta.id === against);
+    if (!other) {
+      throw new Error(`Comparison revision '${against}' not found on capability '${cap.slug}'`);
+    }
+    baseSnapshot = other.snapshot;
+    baseDir = other.dir;
+    against_rev_id = other.meta.id;
+    against_label = other.meta.id;
+  }
+
+  const capability = serializeCapabilitySnapshot(
+    space,
+    cap,
+    targetSnapshot,
+    baseCompiledTokens,
+    revList.revisions,
+    matchedRev,
+  );
+  const diff = diffCapabilitySnapshots(baseSnapshot, targetSnapshot, { baseDir, targetDir });
+
+  return {
+    revision: revisionSummary,
+    capability,
+    against_rev_id,
+    against_label,
+    diff,
+  };
 }
 
 export function serializeSpace(groundworkRoot: string, wsId: string, projectId?: string, includeFindings = true) {
@@ -323,63 +590,8 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
     : undefined;
 
   const capabilities = space.capabilities.map((cap) => {
-    const validation = evaluateCapability(space, cap);
-    const readiness = computeChangeReadiness(space, cap);
-    const projection_checks = checkProjectionBoundaries(cap);
-    const amendment_summary = summarizeAmendments(cap);
-    const coverage = computeCapabilityCoverage(cap);
-    const synthesized = synthesizeCapabilityDiff(space, cap);
-    const parentInit =
-      (cap.manifest.initiative
-        ? space.initiatives.find((i) => i.id === cap.manifest.initiative)
-        : undefined) ??
-      space.initiatives.find((i) =>
-        i.manifest.capabilities.some((ref) => ref.capability === cap.id),
-      );
-    const parent_initiative = parentInit
-      ? { id: parentInit.id, slug: parentInit.slug, title: parentInit.manifest.title }
-      : undefined;
-    const inherited_decisions = parentInit
-      ? (parentInit.manifest.decisions ?? []).filter(
-          (d) =>
-            !d.applies_to ||
-            d.applies_to.length === 0 ||
-            d.applies_to.includes(cap.id) ||
-            d.applies_to.includes(cap.slug),
-        )
-      : [];
-    const walkthroughs: WalkthroughsFile | undefined =
-      cap.walkthroughs ??
-      (cap.manifest.walkthroughs && cap.manifest.walkthroughs.length > 0
-        ? {
-            schema_version: 2,
-            capability: cap.id,
-            walkthroughs: cap.manifest.walkthroughs,
-          }
-        : undefined);
-    return {
-      id: cap.id,
-      slug: cap.slug,
-      manifest: cap.manifest,
-      ...(parent_initiative ? { parent_initiative } : {}),
-      inherited_decisions,
-      ...(walkthroughs ? { walkthroughs } : {}),
-      ...(cap.design ? { design: cap.design } : {}),
-      ...(cap.data ? { data: cap.data } : {}),
-      ...(cap.topology ? { topology: cap.topology } : {}),
-      ...(cap.delivery ? { delivery: cap.delivery } : {}),
-      ...(cap.proof ? { proof: cap.proof } : {}),
-      reviews: cap.reviews,
-      validation,
-      readiness,
-      projection_checks,
-      amendment_summary,
-      coverage,
-      after_systems: synthesized.after_systems,
-      after_edges: synthesized.after_edges,
-      diff: synthesized.diff,
-      ...(baseCompiledTokens ? { compiled_tokens: baseCompiledTokens } : {}),
-    };
+    const revList = listCapabilityRevisions(cap);
+    return serializeCapabilitySnapshot(space, cap, cap, baseCompiledTokens, revList.revisions);
   });
 
   const capPayloadById = new Map(capabilities.map((c) => [c.id, c]));
@@ -388,6 +600,15 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
     const capability_summaries = init.manifest.capabilities.map((ref) => {
       const cap = capPayloadById.get(ref.capability);
       const readiness = cap?.readiness ?? [];
+      const in_review_revisions = (cap?.revisions ?? [])
+        .filter((r) => r.status === "in_review")
+        .map((r) => ({
+          id: r.id,
+          summary: r.summary,
+          author: r.author,
+          is_stale: r.is_stale,
+          ...(r.issue ? { issue: r.issue } : {}),
+        }));
       return {
         capability_id: ref.capability,
         ...(cap ? { slug: cap.slug, title: cap.manifest.title } : {}),
@@ -399,6 +620,8 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
         ready_changes: readiness.filter((r) => r.status === "ready").length,
         blocked_changes: readiness.filter((r) => r.status === "blocked").length,
         draft_changes: readiness.filter((r) => r.status === "draft").length,
+        in_review_count: in_review_revisions.length,
+        in_review_revisions,
       };
     });
     return {
@@ -410,10 +633,14 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
     };
   });
 
+  const githubMeta = detectWorkspaceGitHubMeta(spaceDir, space.config);
+  const hasGithubMeta = Boolean(githubMeta.repo || githubMeta.issues_url || githubMeta.ui_url);
+
   return {
     workspace: ws,
     project_id: effectiveProject ?? null,
     config: space.config,
+    ...(hasGithubMeta ? { github: githubMeta } : {}),
     domains: space.domains,
     glossary: space.glossary,
     ...(space.design_system
@@ -1314,18 +1541,68 @@ export function startServer(options: ServeOptions): http.Server {
         return;
       }
 
+      // Lazy-hydrated single capability revision + semantic diff endpoint
+      if (pathname === "/api/capability-revision" && req.method === "GET") {
+        const wsId = reqUrl.searchParams.get("workspace") ?? "";
+        const projectId = reqUrl.searchParams.get("project") ?? undefined;
+        const capabilitySlug = reqUrl.searchParams.get("capability") ?? "";
+        const revSlug = reqUrl.searchParams.get("rev") ?? "";
+        const against = reqUrl.searchParams.get("against") ?? "base";
+
+        if (!wsId || !capabilitySlug || !revSlug) {
+          sendJson(res, 400, { error: "Missing required query parameters: workspace, capability, rev" });
+          return;
+        }
+        if (!isSafeSlug(capabilitySlug)) {
+          sendJson(res, 400, { error: "Invalid capability slug" });
+          return;
+        }
+        if (!isSafeSlug(revSlug)) {
+          sendJson(res, 400, { error: "Invalid revision slug" });
+          return;
+        }
+        if (against !== "base" && against !== "accepted" && !isSafeSlug(against)) {
+          sendJson(res, 400, { error: "Invalid against parameter" });
+          return;
+        }
+        try {
+          const payload = serializeCapabilityRevision(groundworkRoot, wsId, capabilitySlug, revSlug, {
+            ...(projectId ? { projectId } : {}),
+            against,
+          });
+          sendJson(res, 200, payload);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const status = msg.includes("not found") ? 404 : 400;
+          sendJson(res, status, { error: msg });
+        }
+        return;
+      }
+
       // Sandboxed prototype HTML endpoint with strict no-network CSP + DTCG tokens + X-Ray + Highlight script
       if (pathname === "/api/prototype") {
         const wsId = reqUrl.searchParams.get("workspace") ?? "";
         const projectId = reqUrl.searchParams.get("project") ?? undefined;
         const planSlug = reqUrl.searchParams.get("plan") ?? "";
         const capabilitySlug = reqUrl.searchParams.get("capability") ?? "";
+        const revId = reqUrl.searchParams.get("rev") ?? undefined;
         const relFile = reqUrl.searchParams.get("file") ?? "";
         const xray = reqUrl.searchParams.get("xray") === "1";
         const state = reqUrl.searchParams.get("state") ?? "default";
         const theme = reqUrl.searchParams.get("theme") === "dark" ? "dark" : "light";
         const tokensFile = reqUrl.searchParams.get("tokens") ?? undefined;
         const highlight = reqUrl.searchParams.get("highlight") ?? "";
+
+        if (capabilitySlug && !isSafeSlug(capabilitySlug)) {
+          res.writeHead(400);
+          res.end("Invalid capability slug");
+          return;
+        }
+        if (revId !== undefined && revId !== "" && !isSafeSlug(revId)) {
+          res.writeHead(400);
+          res.end("Invalid revision slug");
+          return;
+        }
 
         const workspaces = discoverWorkspaces(groundworkRoot);
         const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
@@ -1336,23 +1613,32 @@ export function startServer(options: ServeOptions): http.Server {
         }
         const effectiveProject = projectId ?? (ws.mode === "multi-project" ? ws.projects[0] : undefined);
         const spaceDir = resolveSpaceDir(ws, effectiveProject);
-        const designRoot = capabilitySlug
-          ? path.resolve(spaceDir, "capabilities", capabilitySlug, "design")
-          : path.resolve(spaceDir, "plans", planSlug, "design");
-        const candidateFromDesign = path.resolve(designRoot, relFile);
-        const candidateFromCap = capabilitySlug
-          ? path.resolve(spaceDir, "capabilities", capabilitySlug, relFile)
-          : candidateFromDesign;
-        const targetPath = fs.existsSync(candidateFromDesign) ? candidateFromDesign : candidateFromCap;
-        if (
-          !relFile ||
-          !isPathInside(spaceDir, targetPath) ||
-          !fs.existsSync(targetPath) ||
-          !fs.statSync(targetPath).isFile()
-        ) {
-          res.writeHead(404);
-          res.end("Prototype file not found");
-          return;
+        let designRoot: string;
+        let targetPath: string;
+        if (capabilitySlug) {
+          const resolved = relFile
+            ? resolveCapabilityFileForRev(spaceDir, capabilitySlug, relFile, revId || undefined)
+            : undefined;
+          if (!resolved) {
+            res.writeHead(404);
+            res.end("Prototype file not found");
+            return;
+          }
+          designRoot = resolved.designRoot;
+          targetPath = resolved.targetPath;
+        } else {
+          designRoot = path.resolve(spaceDir, "plans", planSlug, "design");
+          targetPath = path.resolve(designRoot, relFile);
+          if (
+            !relFile ||
+            !isPathInside(spaceDir, targetPath) ||
+            !fs.existsSync(targetPath) ||
+            !fs.statSync(targetPath).isFile()
+          ) {
+            res.writeHead(404);
+            res.end("Prototype file not found");
+            return;
+          }
         }
 
         // Compile Space design-system/tokens.json + plan/capability tokens_patch (or candidate tokens) into CSS vars
@@ -1677,6 +1963,7 @@ export function startServer(options: ServeOptions): http.Server {
         const wsId = reqUrl.searchParams.get("workspace") ?? "";
         const projectId = reqUrl.searchParams.get("project") ?? undefined;
         const capabilitySlug = reqUrl.searchParams.get("capability") ?? "";
+        const revId = reqUrl.searchParams.get("rev") ?? undefined;
         const relFile = reqUrl.searchParams.get("file") ?? "";
         const workspaces = discoverWorkspaces(groundworkRoot);
         const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
@@ -1685,28 +1972,27 @@ export function startServer(options: ServeOptions): http.Server {
           res.end("Workspace not found");
           return;
         }
-        if (!capabilitySlug || capabilitySlug.includes("..") || capabilitySlug.includes("/") || capabilitySlug.includes("\\")) {
+        if (!isSafeSlug(capabilitySlug)) {
           res.writeHead(400);
           res.end("Invalid capability slug");
           return;
         }
+        if (revId !== undefined && revId !== "" && !isSafeSlug(revId)) {
+          res.writeHead(400);
+          res.end("Invalid revision slug");
+          return;
+        }
         const effectiveProject = projectId ?? (ws.mode === "multi-project" ? ws.projects[0] : undefined);
         const spaceDir = resolveSpaceDir(ws, effectiveProject);
-        const capDir = path.resolve(spaceDir, "capabilities", capabilitySlug);
-        const designDir = path.join(capDir, "design");
-        const candidateFromDesign = path.resolve(designDir, relFile);
-        const candidateFromCap = path.resolve(capDir, relFile);
-        const targetPath = fs.existsSync(candidateFromDesign) ? candidateFromDesign : candidateFromCap;
-        if (
-          !relFile ||
-          !isPathInside(spaceDir, targetPath) ||
-          !fs.existsSync(targetPath) ||
-          !fs.statSync(targetPath).isFile()
-        ) {
+        const resolved = relFile
+          ? resolveCapabilityFileForRev(spaceDir, capabilitySlug, relFile, revId || undefined)
+          : undefined;
+        if (!resolved) {
           res.writeHead(404);
           res.end("Capability asset not found");
           return;
         }
+        const targetPath = resolved.targetPath;
         const ext = path.extname(targetPath).toLowerCase();
         const CAPABILITY_ASSET_MIMES: Record<string, string> = {
           ".png": "image/png",
@@ -1758,38 +2044,11 @@ export function startServer(options: ServeOptions): http.Server {
         const stamp = Date.now().toString(36);
 
         if (body.capability_slug) {
-          if (
-            body.capability_slug.includes("..") ||
-            body.capability_slug.includes("/") ||
-            body.capability_slug.includes("\\")
-          ) {
-            sendJson(res, 400, { error: "Invalid capability_slug" });
-            return;
-          }
-          const reviewsDir = path.join(spaceDir, "capabilities", body.capability_slug, "reviews");
-          if (!isPathInside(spaceDir, reviewsDir)) {
-            sendJson(res, 400, { error: "Invalid capability_slug" });
-            return;
-          }
-          fs.mkdirSync(reviewsDir, { recursive: true });
-          const isCr = body.kind === "change_request";
-          const noteSlug = isCr ? `cr-${stamp}` : `note-${stamp}`;
-          const note = {
-            schema_version: 2,
-            id: isCr ? `cr:${body.capability_slug}/${noteSlug}` : `review:${body.capability_slug}/${noteSlug}`,
-            target_id: body.target_id,
-            author: body.author || "Human Reviewer",
-            created_at: new Date().toISOString(),
-            status: "open",
-            body: body.body,
-            ...(body.kind ? { kind: body.kind } : {}),
-            ...(body.affects && body.affects.length > 0 ? { affects: body.affects } : {}),
-            ...(body.proposed_amendment ? { proposed_amendment: body.proposed_amendment } : {}),
-          };
-          const reviewPath = path.join(reviewsDir, `${noteSlug}.yaml`);
-          fs.writeFileSync(reviewPath, yaml.dump(note), "utf8");
-          broadcastReload(reviewPath);
-          sendJson(res, 201, { note });
+          sendJson(res, 410, {
+            error:
+              'Inline capability reviews have been retired. Use GitHub Issues for feedback and `groundwork capability propose <cap> <rev-slug> --summary "..."` to propose capability revisions.',
+            code: "capability_reviews_retired",
+          });
           return;
         }
 

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { discoverWorkspaces, loadSpace } from "@groundwork/core";
-import { serializeSpace } from "../packages/cli/src/server.ts";
+import { diffCapabilitySnapshots, discoverWorkspaces, loadSpace } from "@groundwork/core";
+import { serializeCapabilityRevision, serializeSpace } from "../packages/cli/src/server.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..");
 const OUT_DIR = path.join(REPO_ROOT, "site/dist/demo/demo-data");
@@ -10,6 +10,25 @@ const ALLOWED_WORKSPACES = ["workspace:acme-studios"];
 function safeWorkspaceKey(wsId: string, projectId?: string): string {
   const raw = projectId ? `${wsId}__${projectId}` : wsId;
   return raw.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+function copyTreeWithHtmlInjection(srcDir: string, dstDir: string, injectHtml: (html: string) => string): void {
+  if (!fs.existsSync(srcDir) || !fs.statSync(srcDir).isDirectory()) return;
+  for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+    const srcPath = path.join(srcDir, entry.name);
+    const dstPath = path.join(dstDir, entry.name);
+    if (entry.isDirectory()) {
+      copyTreeWithHtmlInjection(srcPath, dstPath, injectHtml);
+    } else if (entry.isFile()) {
+      fs.mkdirSync(path.dirname(dstPath), { recursive: true });
+      if (entry.name.toLowerCase().endsWith(".html")) {
+        const html = fs.readFileSync(srcPath, "utf8");
+        fs.writeFileSync(dstPath, injectHtml(html), "utf8");
+      } else {
+        fs.copyFileSync(srcPath, dstPath);
+      }
+    }
+  }
 }
 
 const STATIC_PROTO_INJECTION = `<style>
@@ -66,6 +85,14 @@ const STATIC_PROTO_INJECTION = `<style>
 fs.rmSync(OUT_DIR, { recursive: true, force: true });
 fs.mkdirSync(path.join(OUT_DIR, "space"), { recursive: true });
 fs.mkdirSync(path.join(OUT_DIR, "prototypes"), { recursive: true });
+fs.mkdirSync(path.join(OUT_DIR, "revisions"), { recursive: true });
+fs.mkdirSync(path.join(OUT_DIR, "capabilities"), { recursive: true });
+
+function injectStaticProtoHelper(html: string): string {
+  return html.includes("</head>")
+    ? html.replace("</head>", `${STATIC_PROTO_INJECTION}</head>`)
+    : html + STATIC_PROTO_INJECTION;
+}
 
 const allWorkspaces = discoverWorkspaces(REPO_ROOT);
 const selected = ALLOWED_WORKSPACES
@@ -101,11 +128,40 @@ const enriched = selected.map((ws) => {
     fs.mkdirSync(outProtoDir, { recursive: true });
     for (const file of fs.readdirSync(protoDir)) {
       if (!file.endsWith(".html")) continue;
-      let html = fs.readFileSync(path.join(protoDir, file), "utf8");
-      html = html.includes("</head>")
-        ? html.replace("</head>", `${STATIC_PROTO_INJECTION}</head>`)
-        : html + STATIC_PROTO_INJECTION;
-      fs.writeFileSync(path.join(outProtoDir, file), html, "utf8");
+      const html = fs.readFileSync(path.join(protoDir, file), "utf8");
+      fs.writeFileSync(path.join(outProtoDir, file), injectStaticProtoHelper(html), "utf8");
+    }
+  }
+
+  // Export v2 capability root + per-revision HTML prototypes, assets, and per-revision JSON payloads
+  for (const cap of space.capabilities) {
+    const outCapDir = path.join(OUT_DIR, "capabilities", key, cap.slug);
+    copyTreeWithHtmlInjection(path.join(cap.dir, "design"), path.join(outCapDir, "design"), injectStaticProtoHelper);
+    copyTreeWithHtmlInjection(path.join(cap.dir, "assets"), path.join(outCapDir, "assets"), injectStaticProtoHelper);
+
+    for (const rev of cap.revisions) {
+      const revPayload = serializeCapabilityRevision(REPO_ROOT, ws.id, cap.slug, rev.meta.id, {
+        against: "base",
+      });
+      const diffVsAccepted = diffCapabilitySnapshots(cap, rev.snapshot, {
+        baseDir: cap.dir,
+        targetDir: rev.dir,
+      });
+      const outRevJsonPath = path.join(OUT_DIR, "revisions", key, cap.slug, `${rev.meta.id}.json`);
+      fs.mkdirSync(path.dirname(outRevJsonPath), { recursive: true });
+      const revSerialized = JSON.stringify({
+        revision: revPayload.revision,
+        capability: revPayload.capability,
+        diff_vs_base: revPayload.diff,
+        diff_vs_accepted: diffVsAccepted,
+      }).replaceAll(`${REPO_ROOT}/`, "");
+      fs.writeFileSync(outRevJsonPath, revSerialized, "utf8");
+
+      copyTreeWithHtmlInjection(
+        path.join(rev.dir, "design"),
+        path.join(outCapDir, "revisions", rev.meta.id, "design"),
+        injectStaticProtoHelper,
+      );
     }
   }
 

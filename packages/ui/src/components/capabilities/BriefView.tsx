@@ -20,6 +20,7 @@ import type { EntityNavOptions } from "../../router";
 import type {
   CapabilityDisposition,
   CapabilityInvariant,
+  CapabilitySemanticDiff,
   LoadedCapabilityPayload,
   SpacePayload,
 } from "../../types";
@@ -35,10 +36,14 @@ import {
   formatDispositionLabel,
   SystemContextPrimer,
 } from "./InitiativeView";
+import { RevDeltaPill, RevTabSummaryStrip, RevWasNow } from "./RevisionDiffChrome";
 
 export interface BriefViewProps {
   readonly space: SpacePayload;
   readonly capability: LoadedCapabilityPayload;
+  readonly revDiff?: CapabilitySemanticDiff;
+  readonly revAgainstLabel?: string;
+  readonly isNonDefaultRevision?: boolean;
   readonly onSelectInitiative: (initiativeSlug: string) => void;
   readonly onNavigateTab: (
     tab: string,
@@ -95,6 +100,9 @@ interface ExploreCardDef {
 export function BriefView({
   space,
   capability,
+  revDiff,
+  revAgainstLabel,
+  isNonDefaultRevision = false,
   onSelectInitiative,
   onNavigateTab,
   onOpenEntity,
@@ -104,6 +112,31 @@ export function BriefView({
 
   const [showRevisionHistory, setShowRevisionHistory] = useState(false);
   const [focusedId, setFocusedId] = useState<string | null>(null);
+  const [proseBeforeMode, setProseBeforeMode] = useState<"after" | "before">("after");
+
+  const briefDiff = revDiff?.brief;
+  const fieldDeltaByName = useMemo(() => {
+    const map = new Map<string, { readonly from?: string; readonly to?: string }>();
+    for (const fd of briefDiff?.field_deltas ?? []) {
+      map.set(fd.field, fd);
+    }
+    return map;
+  }, [briefDiff]);
+
+  const listDeltaByName = useMemo(() => {
+    const map = new Map<string, { readonly added: ReadonlySet<string>; readonly removed: readonly string[] }>();
+    for (const ld of briefDiff?.list_deltas ?? []) {
+      map.set(ld.list, {
+        added: new Set(ld.added.map((s) => s.trim())),
+        removed: ld.removed,
+      });
+    }
+    return map;
+  }, [briefDiff]);
+
+  const problemDelta = fieldDeltaByName.get("brief.problem");
+  const contextDelta = fieldDeltaByName.get("brief.context");
+  const hasProseDelta = Boolean(problemDelta || contextDelta);
 
   // Smooth-scroll & highlight support via sessionStorage "gw-cap-focus"
   useEffect(() => {
@@ -316,8 +349,10 @@ export function BriefView({
   return (
     <div className="cap-doc-scroll">
       <div className="cap-doc">
-        {/* Revision Callout */}
-        {latestAmendment && (
+        <RevTabSummaryStrip tab="brief" diff={revDiff} againstLabel={revAgainstLabel} />
+
+        {/* Legacy Revision Callout (hidden when viewing a non-default revision to avoid collision) */}
+        {!isNonDefaultRevision && latestAmendment && (
           <div className="cap-revision-banner" role="note">
             <div className="cap-revision-top">
               <div className="cap-revision-headline">
@@ -362,22 +397,59 @@ export function BriefView({
             <h2 className="cap-section-title">
               <BookOpen size={16} className="cap-section-title-icon" />
               Problem &amp; Business Context
+              {hasProseDelta && <RevDeltaPill kind="modified" />}
             </h2>
+            {hasProseDelta && (
+              <div className="rev-prose-toggle" role="group" aria-label="Prose version">
+                <button
+                  type="button"
+                  className={proseBeforeMode === "after" ? "active" : ""}
+                  onClick={() => setProseBeforeMode("after")}
+                >
+                  After (Rev)
+                </button>
+                <button
+                  type="button"
+                  className={proseBeforeMode === "before" ? "active" : ""}
+                  onClick={() => setProseBeforeMode("before")}
+                >
+                  Before ({revAgainstLabel ?? "Base"})
+                </button>
+              </div>
+            )}
           </div>
 
-          <div className="cap-prose-editorial">
-            {splitParagraphs(brief.problem).map((para, idx) => (
-              <p key={`prob-${idx}`} className="cap-prose">
-                {renderInlineText(para)}
-              </p>
-            ))}
+          <div className={`cap-prose-editorial ${hasProseDelta ? "rev-delta-card" : ""}`} style={hasProseDelta ? { paddingLeft: 12 } : undefined}>
+            {hasProseDelta && proseBeforeMode === "before" ? (
+              <div className="rev-prose-before-box">
+                {splitParagraphs(problemDelta?.from ?? brief.problem).map((para, idx) => (
+                  <p key={`prob-before-${idx}`} style={{ margin: "0 0 8px" }}>
+                    {renderInlineText(para)}
+                  </p>
+                ))}
+                {(contextDelta?.from ?? brief.context) &&
+                  splitParagraphs(contextDelta?.from ?? brief.context).map((para, idx) => (
+                    <p key={`ctx-before-${idx}`} style={{ margin: "0 0 6px", opacity: 0.85 }}>
+                      {renderInlineText(para)}
+                    </p>
+                  ))}
+              </div>
+            ) : (
+              <>
+                {splitParagraphs(brief.problem).map((para, idx) => (
+                  <p key={`prob-${idx}`} className="cap-prose">
+                    {renderInlineText(para)}
+                  </p>
+                ))}
 
-            {brief.context &&
-              splitParagraphs(brief.context).map((para, idx) => (
-                <p key={`ctx-${idx}`} className="cap-prose-muted">
-                  {renderInlineText(para)}
-                </p>
-              ))}
+                {brief.context &&
+                  splitParagraphs(brief.context).map((para, idx) => (
+                    <p key={`ctx-${idx}`} className="cap-prose-muted">
+                      {renderInlineText(para)}
+                    </p>
+                  ))}
+              </>
+            )}
 
             {brief.value_and_volume && (
               <div className="cap-scale-strip">
@@ -390,7 +462,7 @@ export function BriefView({
           </div>
 
           {/* Chosen Approach Callout */}
-          <div className={`cap-callout ${approach.disposition}`}>
+          <div className={`cap-callout ${approach.disposition} ${revDiff?.summary.disposition_changed || fieldDeltaByName.has("approach.rationale") ? "rev-delta-card" : ""}`}>
             <div className="cap-callout-label">
               <span>{approachHeading(approach.disposition)}</span>
               <span
@@ -399,6 +471,14 @@ export function BriefView({
                 <span className="cap-pill-dot" aria-hidden="true" />
                 {formatDispositionLabel(approach.disposition)}
               </span>
+              {revDiff?.summary.disposition_changed && (
+                <RevWasNow
+                  label="Disposition"
+                  from={formatDispositionLabel(revDiff.summary.disposition_changed.from)}
+                  to={formatDispositionLabel(revDiff.summary.disposition_changed.to)}
+                />
+              )}
+              {fieldDeltaByName.has("approach.rationale") && <RevDeltaPill kind="modified" />}
             </div>
             <p className="cap-prose">{renderInlineText(approach.rationale)}</p>
 
@@ -474,17 +554,27 @@ export function BriefView({
               </div>
             )}
 
-            {outcomes.length > 0 && (
+            {(outcomes.length > 0 || (listDeltaByName.get("outcomes")?.removed.length ?? 0) > 0) && (
               <div className="cap-card">
                 <h3 className="cap-card-subheading">Expected Outcomes</h3>
                 <ul className="cap-checklist">
-                  {outcomes.map((item, idx) => (
-                    <li key={idx} className="cap-checklist-item">
-                      <CheckCircle2
-                        size={15}
-                        className="cap-checklist-icon emerald"
-                      />
-                      <span>{renderInlineText(item)}</span>
+                  {outcomes.map((item, idx) => {
+                    const isAdded = listDeltaByName.get("outcomes")?.added.has(item.trim());
+                    return (
+                      <li key={idx} className={`cap-checklist-item ${isAdded ? "rev-delta-card" : ""}`} style={isAdded ? { paddingLeft: 8 } : undefined}>
+                        <CheckCircle2
+                          size={15}
+                          className="cap-checklist-icon emerald"
+                        />
+                        <span>{renderInlineText(item)}</span>
+                        {isAdded && <RevDeltaPill kind="added" />}
+                      </li>
+                    );
+                  })}
+                  {(listDeltaByName.get("outcomes")?.removed ?? []).map((item, idx) => (
+                    <li key={`rm-out-${idx}`} className="cap-checklist-item rev-delta-ghost" style={{ padding: "4px 8px", borderRadius: 6 }}>
+                      <RevDeltaPill kind="removed" />
+                      <span style={{ textDecoration: "line-through", opacity: 0.75 }}>{renderInlineText(item)}</span>
                     </li>
                   ))}
                 </ul>
@@ -511,13 +601,23 @@ export function BriefView({
                 </h3>
                 {inScope.length > 0 ? (
                   <ul className="cap-checklist">
-                    {inScope.map((item, idx) => (
-                      <li key={idx} className="cap-checklist-item">
-                        <CheckCircle2
-                          size={14}
-                          className="cap-checklist-icon emerald"
-                        />
-                        <span>{renderInlineText(item)}</span>
+                    {inScope.map((item, idx) => {
+                      const isAdded = listDeltaByName.get("in_scope")?.added.has(item.trim());
+                      return (
+                        <li key={idx} className={`cap-checklist-item ${isAdded ? "rev-delta-card" : ""}`} style={isAdded ? { paddingLeft: 8 } : undefined}>
+                          <CheckCircle2
+                            size={14}
+                            className="cap-checklist-icon emerald"
+                          />
+                          <span>{renderInlineText(item)}</span>
+                          {isAdded && <RevDeltaPill kind="added" />}
+                        </li>
+                      );
+                    })}
+                    {(listDeltaByName.get("in_scope")?.removed ?? []).map((item, idx) => (
+                      <li key={`rm-in-${idx}`} className="cap-checklist-item rev-delta-ghost" style={{ padding: "4px 8px", borderRadius: 6 }}>
+                        <RevDeltaPill kind="removed" />
+                        <span style={{ textDecoration: "line-through", opacity: 0.75 }}>{renderInlineText(item)}</span>
                       </li>
                     ))}
                   </ul>
@@ -533,12 +633,22 @@ export function BriefView({
                   <Ban size={13} style={{ color: "var(--text-faint)" }} />
                   Explicit Non-Goals
                 </h3>
-                {outOfScope.length > 0 ? (
+                {outOfScope.length > 0 || (listDeltaByName.get("non_goals")?.removed.length ?? 0) > 0 ? (
                   <ul className="cap-checklist">
-                    {outOfScope.map((item, idx) => (
-                      <li key={idx} className="cap-checklist-item">
-                        <Ban size={14} className="cap-checklist-icon muted" />
-                        <span>{renderInlineText(item)}</span>
+                    {outOfScope.map((item, idx) => {
+                      const isAdded = listDeltaByName.get("non_goals")?.added.has(item.trim());
+                      return (
+                        <li key={idx} className={`cap-checklist-item ${isAdded ? "rev-delta-card" : ""}`} style={isAdded ? { paddingLeft: 8 } : undefined}>
+                          <Ban size={14} className="cap-checklist-icon muted" />
+                          <span>{renderInlineText(item)}</span>
+                          {isAdded && <RevDeltaPill kind="added" />}
+                        </li>
+                      );
+                    })}
+                    {(listDeltaByName.get("non_goals")?.removed ?? []).map((item, idx) => (
+                      <li key={`rm-ng-${idx}`} className="cap-checklist-item rev-delta-ghost" style={{ padding: "4px 8px", borderRadius: 6 }}>
+                        <RevDeltaPill kind="removed" />
+                        <span style={{ textDecoration: "line-through", opacity: 0.75 }}>{renderInlineText(item)}</span>
                       </li>
                     ))}
                   </ul>
@@ -554,15 +664,32 @@ export function BriefView({
                   <ShieldCheck size={13} style={{ color: "var(--amber)" }} />
                   Must-Not-Break Invariants
                 </h3>
-                {mustNotBreak.length > 0 ? (
+                {mustNotBreak.length > 0 || (listDeltaByName.get("invariants")?.removed.length ?? 0) > 0 || (listDeltaByName.get("must_not_change")?.removed.length ?? 0) > 0 ? (
                   <ul className="cap-checklist">
-                    {mustNotBreak.map((rule, idx) => (
-                      <li key={idx} className="cap-checklist-item">
-                        <ShieldCheck
-                          size={14}
-                          className="cap-checklist-icon amber"
-                        />
-                        <span>{renderInlineText(rule)}</span>
+                    {mustNotBreak.map((rule, idx) => {
+                      const invAdded = listDeltaByName.get("invariants")?.added;
+                      const mncAdded = listDeltaByName.get("must_not_change")?.added;
+                      const isAdded =
+                        mncAdded?.has(rule.trim()) ||
+                        (invAdded ? [...invAdded].some((x) => x.endsWith(rule.trim()) || x === rule.trim()) : false);
+                      return (
+                        <li key={idx} className={`cap-checklist-item ${isAdded ? "rev-delta-card" : ""}`} style={isAdded ? { paddingLeft: 8 } : undefined}>
+                          <ShieldCheck
+                            size={14}
+                            className="cap-checklist-icon amber"
+                          />
+                          <span>{renderInlineText(rule)}</span>
+                          {isAdded && <RevDeltaPill kind="added" />}
+                        </li>
+                      );
+                    })}
+                    {[
+                      ...(listDeltaByName.get("must_not_change")?.removed ?? []),
+                      ...(listDeltaByName.get("invariants")?.removed ?? []),
+                    ].map((rule, idx) => (
+                      <li key={`rm-inv-${idx}`} className="cap-checklist-item rev-delta-ghost" style={{ padding: "4px 8px", borderRadius: 6 }}>
+                        <RevDeltaPill kind="removed" />
+                        <span style={{ textDecoration: "line-through", opacity: 0.75 }}>{renderInlineText(rule)}</span>
                       </li>
                     ))}
                   </ul>
@@ -595,6 +722,36 @@ export function BriefView({
                   .join(" · ")}
               </span>
             </div>
+
+            {briefDiff && (briefDiff.decisions.length > 0 || briefDiff.questions.length > 0) && (
+              <div className="rev-summary-stack" style={{ marginBottom: 12 }}>
+                {briefDiff.decisions.map((dd) => (
+                  <div key={`dd-${dd.id}`} className={`cap-question-row ${dd.kind === "removed" ? "rev-delta-ghost" : "rev-delta-card"}`} style={{ padding: "8px 12px" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <RevDeltaPill kind={dd.kind} />
+                      <strong style={{ fontSize: 12.5 }}>{dd.title}</strong>
+                      {dd.status_from && dd.status_to && (
+                        <RevWasNow label="Status" from={dd.status_from} to={dd.status_to} />
+                      )}
+                      {dd.choice_to && dd.choice_from !== dd.choice_to && (
+                        <RevWasNow label="Choice" from={dd.choice_from} to={dd.choice_to} />
+                      )}
+                    </div>
+                  </div>
+                ))}
+                {briefDiff.questions.map((qd) => (
+                  <div key={`qd-${qd.id}`} className={`cap-question-row ${qd.kind === "removed" ? "rev-delta-ghost" : "rev-delta-card"}`} style={{ padding: "8px 12px" }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                      <RevDeltaPill kind={qd.kind} />
+                      <span style={{ fontSize: 12.5 }}>{qd.text}</span>
+                      {qd.status_from && qd.status_to && (
+                        <RevWasNow label="Status" from={qd.status_from} to={qd.status_to} />
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
             <DecisionLogPanel
               entries={decisionEntries}
@@ -665,36 +822,53 @@ export function BriefView({
                   </span>
                 </div>
                 <div className="cap-editorial-list">
-                  {risks.map((r) => (
-                    <div key={r.id} className="cap-question-row">
-                      <div className="cap-question-head">
-                        <p className="cap-prose">
-                          {renderInlineText(r.description)}
-                        </p>
-                        {r.severity && (
-                          <span
-                            className={`cap-pill sm ${
-                              r.severity === "high"
-                                ? "cap-pill-rose"
-                                : r.severity === "medium"
-                                  ? "cap-pill-amber"
-                                  : "cap-pill-neutral"
-                            }`}
-                          >
-                            <span className="cap-pill-dot" aria-hidden="true" />
-                            {r.severity.charAt(0).toUpperCase() + r.severity.slice(1)}{" "}
-                            risk
-                          </span>
+                  {risks.map((r) => {
+                    const riskKey = `${r.id}: ${r.description}${r.severity ? ` (${r.severity})` : ""}`;
+                    const isAdded = listDeltaByName.get("risks")?.added.has(riskKey.trim());
+                    return (
+                      <div key={r.id} className={`cap-question-row ${isAdded ? "rev-delta-card" : ""}`}>
+                        <div className="cap-question-head">
+                          <p className="cap-prose">
+                            {renderInlineText(r.description)}
+                          </p>
+                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                            {isAdded && <RevDeltaPill kind="added" />}
+                            {r.severity && (
+                              <span
+                                className={`cap-pill sm ${
+                                  r.severity === "high"
+                                    ? "cap-pill-rose"
+                                    : r.severity === "medium"
+                                      ? "cap-pill-amber"
+                                      : "cap-pill-neutral"
+                                }`}
+                              >
+                                <span className="cap-pill-dot" aria-hidden="true" />
+                                {r.severity.charAt(0).toUpperCase() + r.severity.slice(1)}{" "}
+                                risk
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {r.mitigation && (
+                          <div className="cap-assumption-impact">
+                            <strong style={{ color: "var(--text)" }}>
+                              Mitigation:{" "}
+                            </strong>
+                            {renderInlineText(r.mitigation)}
+                          </div>
                         )}
                       </div>
-                      {r.mitigation && (
-                        <div className="cap-assumption-impact">
-                          <strong style={{ color: "var(--text)" }}>
-                            Mitigation:{" "}
-                          </strong>
-                          {renderInlineText(r.mitigation)}
-                        </div>
-                      )}
+                    );
+                  })}
+                  {(listDeltaByName.get("risks")?.removed ?? []).map((rm, idx) => (
+                    <div key={`rm-risk-${idx}`} className="cap-question-row rev-delta-ghost">
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <RevDeltaPill kind="removed" />
+                        <span style={{ textDecoration: "line-through", opacity: 0.75, fontSize: 13 }}>
+                          {renderInlineText(rm)}
+                        </span>
+                      </div>
                     </div>
                   ))}
                 </div>

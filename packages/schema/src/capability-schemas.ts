@@ -35,6 +35,7 @@ const PROOF_TEST_CATEGORY_ENUM = [
   "security-invariant",
   "compatibility",
 ] as const;
+const REVISION_STATUS_ENUM = ["in_review", "accepted", "superseded", "rejected"] as const;
 
 const fieldDiffSpecSchema: AnySchema = {
   type: "object",
@@ -369,6 +370,20 @@ export const capabilityFileSchema: AnySchema = {
     decisions: {
       type: "array",
       items: decisionItemSchema,
+    },
+    revision: {
+      type: "object",
+      additionalProperties: false,
+      required: ["id", "seq"],
+      properties: {
+        id: NON_EMPTY_STR,
+        seq: { type: "integer", minimum: 1 },
+        accepted_at: { type: "string" },
+        tree_sha256: { type: "string" },
+        issue: { type: "string" },
+        pr: { type: "string" },
+        summary: { type: "string" },
+      },
     },
     questions: {
       type: "array",
@@ -1214,6 +1229,43 @@ export const capabilityProofFileSchema: AnySchema = {
         },
       },
     },
+  },
+};
+
+// ── Capability Revision (revisions/<rev-slug>/revision.yaml) ────────────────
+
+export const capabilityRevisionFileSchema: AnySchema = {
+  $id: "https://groundwork.local/schema/v2/revision.schema.json",
+  type: "object",
+  additionalProperties: false,
+  required: [
+    "schema_version",
+    "id",
+    "capability",
+    "status",
+    "base_rev_id",
+    "base_tree_sha256",
+    "summary",
+    "author",
+    "created_at",
+  ],
+  properties: {
+    schema_version: { const: 2 },
+    id: NON_EMPTY_STR,
+    capability: NON_EMPTY_STR,
+    status: { enum: REVISION_STATUS_ENUM },
+    seq: { type: "integer", minimum: 1 },
+    base_rev_id: NON_EMPTY_STR,
+    base_tree_sha256: NON_EMPTY_STR,
+    summary: NON_EMPTY_STR,
+    author: NON_EMPTY_STR,
+    created_at: NON_EMPTY_STR,
+    issue: { type: "string" },
+    propose_pr: { type: "string" },
+    decided_at: { type: "string" },
+    decided_by: { type: "string" },
+    decision_note: { type: "string" },
+    superseded_by: { type: "string" },
   },
 };
 

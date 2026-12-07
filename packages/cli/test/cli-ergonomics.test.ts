@@ -112,7 +112,7 @@ describe("GroundWork CLI init, help, and robustness", () => {
         skills: { total: number; symlinks: Array<{ link_path: string; status: string }> };
         workspaces_dir: string;
       };
-      expect(parsed.skills.total).toBe(7);
+      expect(parsed.skills.total).toBe(8);
       expect(fs.existsSync(parsed.workspaces_dir)).toBe(true);
       expect(parsed.skills.symlinks.map((s) => s.link_path)).toEqual([
         ".claude/skills",

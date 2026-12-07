@@ -297,7 +297,12 @@ export function App() {
         : undefined;
       const resolved = resolveNavTarget(rawId, capObj?.after_systems ?? planObj?.after_systems);
       const currentState = route.kind === "entity" || route.kind === "map" ? route.state : undefined;
-      const currentReturnTo = route.kind === "entity" || route.kind === "map" ? route.returnTo : undefined;
+      const currentReturnTo =
+        route.kind === "entity" || route.kind === "map"
+          ? route.returnTo
+          : route.kind === "capabilities" && capSlug
+            ? getCurrentHref()
+            : undefined;
       return buildHref({
         kind: "entity",
         ws: activeWs,
@@ -809,6 +814,8 @@ export function App() {
               activeTab={route.tab}
               activeWalkthroughId={route.wt}
               activeStepIndex={route.step}
+              activeRev={route.rev}
+              activeDiff={route.diff}
               theme={theme}
               onSelectInitiative={(initiativeSlug, opts) =>
                 navigate(
@@ -833,6 +840,8 @@ export function App() {
                     ...(opts?.tab ? { tab: opts.tab } : {}),
                     ...(opts?.wt ? { wt: opts.wt } : {}),
                     ...(opts?.step !== undefined ? { step: opts.step } : {}),
+                    ...(opts?.rev ? { rev: opts.rev } : {}),
+                    ...(opts?.diff ? { diff: opts.diff } : {}),
                   },
                   opts?.pushHistory === false,
                 )

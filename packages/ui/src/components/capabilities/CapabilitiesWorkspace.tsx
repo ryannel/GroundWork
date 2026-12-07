@@ -18,6 +18,8 @@ export interface CapabilitiesWorkspaceProps {
   readonly activeTab?: string;
   readonly activeWalkthroughId?: string;
   readonly activeStepIndex?: number;
+  readonly activeRev?: string;
+  readonly activeDiff?: "base" | "accepted" | "off";
   readonly theme: "light" | "dark";
   readonly onSelectInitiative: (
     initiativeSlug: string,
@@ -30,6 +32,8 @@ export interface CapabilitiesWorkspaceProps {
       tab?: string;
       wt?: string;
       step?: number;
+      rev?: string;
+      diff?: "base" | "accepted" | "off";
       pushHistory?: boolean;
     },
   ) => void;
@@ -79,6 +83,8 @@ export function CapabilitiesWorkspace({
   activeTab,
   activeWalkthroughId,
   activeStepIndex,
+  activeRev,
+  activeDiff,
   theme,
   onSelectInitiative,
   onSelectCapability,
@@ -316,6 +322,9 @@ export function CapabilitiesWorkspace({
                                     </span>
                                     <span className="cap-rail-cap-tag">
                                       {formatDispositionLabel(disp)}
+                                      {(cap.revisions ?? []).some((r) => r.status === "in_review") && (
+                                        <span className="cap-rail-review-badge">· In Review</span>
+                                      )}
                                     </span>
                                   </span>
                                 </button>
@@ -357,6 +366,9 @@ export function CapabilitiesWorkspace({
                           </span>
                           <span className="cap-rail-cap-tag">
                             {formatDispositionLabel(disp)}
+                            {(cap.revisions ?? []).some((r) => r.status === "in_review") && (
+                              <span className="cap-rail-review-badge">· In Review</span>
+                            )}
                           </span>
                         </span>
                       </button>
@@ -409,6 +421,8 @@ export function CapabilitiesWorkspace({
             activeTab={activeTab}
             activeWalkthroughId={activeWalkthroughId}
             activeStepIndex={activeStepIndex}
+            activeRev={activeRev}
+            activeDiff={activeDiff}
             theme={theme}
             onSelectInitiative={onSelectInitiative}
             onSelectTab={(tab, opts) =>
@@ -419,7 +433,19 @@ export function CapabilitiesWorkspace({
                 tab,
                 wt: opts?.wt,
                 step: opts?.step,
+                ...(activeRev ? { rev: activeRev } : {}),
+                ...(activeDiff ? { diff: activeDiff } : {}),
                 pushHistory: opts?.pushHistory,
+              })
+            }
+            onSelectRevision={(revId, diffMode) =>
+              onSelectCapability(activeSelection.capability.slug, {
+                ...(activeSelection.capability.parent_initiative
+                  ? { initiative: activeSelection.capability.parent_initiative.slug }
+                  : {}),
+                ...(activeTab ? { tab: activeTab } : {}),
+                ...(revId ? { rev: revId } : {}),
+                ...(diffMode ? { diff: diffMode } : {}),
               })
             }
             onOpenEntity={onOpenEntity}

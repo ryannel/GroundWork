@@ -119,12 +119,28 @@ Explicit conditional, branching, or state-transition logic (`if / then / else`, 
 - **Source:** Domain-Driven Design (Policies / Specifications) & Specification by Example.
 - **Proposed:** by the agent, 2026-12-05. Not yet agreed by the user.
 
+### Revision
+
+An immutable proposed or historical snapshot of a **Capability** stored under `capabilities/<slug>/revisions/<rev>/`, carrying its lifecycle status (`in_review`, `accepted`, `superseded`, `rejected`), `base_rev`, summary, author, and optional linked GitHub Issue so reviewers can walk through all 6 tabs and inspect a semantic diff before any **Amendment** updates the accepted baseline.
+
+- **Not:**
+  - **Amendment**: a Revision is a proposed or archived snapshot of the Capability; an Amendment is an accepted Revision once promoted to the baseline.
+  - **Change**: a Revision snapshots the Capability specification; a Change is an independently deployable unit of software in the Delivery Plan.
+- **Avoid:**
+  - change (for spec modifications): calling a spec edit a "change" collides with deployable **Changes** in `delivery/delivery.yaml`.
+- **Source:** GroundWork Capability Revisions (`capabilities/<slug>/revisions/<rev>/`) & Oxide Computer RFDs.
+- **Proposed:** by the agent, 2026-12-07. Not yet agreed by the user.
+
 ### Amendment
 
-A reviewed modification to an active **Capability** (often triggered by a **Change Request** when discovery or implementation uncovers new constraints), producing a semantic **Revision** diff that highlights exactly which Walkthroughs, Decisions, Data Schemas, or deployable **Changes** shifted since a reader last reviewed or signed off.
+An accepted **Revision** promoted to a **Capability**'s baseline (typically discussed via a linked GitHub Issue and reviewed through a semantic diff), archiving the prior baseline as `superseded` and highlighting exactly which Walkthroughs, Decisions, Data Schemas, or deployable **Changes** shifted since a reader last reviewed or signed off.
 
+- **Not:**
+  - **Revision**: a Revision is a proposed (`in_review`) or historical (`accepted`, `superseded`, `rejected`) snapshot; an Amendment is the accepted Revision promoted to the Capability baseline.
+  - **Change**: an Amendment updates the Capability specification; a Change is a deployable unit of software shipped to production.
 - **Avoid:**
-  - stage gate reset: Capabilities evolve continuously while work is underway; updates should show a scoped delta to re-read rather than forcing the whole Capability back to square one.
+  - stage gate reset: Capabilities evolve continuously while work is underway; Amendments show a scoped semantic delta to re-read rather than forcing the whole Capability back to square one.
+  - change (for spec modifications): use **Revision** or **Amendment** instead so **Change** stays unambiguous.
 - **Source:** Oxide Computer RFDs / IETF RFC revision tracking.
 - **Proposed:** by the agent, 2026-12-05. Not yet agreed by the user.
 

@@ -262,7 +262,7 @@ describe("v2 capabilities server & serialization", () => {
     );
     expect(badAsset.status).toBe(404);
 
-    // 4. POST /api/reviews with capability_slug writes under capabilities/<slug>/reviews/
+    // 4. POST /api/reviews with capability_slug returns 410 (retired in favor of GitHub Issues + capability propose)
     const revRes = await fetchText(port, "/api/reviews", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -276,9 +276,12 @@ describe("v2 capabilities server & serialization", () => {
         affects: ["change:ui"],
       }),
     });
-    expect(revRes.status).toBe(201);
-    const revFiles = fs.readdirSync(path.join(wsDir, "capabilities", "story", "reviews"));
-    expect(revFiles.some((f) => f.startsWith("cr-") && f.endsWith(".yaml"))).toBe(true);
+    expect(revRes.status).toBe(410);
+    const revBody = JSON.parse(revRes.text) as { error: string; code: string };
+    expect(revBody.code).toBe("capability_reviews_retired");
+    expect(revBody.error).toContain("GitHub Issues");
+    expect(revBody.error).toContain("groundwork capability propose");
+    expect(fs.existsSync(path.join(wsDir, "capabilities", "story", "reviews"))).toBe(false);
   });
 
   it("never hides <body data-gw-state> on ?state=default and labels [data-gw-region] in ?xray=1 mode", async () => {

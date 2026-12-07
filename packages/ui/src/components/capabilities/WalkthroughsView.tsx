@@ -26,6 +26,7 @@ import type { EntityNavOptions } from "../../router";
 import type {
   CapabilityChangeKind,
   CapabilityDesignScreenSpec,
+  CapabilitySemanticDiff,
   FieldDiffSpec,
   HandlerDef,
   LoadedCapabilityPayload,
@@ -38,6 +39,7 @@ import type {
 import { InteractiveViewport, type ViewportFocusTarget } from "../shared/InteractiveViewport";
 import { StepTreeView, type ResolvedTarget } from "../shared/StepTreeView";
 import { cleanFieldRef, humanizeId, renderInlineText, resolveEntityMeta, safeText, type ResolvedEntityMeta, type ResolvedNodeKind } from "./humanize";
+import { RevDeltaPill, RevTabSummaryStrip } from "./RevisionDiffChrome";
 import { ScreenStage } from "./ScreenStage";
 import "./walkthrough-ux.css";
 
@@ -46,6 +48,10 @@ export interface WalkthroughsViewProps {
   readonly capability: LoadedCapabilityPayload;
   readonly activeWalkthroughId?: string;
   readonly activeStepIndex?: number;
+  readonly revDiff?: CapabilitySemanticDiff;
+  readonly revAgainstLabel?: string;
+  readonly activeRevId?: string;
+  readonly baseRevId?: string;
   readonly theme: "light" | "dark";
   readonly onSelectWalkthroughStep: (walkthroughId: string, stepIndex: number, pushHistory?: boolean) => void;
   readonly onOpenEntity: (entityId: string, navOptions?: EntityNavOptions) => void;
@@ -1166,6 +1172,10 @@ export function WalkthroughsView({
   capability,
   activeWalkthroughId,
   activeStepIndex,
+  revDiff,
+  revAgainstLabel,
+  activeRevId,
+  baseRevId,
   theme,
   onSelectWalkthroughStep,
   onOpenEntity,
@@ -1179,6 +1189,20 @@ export function WalkthroughsView({
   const activeWalkthrough = useMemo(
     () => walkthroughs.find((w) => w.id === activeWalkthroughId) ?? walkthroughs[0],
     [walkthroughs, activeWalkthroughId],
+  );
+
+  const wtDeltaById = useMemo(
+    () => new Map((revDiff?.walkthroughs.walkthroughs ?? []).map((w) => [w.id, w])),
+    [revDiff],
+  );
+  const activeWtDelta = activeWalkthrough ? wtDeltaById.get(activeWalkthrough.id) : undefined;
+  const stepDeltaByNum = useMemo(
+    () => new Map((activeWtDelta?.steps ?? []).map((s) => [s.step, s])),
+    [activeWtDelta],
+  );
+  const removedSteps = useMemo(
+    () => (activeWtDelta?.steps ?? []).filter((s) => s.kind === "removed"),
+    [activeWtDelta],
   );
 
   const rawSteps = activeWalkthrough?.steps ?? [];
@@ -1664,6 +1688,9 @@ export function WalkthroughsView({
                 {hop.diff !== "unchanged" && (
                   <span className={`wt-diff-pill ${hop.diff}`}>{diffBadgeText(hop.diff)}</span>
                 )}
+                {stepDeltaByNum.get(st.step) && (
+                  <RevDeltaPill kind={stepDeltaByNum.get(st.step)!.kind} />
+                )}
               </div>
               <div style={{ fontWeight: 700, fontSize: 14.5, color: "var(--text)", lineHeight: 1.3 }}>
                 {renderInlineText(hop.title)}
@@ -1678,6 +1705,33 @@ export function WalkthroughsView({
           </div>
 
           <div className="wt-inspector-body">
+            {stepDeltaByNum.get(st.step) && (() => {
+              const sd = stepDeltaByNum.get(st.step)!;
+              return (
+                <div className="wt-inspector-section rev-delta-card">
+                  <div className="wt-inspector-section-title" style={{ color: "var(--rev-delta-ink)" }}>
+                    <span>Changed in this Revision</span>
+                    <RevDeltaPill kind={sd.kind} />
+                  </div>
+                  {sd.changed_fields && sd.changed_fields.length > 0 ? (
+                    <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
+                      {sd.changed_fields.map((f) => (
+                        <span key={f} className="rev-was-now">
+                          {f} updated
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <p style={{ margin: 0, fontSize: 12, color: "var(--text-muted)" }}>
+                      {sd.kind === "added"
+                        ? "New step added in this revision."
+                        : "Step updated in this revision."}
+                    </p>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* Plain-English Step Summary */}
             {hop.detail && !st.api_diff?.summary && (
               <div className="wt-inspector-section">
@@ -1731,6 +1785,9 @@ export function WalkthroughsView({
                   screen={inlineScreenSpec}
                   initialState={st.screen_state?.state ?? st.consumer?.state}
                   highlight={st.screen_state?.highlight ?? st.consumer?.highlight}
+                  activeRevId={activeRevId}
+                  baseRevId={baseRevId}
+                  revDiffActive={Boolean(revDiff)}
                   theme={theme}
                   compact
                   userSees={st.screen_state?.user_sees}
@@ -2030,6 +2087,9 @@ export function WalkthroughsView({
               screen={screenSpec}
               initialState={inspector.state}
               highlight={inspector.highlight}
+              activeRevId={activeRevId}
+              baseRevId={baseRevId}
+              revDiffActive={Boolean(revDiff)}
               theme={theme}
               compact
               userSees={inspector.userSees}
@@ -3414,6 +3474,11 @@ export function WalkthroughsView({
 
   return (
     <div className="wt-shell">
+      {revDiff && revDiff.walkthroughs.walkthroughs.length > 0 && (
+        <div style={{ padding: "8px 16px 0" }}>
+          <RevTabSummaryStrip tab="walkthroughs" diff={revDiff} againstLabel={revAgainstLabel} />
+        </div>
+      )}
       {/* Consolidated Single-Row Studio Bar (~48px) */}
       <div className="wt-studio-bar">
         <div className="wt-studio-left">
@@ -3435,6 +3500,7 @@ export function WalkthroughsView({
               {walkthroughs.map((wt) => {
                 const isSelected = wt.id === activeWalkthrough.id;
                 const displayTitle = formatScenarioTitle(wt.title);
+                const wtDelta = wtDeltaById.get(wt.id);
                 return (
                   <button
                     key={wt.id}
@@ -3445,6 +3511,11 @@ export function WalkthroughsView({
                   >
                     <span className="wt-scenario-tab-label">{displayTitle}</span>
                     <span className="wt-scenario-count">{wt.steps.length}</span>
+                    {wtDelta && (
+                      <span className="rev-tab-badge" style={{ marginLeft: 2 }}>
+                        {wtDelta.kind === "added" ? "New" : `${wtDelta.steps.length || 1} Δ`}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -3560,12 +3631,14 @@ export function WalkthroughsView({
               const hasEvent = Boolean(hop.isAsync || toMeta.kind === "topic");
               const hasRule = Boolean(hop.branchText || hop.raw.rule);
 
+              const stepDelta = stepDeltaByNum.get(hop.raw.step);
+
               return (
                 <button
                   key={hop.index}
                   ref={isActive ? activeStepBtnRef : undefined}
                   type="button"
-                  className={`wt-step-item ${isActive ? "active" : ""} ${isPast ? "past" : ""} ${diffClass}`}
+                  className={`wt-step-item ${isActive ? "active" : ""} ${isPast ? "past" : ""} ${diffClass} ${stepDelta ? "rev-delta-ring" : ""}`}
                   onClick={() => handleSelectStep(hop.index)}
                 >
                   <div className="wt-step-num-col">
@@ -3575,6 +3648,7 @@ export function WalkthroughsView({
                   <div className="wt-step-content">
                     <div className="wt-step-title-row">
                       <span className="wt-step-title">{renderInlineText(hop.title)}</span>
+                      {stepDelta && <RevDeltaPill kind={stepDelta.kind} />}
                       {hop.diff !== "unchanged" && (
                         <span className={`wt-diff-pill ${hop.diff}`} style={{ fontSize: 9.5, padding: "1px 5px" }}>
                           {diffShortText(hop.diff)}
@@ -3608,6 +3682,25 @@ export function WalkthroughsView({
                 </button>
               );
             })}
+            {removedSteps.map((rs) => (
+              <div
+                key={`rm-step-${rs.step}`}
+                className="wt-step-item rev-delta-ghost"
+                style={{ cursor: "default" }}
+              >
+                <div className="wt-step-num-col">
+                  <span className="wt-step-num">{rs.step}</span>
+                </div>
+                <div className="wt-step-content">
+                  <div className="wt-step-title-row">
+                    <span className="wt-step-title" style={{ textDecoration: "line-through" }}>
+                      {renderInlineText(rs.label)}
+                    </span>
+                    <RevDeltaPill kind="removed" />
+                  </div>
+                </div>
+              </div>
+            ))}
           </div>
         </aside>
 

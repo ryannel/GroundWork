@@ -23,8 +23,12 @@ export type {
   CapabilityPosture,
   CapabilityProofFile,
   CapabilityQuestion,
+  CapabilityRevisionFile,
+  CapabilityRevisionStatus,
+  CapabilityRevisionSummary,
   CapabilityRisk,
   CapabilityRolloutPhase,
+  CapabilityRootRevisionMeta,
   CapabilitySloSpec,
   CapabilitySuccessMetric,
   CapabilityTopologyFile,
@@ -889,6 +893,14 @@ export interface InitiativeValidationPayload {
   readonly rollup: InitiativeRollupPayload;
 }
 
+export interface InReviewRevisionPreview {
+  readonly id: string;
+  readonly summary: string;
+  readonly author: string;
+  readonly is_stale: boolean;
+  readonly issue?: string;
+}
+
 export interface InitiativeCapabilitySummary {
   readonly capability_id: string;
   readonly slug?: string;
@@ -901,6 +913,8 @@ export interface InitiativeCapabilitySummary {
   readonly ready_changes: number;
   readonly blocked_changes: number;
   readonly draft_changes: number;
+  readonly in_review_count?: number;
+  readonly in_review_revisions?: readonly InReviewRevisionPreview[];
 }
 
 export interface LoadedInitiativePayload {
@@ -958,6 +972,8 @@ export interface LoadedCapabilityPayload {
   readonly id: string;
   readonly slug: string;
   readonly manifest: import("@groundwork/schema").CapabilityFile;
+  readonly revision?: import("@groundwork/schema").CapabilityRootRevisionMeta;
+  readonly revisions?: readonly import("@groundwork/schema").CapabilityRevisionSummary[];
   readonly parent_initiative?: ParentInitiativeRef;
   readonly inherited_decisions: readonly import("@groundwork/schema").CapabilityDecision[];
   readonly walkthroughs?: import("@groundwork/schema").WalkthroughsFile;
@@ -978,9 +994,267 @@ export interface LoadedCapabilityPayload {
   readonly compiled_tokens?: readonly CompiledTokenPayload[];
 }
 
+export interface SpaceGitHubMeta {
+  readonly repo?: string;
+  readonly issues_url?: string;
+  readonly ui_url?: string;
+}
+
+export type CapabilityTabId = "brief" | "walkthroughs" | "design" | "system" | "delivery" | "proof";
+export type SemanticDeltaKind = "added" | "modified" | "removed";
+
+export interface ScalarFieldDelta {
+  readonly field: string;
+  readonly from?: string;
+  readonly to?: string;
+}
+
+export interface StringListDelta {
+  readonly list: string;
+  readonly added: readonly string[];
+  readonly removed: readonly string[];
+}
+
+export interface DecisionDelta {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: SemanticDeltaKind;
+  readonly status_from?: string;
+  readonly status_to?: string;
+  readonly choice_from?: string;
+  readonly choice_to?: string;
+  readonly changed_fields?: readonly string[];
+}
+
+export interface QuestionDelta {
+  readonly id: string;
+  readonly text: string;
+  readonly kind: SemanticDeltaKind;
+  readonly status_from?: string;
+  readonly status_to?: string;
+  readonly answer_from?: string;
+  readonly answer_to?: string;
+  readonly changed_fields?: readonly string[];
+}
+
+export interface BriefTabDiff {
+  readonly field_deltas: readonly ScalarFieldDelta[];
+  readonly list_deltas: readonly StringListDelta[];
+  readonly decisions: readonly DecisionDelta[];
+  readonly questions: readonly QuestionDelta[];
+}
+
+export interface WalkthroughStepDelta {
+  readonly step: number;
+  readonly label: string;
+  readonly kind: SemanticDeltaKind;
+  readonly changed_fields?: readonly string[];
+}
+
+export interface WalkthroughDelta {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: SemanticDeltaKind;
+  readonly summary_changed?: boolean;
+  readonly steps: readonly WalkthroughStepDelta[];
+}
+
+export interface WalkthroughsTabDiff {
+  readonly walkthroughs: readonly WalkthroughDelta[];
+}
+
+export interface ScreenDelta {
+  readonly id: string;
+  readonly title?: string;
+  readonly kind: SemanticDeltaKind;
+  readonly states_added?: readonly string[];
+  readonly states_removed?: readonly string[];
+  readonly medium_changed?: { readonly from?: string; readonly to?: string };
+  readonly mockup_file_changed?: boolean;
+  readonly changed_fields?: readonly string[];
+}
+
+export interface InterfaceOperationDelta {
+  readonly key: string;
+  readonly kind: SemanticDeltaKind;
+  readonly fields_added?: readonly string[];
+  readonly fields_removed?: readonly string[];
+  readonly errors_added?: readonly string[];
+  readonly errors_removed?: readonly string[];
+  readonly changed_fields?: readonly string[];
+}
+
+export interface InterfaceDelta {
+  readonly id: string;
+  readonly kind: SemanticDeltaKind;
+  readonly operations: readonly InterfaceOperationDelta[];
+  readonly changed_fields?: readonly string[];
+}
+
+export interface DesignTabDiff {
+  readonly screens: readonly ScreenDelta[];
+  readonly interfaces: readonly InterfaceDelta[];
+}
+
+export interface WorkItemDelta {
+  readonly number: string;
+  readonly title: string;
+  readonly kind: SemanticDeltaKind;
+  readonly api_deltas: number;
+  readonly data_deltas: number;
+  readonly event_deltas: number;
+  readonly logic_deltas: number;
+}
+
+export interface ComponentDelta {
+  readonly id: string;
+  readonly title?: string;
+  readonly kind: SemanticDeltaKind;
+  readonly change_kind_from?: string;
+  readonly change_kind_to?: string;
+  readonly work_items: readonly WorkItemDelta[];
+  readonly changed_fields?: readonly string[];
+}
+
+export interface DomainConceptDelta {
+  readonly id: string;
+  readonly name?: string;
+  readonly kind: SemanticDeltaKind;
+  readonly attributes_added?: readonly string[];
+  readonly attributes_removed?: readonly string[];
+  readonly changed_fields?: readonly string[];
+}
+
+export interface AtRestDelta {
+  readonly id: string;
+  readonly kind: SemanticDeltaKind;
+  readonly tables_added?: readonly string[];
+  readonly tables_removed?: readonly string[];
+  readonly changed_fields?: readonly string[];
+}
+
+export interface CacheDelta {
+  readonly id: string;
+  readonly kind: SemanticDeltaKind;
+  readonly changed_fields?: readonly string[];
+}
+
+export interface InMotionDelta {
+  readonly id: string;
+  readonly kind: SemanticDeltaKind;
+  readonly picks_added?: readonly string[];
+  readonly picks_removed?: readonly string[];
+  readonly omits_added?: readonly string[];
+  readonly omits_removed?: readonly string[];
+  readonly changed_fields?: readonly string[];
+}
+
+export interface BusinessRuleDelta {
+  readonly id: string;
+  readonly where?: string;
+  readonly kind: SemanticDeltaKind;
+  readonly changed_fields?: readonly string[];
+}
+
+export interface SystemTabDiff {
+  readonly components: readonly ComponentDelta[];
+  readonly domain_concepts: readonly DomainConceptDelta[];
+  readonly at_rest: readonly AtRestDelta[];
+  readonly caches: readonly CacheDelta[];
+  readonly in_motion: readonly InMotionDelta[];
+  readonly rules: readonly BusinessRuleDelta[];
+}
+
+export interface DeliveryChangeDelta {
+  readonly id: string;
+  readonly title: string;
+  readonly kind: SemanticDeltaKind;
+  readonly wave_from?: number;
+  readonly wave_to?: number;
+  readonly depends_on_added?: readonly string[];
+  readonly depends_on_removed?: readonly string[];
+  readonly migration_changed?: boolean;
+  readonly rollout_changed?: boolean;
+  readonly changed_fields?: readonly string[];
+}
+
+export interface MilestoneDelta {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: SemanticDeltaKind;
+  readonly changed_fields?: readonly string[];
+}
+
+export interface ProductionRolloutDelta {
+  readonly step: number;
+  readonly title: string;
+  readonly kind: SemanticDeltaKind;
+  readonly changed_fields?: readonly string[];
+}
+
+export interface DeliveryTabDiff {
+  readonly changes: readonly DeliveryChangeDelta[];
+  readonly milestones: readonly MilestoneDelta[];
+  readonly production_rollout: readonly ProductionRolloutDelta[];
+}
+
+export interface ProofTestDelta {
+  readonly id: string;
+  readonly title?: string;
+  readonly kind: SemanticDeltaKind;
+  readonly changed_fields?: readonly string[];
+}
+
+export interface SloDelta {
+  readonly metric: string;
+  readonly kind: SemanticDeltaKind;
+  readonly budget_from?: string;
+  readonly budget_to?: string;
+}
+
+export interface ProofTabDiff {
+  readonly service_tests: readonly ProofTestDelta[];
+  readonly contract_tests: readonly ProofTestDelta[];
+  readonly end_to_end_tests: readonly ProofTestDelta[];
+  readonly slos: readonly SloDelta[];
+}
+
+export interface CapabilitySemanticDiffSummary {
+  readonly total_changes: number;
+  readonly changed_tabs: readonly CapabilityTabId[];
+  readonly disposition_changed?: {
+    readonly from: import("@groundwork/schema").CapabilityDisposition;
+    readonly to: import("@groundwork/schema").CapabilityDisposition;
+  };
+  readonly posture_changed?: {
+    readonly from: import("@groundwork/schema").CapabilityPosture;
+    readonly to: import("@groundwork/schema").CapabilityPosture;
+  };
+  readonly security_alerts: readonly string[];
+}
+
+export interface CapabilitySemanticDiff {
+  readonly summary: CapabilitySemanticDiffSummary;
+  readonly brief: BriefTabDiff;
+  readonly walkthroughs: WalkthroughsTabDiff;
+  readonly design: DesignTabDiff;
+  readonly system: SystemTabDiff;
+  readonly delivery: DeliveryTabDiff;
+  readonly proof: ProofTabDiff;
+}
+
+export interface CapabilityRevisionPayload {
+  readonly revision: import("@groundwork/schema").CapabilityRevisionSummary;
+  readonly capability: LoadedCapabilityPayload;
+  readonly against_rev_id: string;
+  readonly against_label: string;
+  readonly diff: CapabilitySemanticDiff;
+}
+
 export interface SpacePayload {
   readonly workspace: WorkspaceSummary;
   readonly project_id: string | null;
+  readonly github?: SpaceGitHubMeta;
   readonly config: {
     readonly id: string;
     readonly name: string;

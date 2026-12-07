@@ -49,6 +49,8 @@ export type AppRoute =
       readonly tab?: string;
       readonly wt?: string;
       readonly step?: number;
+      readonly rev?: string;
+      readonly diff?: "base" | "accepted" | "off";
     }
   | {
       readonly kind: "entity";
@@ -112,6 +114,8 @@ export function buildHref(route: AppRoute): string {
     if (route.tab && route.tab !== "overview") qs.set("tab", route.tab);
     if (route.wt) qs.set("wt", route.wt);
     if (route.step !== undefined && route.step >= 0) qs.set("step", String(route.step));
+    if (route.rev) qs.set("rev", route.rev);
+    if (route.diff) qs.set("diff", route.diff);
     const q = qs.toString();
     return wrap(q ? `${path}?${q}` : path);
   }
@@ -197,6 +201,9 @@ export function parseRoute(pathname: string, search: string): AppRoute {
     const capability = segs[idx + 1];
     const stepRaw = qs.get("step");
     const stepNum = stepRaw !== null && /^\d+$/.test(stepRaw) ? Number(stepRaw) : undefined;
+    const revRaw = qs.get("rev")?.trim() || undefined;
+    const diffRaw = qs.get("diff");
+    const diffVal = diffRaw === "base" || diffRaw === "accepted" || diffRaw === "off" ? diffRaw : undefined;
     return {
       kind: "capabilities",
       ws,
@@ -206,6 +213,8 @@ export function parseRoute(pathname: string, search: string): AppRoute {
       ...(qs.get("tab") ? { tab: qs.get("tab")! } : {}),
       ...(qs.get("wt") ? { wt: qs.get("wt")! } : {}),
       ...(stepNum !== undefined ? { step: stepNum } : {}),
+      ...(revRaw ? { rev: revRaw } : {}),
+      ...(diffVal ? { diff: diffVal } : {}),
     };
   }
 

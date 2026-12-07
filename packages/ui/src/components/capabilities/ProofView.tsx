@@ -24,6 +24,7 @@ import type React from "react";
 import { useMemo, useState } from "react";
 import type { EntityNavOptions } from "../../router";
 import type {
+  CapabilitySemanticDiff,
   ContractTestSpec,
   CoverageGapItem,
   EndToEndTestSpec,
@@ -36,10 +37,13 @@ import { EntityLink } from "../shared/EntityLink";
 import { InteractiveViewport } from "../shared/InteractiveViewport";
 import "./delivery-proof.css";
 import { humanizeId, renderInlineText, resolveEntityMeta } from "./humanize";
+import { RevDeltaPill, RevTabSummaryStrip, RevWasNow } from "./RevisionDiffChrome";
 
 export interface ProofViewProps {
   readonly space: SpacePayload;
   readonly capability: LoadedCapabilityPayload;
+  readonly revDiff?: CapabilitySemanticDiff;
+  readonly revAgainstLabel?: string;
   readonly onOpenEntity: (entityId: string, navOptions?: EntityNavOptions) => void;
   readonly onNavigateTab: (tab: string, opts?: { wt?: string; step?: number }) => void;
 }
@@ -206,6 +210,8 @@ function renderGwtBlock(test: {
 export function ProofView({
   space,
   capability,
+  revDiff,
+  revAgainstLabel,
   onOpenEntity,
   onNavigateTab,
 }: ProofViewProps): React.JSX.Element {
@@ -215,6 +221,40 @@ export function ProofView({
   const e2eTests = proof?.end_to_end_tests ?? [];
   const slos = proof?.slos ?? [];
   const coverage = capability.coverage;
+
+  const proofDiff = revDiff?.proof;
+  const serviceDeltaById = useMemo(
+    () => new Map((proofDiff?.service_tests ?? []).map((t) => [t.id, t])),
+    [proofDiff],
+  );
+  const contractDeltaById = useMemo(
+    () => new Map((proofDiff?.contract_tests ?? []).map((t) => [t.id, t])),
+    [proofDiff],
+  );
+  const e2eDeltaById = useMemo(
+    () => new Map((proofDiff?.end_to_end_tests ?? []).map((t) => [t.id, t])),
+    [proofDiff],
+  );
+  const sloDeltaByMetric = useMemo(
+    () => new Map((proofDiff?.slos ?? []).map((s) => [s.metric, s])),
+    [proofDiff],
+  );
+  const removedServiceTests = useMemo(
+    () => (proofDiff?.service_tests ?? []).filter((t) => t.kind === "removed"),
+    [proofDiff],
+  );
+  const removedContractTests = useMemo(
+    () => (proofDiff?.contract_tests ?? []).filter((t) => t.kind === "removed"),
+    [proofDiff],
+  );
+  const removedE2eTests = useMemo(
+    () => (proofDiff?.end_to_end_tests ?? []).filter((t) => t.kind === "removed"),
+    [proofDiff],
+  );
+  const removedSlos = useMemo(
+    () => (proofDiff?.slos ?? []).filter((s) => s.kind === "removed"),
+    [proofDiff],
+  );
 
   const [mapSelection, setMapSelection] = useState<MapSelection>({ kind: "all" });
   const [layerFilter, setLayerFilter] = useState<LayerFilter>("all");
@@ -588,6 +628,7 @@ export function ProofView({
 
   return (
     <div className="dp-shell">
+      <RevTabSummaryStrip tab="proof" diff={revDiff} againstLabel={revAgainstLabel} />
       {/* 1. Sleek Top Confidence & Coverage Summary Strip */}
       <section className="dp-cov-strip-card" aria-label="Verification confidence summary">
         <div className="dp-cov-strip-grid">
@@ -679,14 +720,29 @@ export function ProofView({
         </div>
 
         {/* SLO Budgets Strip */}
-        {slos.length > 0 && (
+        {(slos.length > 0 || removedSlos.length > 0) && (
           <div className="dp-slo-strip">
             <span className="dp-slo-label">
               <Gauge size={13} /> Performance & SLO Budgets
             </span>
-            {slos.map((slo, idx) => (
-              <span key={idx} className="dp-pill accent">
-                {formatSloMetric(slo.metric)}: <strong>{slo.budget}</strong>
+            {slos.map((slo, idx) => {
+              const sd = sloDeltaByMetric.get(slo.metric);
+              return (
+                <span key={idx} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                  <span className="dp-pill accent">
+                    {formatSloMetric(slo.metric)}: <strong>{slo.budget}</strong>
+                  </span>
+                  {sd && sd.budget_from && sd.budget_to ? (
+                    <RevWasNow from={sd.budget_from} to={sd.budget_to} />
+                  ) : sd ? (
+                    <RevDeltaPill kind={sd.kind} />
+                  ) : null}
+                </span>
+              );
+            })}
+            {removedSlos.map((rs, idx) => (
+              <span key={`rm-slo-${idx}`} className="rev-delta-pill removed">
+                {formatSloMetric(rs.metric)}{rs.budget_from ? `: ${rs.budget_from}` : ""}
               </span>
             ))}
           </div>
@@ -1384,13 +1440,15 @@ export function ProofView({
               const compMeta = compId ? resolveEntityMeta(space, capability, compId) : null;
               const cat = t.category ? CATEGORY_META[t.category] : null;
               const linkedOutcomes = [...(t.proves_outcomes ?? []), ...(t.enforces ?? [])];
+              const testDelta = serviceDeltaById.get(t.id);
 
               return (
-                <article key={t.id} className="dp-test-card">
+                <article key={t.id} className={`dp-test-card ${testDelta ? "rev-delta-card" : ""}`}>
                   <div className="dp-test-card-header">
                     <div className="dp-test-head">
                       <div className="dp-tag-group">
                         <span className="dp-tier-badge service">Service Test</span>
+                        {testDelta && <RevDeltaPill kind={testDelta.kind} />}
                         {cat && <span className={`dp-pill ${cat.tone}`}>{cat.label}</span>}
                         <span className="dp-pill">{verificationModeLabel(t.kind)}</span>
                       </div>
@@ -1433,6 +1491,21 @@ export function ProofView({
                 </article>
               );
             })}
+            {removedServiceTests.map((rt) => (
+              <article key={`rm-svc-${rt.id}`} className="dp-test-card rev-delta-ghost">
+                <div className="dp-test-card-header">
+                  <div className="dp-test-head">
+                    <div className="dp-tag-group">
+                      <span className="dp-tier-badge service">Service Test</span>
+                      <RevDeltaPill kind="removed" />
+                    </div>
+                  </div>
+                  <h4 className="dp-test-title" style={{ textDecoration: "line-through" }}>
+                    {rt.title ?? humanizeId(rt.id)}
+                  </h4>
+                </div>
+              </article>
+            ))}
           </div>
         </section>
       )}
@@ -1461,13 +1534,15 @@ export function ProofView({
               const toMeta = resolveEntityMeta(space, capability, t.to);
               const cat = t.category ? CATEGORY_META[t.category] : null;
               const linkedOutcomes = [...(t.proves_outcomes ?? []), ...(t.enforces ?? [])];
+              const testDelta = contractDeltaById.get(t.id);
 
               return (
-                <article key={t.id} className="dp-test-card">
+                <article key={t.id} className={`dp-test-card ${testDelta ? "rev-delta-card" : ""}`}>
                   <div className="dp-test-card-header">
                     <div className="dp-test-head">
                       <div className="dp-tag-group">
                         <span className="dp-tier-badge contract">Contract Test</span>
+                        {testDelta && <RevDeltaPill kind={testDelta.kind} />}
                         {cat && <span className={`dp-pill ${cat.tone}`}>{cat.label}</span>}
                         <span className="dp-pill">{verificationModeLabel(t.kind)}</span>
                       </div>
@@ -1522,6 +1597,21 @@ export function ProofView({
                 </article>
               );
             })}
+            {removedContractTests.map((rt) => (
+              <article key={`rm-con-${rt.id}`} className="dp-test-card rev-delta-ghost">
+                <div className="dp-test-card-header">
+                  <div className="dp-test-head">
+                    <div className="dp-tag-group">
+                      <span className="dp-tier-badge contract">Contract Test</span>
+                      <RevDeltaPill kind="removed" />
+                    </div>
+                  </div>
+                  <h4 className="dp-test-title" style={{ textDecoration: "line-through" }}>
+                    {rt.title ?? humanizeId(rt.id)}
+                  </h4>
+                </div>
+              </article>
+            ))}
           </div>
         </section>
       )}
@@ -1556,13 +1646,15 @@ export function ProofView({
                   )
                 : null;
               const linkedOutcomes = [...(t.proves_outcomes ?? []), ...(t.enforces ?? [])];
+              const testDelta = e2eDeltaById.get(t.id);
 
               return (
-                <article key={t.id} className="dp-test-card">
+                <article key={t.id} className={`dp-test-card ${testDelta ? "rev-delta-card" : ""}`}>
                   <div className="dp-test-card-header">
                     <div className="dp-test-head">
                       <div className="dp-tag-group">
                         <span className="dp-tier-badge e2e">End-to-End Test</span>
+                        {testDelta && <RevDeltaPill kind={testDelta.kind} />}
                         {cat && <span className={`dp-pill ${cat.tone}`}>{cat.label}</span>}
                         <span className="dp-pill">{verificationModeLabel(t.kind)}</span>
                       </div>
@@ -1621,6 +1713,21 @@ export function ProofView({
                 </article>
               );
             })}
+            {removedE2eTests.map((rt) => (
+              <article key={`rm-e2e-${rt.id}`} className="dp-test-card rev-delta-ghost">
+                <div className="dp-test-card-header">
+                  <div className="dp-test-head">
+                    <div className="dp-tag-group">
+                      <span className="dp-tier-badge e2e">End-to-End Test</span>
+                      <RevDeltaPill kind="removed" />
+                    </div>
+                  </div>
+                  <h4 className="dp-test-title" style={{ textDecoration: "line-through" }}>
+                    {rt.title ?? humanizeId(rt.id)}
+                  </h4>
+                </div>
+              </article>
+            ))}
           </div>
         </section>
       )}

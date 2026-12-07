@@ -1,6 +1,23 @@
-import type { ChangeRequestFile, SpacePayload, WorkspaceSummary } from "./types";
+import type {
+  CapabilityRevisionPayload,
+  CapabilityRevisionSummary,
+  CapabilitySemanticDiff,
+  LoadedCapabilityPayload,
+  SpacePayload,
+  WorkspaceSummary,
+} from "./types";
 
 export const IS_STATIC_DEMO = import.meta.env.VITE_STATIC_DEMO === "true";
+
+function encodeRelPath(rel: string): string {
+  return rel
+    .replace(/^\.\//, "")
+    .replace(/^\/+/, "")
+    .split("/")
+    .filter(Boolean)
+    .map((seg) => encodeURIComponent(seg))
+    .join("/");
+}
 
 export function safeWorkspaceKey(wsId: string, projectId?: string): string {
   const raw = projectId ? `${wsId}__${projectId}` : wsId;
@@ -46,6 +63,7 @@ export interface CapabilityPrototypeUrlOptions {
   readonly highlight?: string;
   readonly theme?: "light" | "dark";
   readonly tokens?: string;
+  readonly rev?: string;
 }
 
 export function buildCapabilityPrototypeUrl(
@@ -60,15 +78,18 @@ export function buildCapabilityPrototypeUrl(
   if (project) params.set("project", project);
   params.set("capability", capabilitySlug);
   params.set("file", file);
+  if (opts?.rev) params.set("rev", opts.rev);
   params.set("xray", opts?.xray ? "1" : "0");
   params.set("state", opts?.state ?? "default");
   if (opts?.highlight) params.set("highlight", opts.highlight);
   if (opts?.theme) params.set("theme", opts.theme);
   if (opts?.tokens) params.set("tokens", opts.tokens);
   if (IS_STATIC_DEMO) {
-    const fileName = file.replace(/^\.\//, "").replace(/^prototypes\//, "");
+    const clean = file.replace(/^\.\//, "").replace(/^\/+/, "");
+    const designRel = clean.startsWith("design/") ? clean : `design/${clean}`;
     const key = safeWorkspaceKey(ws, project);
-    return `./demo-data/capabilities/${key}/${encodeURIComponent(capabilitySlug)}/${encodeURIComponent(fileName)}?${params.toString()}`;
+    const revPrefix = opts?.rev ? `revisions/${encodeURIComponent(opts.rev)}/` : "";
+    return `./demo-data/capabilities/${key}/${encodeURIComponent(capabilitySlug)}/${revPrefix}${encodeRelPath(designRel)}?${params.toString()}`;
   }
   return `/api/prototype?${params.toString()}`;
 }
@@ -78,45 +99,66 @@ export function buildCapabilityAssetUrl(
   capabilitySlug: string,
   file: string,
   project?: string,
+  rev?: string,
 ): string {
   if (IS_STATIC_DEMO) {
     const key = safeWorkspaceKey(ws, project);
-    const clean = file.replace(/^\.\//, "");
-    return `./demo-data/capabilities/${key}/${encodeURIComponent(capabilitySlug)}/${clean}`;
+    const clean = file.replace(/^\.\//, "").replace(/^\/+/, "");
+    if (rev && !clean.startsWith("assets/")) {
+      const designRel = clean.startsWith("design/") ? clean : `design/${clean}`;
+      return `./demo-data/capabilities/${key}/${encodeURIComponent(capabilitySlug)}/revisions/${encodeURIComponent(rev)}/${encodeRelPath(designRel)}`;
+    }
+    return `./demo-data/capabilities/${key}/${encodeURIComponent(capabilitySlug)}/${encodeRelPath(clean)}`;
   }
   const params = new URLSearchParams();
   params.set("workspace", ws);
   if (project) params.set("project", project);
   params.set("capability", capabilitySlug);
   params.set("file", file);
+  if (rev) params.set("rev", rev);
   return `/api/capability-asset?${params.toString()}`;
 }
 
-export interface PostCapabilityReviewInput {
+export interface FetchCapabilityRevisionInput {
   readonly workspace: string;
   readonly project?: string;
-  readonly capability_slug: string;
-  readonly target_id: string;
-  readonly author: string;
-  readonly body: string;
-  readonly kind?: "note" | "change_request";
-  readonly affects?: readonly string[];
-  readonly proposed_amendment?: string;
+  readonly capability: string;
+  readonly rev: string;
+  readonly against?: "base" | "accepted" | string;
+  readonly signal?: AbortSignal;
 }
 
-export async function postCapabilityReview(
-  input: PostCapabilityReviewInput,
-): Promise<{ readonly note: ChangeRequestFile }> {
-  const res = await fetch("/api/reviews", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(input),
-  });
-  if (!res.ok) {
-    const body = (await res.json().catch(() => undefined)) as { error?: string } | undefined;
-    throw new Error(body?.error ?? `Failed to post capability review (${res.status})`);
+interface StaticCapabilityRevisionJson {
+  readonly revision: CapabilityRevisionSummary;
+  readonly capability: LoadedCapabilityPayload;
+  readonly diff_vs_base: CapabilitySemanticDiff;
+  readonly diff_vs_accepted: CapabilitySemanticDiff;
+}
+
+export async function fetchCapabilityRevision(
+  input: FetchCapabilityRevisionInput,
+): Promise<CapabilityRevisionPayload> {
+  const against = input.against ?? "base";
+  if (IS_STATIC_DEMO) {
+    const key = safeWorkspaceKey(input.workspace, input.project);
+    const url = `./demo-data/revisions/${key}/${encodeURIComponent(input.capability)}/${encodeURIComponent(input.rev)}.json`;
+    const raw = await requestJson<StaticCapabilityRevisionJson>(url, input.signal);
+    const useAccepted = against === "accepted";
+    return {
+      revision: raw.revision,
+      capability: raw.capability,
+      against_rev_id: useAccepted
+        ? (raw.capability.revision?.id ?? "initial")
+        : raw.revision.base_rev_id,
+      against_label: useAccepted ? "Accepted" : raw.revision.base_rev_id,
+      diff: useAccepted ? raw.diff_vs_accepted : raw.diff_vs_base,
+    };
   }
-  return (await res.json()) as { readonly note: ChangeRequestFile };
+  const params = spaceQuery(input.workspace, input.project);
+  params.set("capability", input.capability);
+  params.set("rev", input.rev);
+  params.set("against", against);
+  return requestJson<CapabilityRevisionPayload>(`/api/capability-revision?${params.toString()}`, input.signal);
 }
 
 export function spaceQuery(workspace: string, project?: string): URLSearchParams {

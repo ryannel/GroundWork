@@ -9,6 +9,7 @@ import type {
   ResolvedCite,
 } from "@groundwork/schema";
 import { combineFreshnessStatus } from "@groundwork/schema";
+import { isArchivedCapabilityRevisionDir } from "./capability-tree-hash.js";
 import type { SpaceModel } from "./model.js";
 import type { StepGraph } from "./step-graph.js";
 
@@ -571,8 +572,10 @@ export function reanchorMovedCitesInSpace(
         continue;
       }
       const full = path.join(dir, ent.name);
-      if (ent.isDirectory()) walk(full);
-      else if (ent.isFile() && (ent.name.endsWith(".yaml") || ent.name.endsWith(".yml"))) {
+      if (ent.isDirectory()) {
+        if (isArchivedCapabilityRevisionDir(full)) continue;
+        walk(full);
+      } else if (ent.isFile() && (ent.name.endsWith(".yaml") || ent.name.endsWith(".yml"))) {
         yamlFiles.push(full);
       }
     }

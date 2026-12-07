@@ -117,6 +117,15 @@ export const workspaceFileSchema: AnySchema = {
     summary: { type: "string" },
     description: { type: "string" },
     private: { type: "boolean" },
+    github: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        repo: { type: "string", minLength: 1 },
+        issues_url: { type: "string", minLength: 1 },
+      },
+    },
+    ui_url: { type: "string", minLength: 1 },
     projects: { type: "array", items: { type: "string", minLength: 1 } },
     repos: {
       type: "object",
