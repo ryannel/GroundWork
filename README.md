@@ -38,7 +38,9 @@ npm run groundwork -- workspace add owner/repo
 npm run groundwork -- workspace add https://github.com/owner/repo
 ```
 
-This clones the workspace into `workspaces/<id>/` (gitignored by GroundWork), validates `workspace.yaml`, builds the local SQLite index, syncs skills + agent symlinks, and makes it immediately browsable in the UI and queryable via `groundwork map`.
+This clones the workspace into `workspaces/<id>/` (or registers a local directory with a pointer in `workspaces/`), validates `workspace.yaml`, builds the local SQLite index, syncs skills + agent symlinks, and makes it immediately browsable in the UI and queryable via `groundwork map`.
+
+Everything under `workspaces/` except `.gitkeep` is local and ignored by GroundWork's Git repository. Pushing GroundWork does not share your workspace registrations, and pulling GroundWork leaves them in place. A fresh clone includes only the bundled Acme Studios example; a workspace that is itself a Git repository is managed and shared separately.
 
 ### CLI Help & Built-in Guides
 

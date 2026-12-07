@@ -446,6 +446,52 @@ function buildCiteBase(
  * and scaffolds missing handlers into `handlers/<group>.yaml` (merge-only:
  * never overwrites or renames existing contracts, screens, handlers, or step IDs).
  */
+/**
+ * Detects mechanical 1-2 step placeholder stub handlers (e.g. `execute` + `respond`
+ * generated before call-graph synthesis existed) that carry no real execution logic.
+ */
+export function isPlaceholderStubSteps(steps: readonly HandlerStep[] | undefined): boolean {
+  if (!Array.isArray(steps) || steps.length === 0 || steps.length > 2) return false;
+  let hasMechanicalExecute = false;
+  for (const raw of steps) {
+    const s = raw as unknown as Record<string, unknown>;
+    // Any real effect, control flow, or sub-procedure call means this is NOT a stub
+    if (
+      s.call ||
+      s.read ||
+      s.write ||
+      s.publish ||
+      s.run ||
+      s.if ||
+      s.each ||
+      s.try ||
+      s.parallel ||
+      s.transaction ||
+      s.navigate ||
+      s.validate
+    ) {
+      return false;
+    }
+    const id = typeof s.id === "string" ? s.id.toLowerCase() : "";
+    const kind = typeof s.kind === "string" ? s.kind.toLowerCase() : "";
+    const label = String(s.label ?? s.say ?? "").trim();
+    const isExecStub =
+      id === "execute" ||
+      /^Execute\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|WS)\b/i.test(label) ||
+      /^Handle\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|WS)\b/i.test(label);
+    const isRespondStub =
+      id === "respond" ||
+      kind === "respond" ||
+      (s.return !== undefined && !s.call && !s.read && !s.write);
+    if (isExecStub) {
+      hasMechanicalExecute = true;
+    } else if (!isRespondStub) {
+      return false;
+    }
+  }
+  return hasMechanicalExecute;
+}
+
 export function scaffoldComponentHandlers(
   model: SpaceModel,
   componentId: string,
@@ -710,6 +756,22 @@ export function scaffoldComponentHandlers(
     }
 
     const missing = [...check.triggers.filter((t) => !t.handled && !t.triaged), ...promotedTriggers];
+    const existingHandlerByTrigger = new Map<string, (typeof comp.handlers.handlers)[number]>();
+    for (const h of comp.handlers.handlers) {
+      const trig = h.trigger ?? h.on;
+      if (trig) existingHandlerByTrigger.set(trig, h);
+    }
+    const upgradeable = check.triggers.filter((t) => {
+      if (!t.handled || t.triaged) return false;
+      const existing = existingHandlerByTrigger.get(t.id);
+      if (!existing || existing.status === "verified") return false;
+      return (
+        !Array.isArray(existing.steps) ||
+        existing.steps.length === 0 ||
+        existing.status === "scaffold" ||
+        isPlaceholderStubSteps(existing.steps)
+      );
+    });
     const byGroup = new Map<string, HandlerDef[]>();
     const targetEndpointsByRoute = buildTargetEndpointMap(model, comp.id);
     const topicMessagesByChannel = buildTopicMessageMap(model);
@@ -729,7 +791,7 @@ export function scaffoldComponentHandlers(
 
     const triggerSymbolByTriggerId = new Map<string, string>();
     if (callGraph) {
-      for (const t of missing) {
+      for (const t of [...missing, ...upgradeable]) {
         const sym = findTriggerSymbol(callGraph, t.file, t.lines, t.symbol);
         if (sym) triggerSymbolByTriggerId.set(t.id, sym.id);
       }
@@ -842,6 +904,53 @@ export function scaffoldComponentHandlers(
       }
 
       files.push({ file: `handlers/${group}.yaml`, handlers_added: addedIds });
+    }
+
+    // Upgrade existing unverified placeholder/empty/scaffold handlers when richer call-graph logic is now available
+    if (synthCtx && upgradeable.length > 0) {
+      const upgradesByFile = new Map<string, Map<string, { steps: HandlerStep[]; failures?: HandlerDef["failures"] }>>();
+      for (const t of upgradeable) {
+        const existing = existingHandlerByTrigger.get(t.id);
+        const triggerSymId = triggerSymbolByTriggerId.get(t.id);
+        if (!existing?.source_file || !triggerSymId) continue;
+        const synth = synthesizeHandlerLogic(synthCtx, triggerSymId, sharedProcMap);
+        if (synth.steps.length === 0) continue;
+        const perFile = upgradesByFile.get(existing.source_file) ?? new Map();
+        perFile.set(t.id, {
+          steps: [...synth.steps],
+          ...(synth.failures.length > 0 ? { failures: synth.failures } : {}),
+        });
+        upgradesByFile.set(existing.source_file, perFile);
+      }
+
+      for (const [sourceFile, trigUpdates] of upgradesByFile.entries()) {
+        const absFile = path.isAbsolute(sourceFile) ? sourceFile : path.join(comp.dir, sourceFile);
+        if (!fs.existsSync(absFile)) continue;
+        const parsed = yaml.load(fs.readFileSync(absFile, "utf8")) as HandlersFile | null;
+        if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.handlers)) continue;
+        const upgradedIds: string[] = [];
+        const updatedHandlers = parsed.handlers.map((h) => {
+          const trig = h.trigger ?? h.on;
+          const upd = trig ? trigUpdates.get(trig) : undefined;
+          if (!upd) return h;
+          upgradedIds.push(h.id);
+          return {
+            ...h,
+            status: "traced" as const,
+            steps: upd.steps,
+            ...(upd.failures && upd.failures.length > 0 ? { failures: upd.failures } : {}),
+          };
+        });
+        if (upgradedIds.length === 0) continue;
+        if (opts.write) {
+          const mergedDoc = {
+            ...(parsed.procedures ? { procedures: parsed.procedures } : {}),
+            handlers: updatedHandlers,
+          };
+          fs.writeFileSync(absFile, yaml.dump(mergedDoc, { lineWidth: 120, noRefs: true }), "utf8");
+        }
+        files.push({ file: path.relative(comp.dir, absFile).replace(/\\/g, "/"), handlers_added: upgradedIds });
+      }
     }
 
     return {

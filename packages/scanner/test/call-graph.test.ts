@@ -669,4 +669,148 @@ public class CheckoutController {
       expect.arrayContaining([expect.objectContaining({ kind: "http_call" })]),
     );
   });
+
+  it("extracts ASP.NET Core DTO request/response schemas, C# 12 primary constructor DI edges, and Redis cache reads", async () => {
+    const repo = makeTmpDir();
+    const writeFile = (rel: string, content: string) => {
+      const full = path.join(repo, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+    };
+
+    writeFile("Api/Api.csproj", `<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>`);
+    writeFile(
+      "Api/Models/CartModels.cs",
+      `namespace Api.Models;
+public record CalculateCartRequest
+{
+    /// <summary>The market prices should be fetched from</summary>
+    public required string Market { get; init; }
+    /// <summary>Optional cart identifier</summary>
+    public string? Id { get; init; }
+}
+public record CalculateCartResponse
+{
+    /// <summary>Currency code</summary>
+    public required string Currency { get; init; }
+}
+`,
+    );
+    writeFile(
+      "Api/Controllers/CalculateCartController.cs",
+      `using Microsoft.AspNetCore.Mvc;
+using Api.Models;
+namespace Api.Controllers;
+[ApiController]
+[Route("api/v{version:apiVersion}/calculatecart")]
+public class CalculateCartController(ICartService cartService) : ControllerBase
+{
+    [HttpPost]
+    [SwaggerResponse(200, "Success", typeof(CalculateCartResponse))]
+    [SwaggerResponse(400, "BadRequest", typeof(ProblemDetails))]
+    public async Task<CalculateCartResponse> CalculateCart([FromBody] CalculateCartRequest request, CancellationToken ct)
+    {
+        return await cartService.Calculate(request, ct);
+    }
+}
+`,
+    );
+    writeFile(
+      "Api/Services/CartService.cs",
+      `namespace Api.Services;
+public interface ICartService { Task<CalculateCartResponse> Calculate(CalculateCartRequest req, CancellationToken ct); }
+public interface IPriceProvider { Task<string?> GetPriceAsync(string market); }
+public class CartService(
+    IPriceProvider priceProvider
+) : ICartService
+{
+    public async Task<CalculateCartResponse> Calculate(CalculateCartRequest req, CancellationToken ct)
+    {
+        var doc = await priceProvider.GetPriceAsync(req.Market);
+        if (doc == null) throw new KeyNotFoundException("Missing price");
+        return new CalculateCartResponse { Currency = doc };
+    }
+}
+public class RedisPriceProvider(IConnectionMultiplexer redis) : IPriceProvider
+{
+    public async Task<string?> GetPriceAsync(string market)
+    {
+        return await redis.GetDatabase().StringGetAsync(market);
+    }
+}
+`,
+    );
+
+    const res = await scanRepository(repo);
+
+    // 1. ASP.NET Core route has request_body + responses DTO schemas
+    const route = res.inventory.surfaces.find((s) => s.kind === "route" && s.extractor === "aspnetcore");
+    expect(route).toBeDefined();
+    expect(route?.symbol).toBe("CalculateCart");
+    const rb = route?.details?.request_body as { schema_name?: string; fields?: Array<{ name: string; required?: boolean }> };
+    expect(rb?.schema_name).toBe("CalculateCartRequest");
+    expect(rb?.fields?.map((f) => f.name)).toEqual(["Market", "Id"]);
+    expect(rb?.fields?.find((f) => f.name === "Market")?.required).toBe(true);
+    const resps = route?.details?.responses as Array<{ status: string; schema_name?: string; fields?: Array<{ name: string }> }>;
+    expect(resps?.find((r) => r.status === "200")?.schema_name).toBe("CalculateCartResponse");
+    expect(resps?.find((r) => r.status === "200")?.fields?.map((f) => f.name)).toEqual(["Currency"]);
+    expect(resps?.find((r) => r.status === "400")?.schema_name).toBe("ProblemDetails");
+
+    // 2. C# 12 primary constructor DI resolves Controller -> CartService -> RedisPriceProvider + Redis db_read
+    const ctrlSym = "Api/Controllers/CalculateCartController.cs::CalculateCartController.CalculateCart";
+    const svcSym = "Api/Services/CartService.cs::CartService.Calculate";
+    const redisSym = "Api/Services/CartService.cs::RedisPriceProvider.GetPriceAsync";
+    expect(res.callGraph.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ from_symbol: ctrlSym, to_symbol: svcSym }),
+        expect.objectContaining({ from_symbol: svcSym, to_symbol: redisSym }),
+      ]),
+    );
+    expect(res.callGraph.logic_by_symbol[redisSym]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "db_read" })]),
+    );
+  });
+
+  it("extracts curried HOC Next.js route callbacks and parses UTF-8 BOM C# files cleanly", async () => {
+    const repo = makeTmpDir();
+    const writeFile = (rel: string, content: string) => {
+      const full = path.join(repo, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+    };
+
+    writeFile("package.json", JSON.stringify({ name: "admin-ui", dependencies: { next: "15.0.0" } }));
+    writeFile(
+      "src/services/policy.ts",
+      `export async function getPolicy(id: string) { return fetch("https://policy.internal/v1/" + id); }\n`,
+    );
+    writeFile(
+      "src/app/api/policies/[id]/route.ts",
+      [
+        'import { getPolicy } from "@/services/policy";',
+        "declare function createOpenApiHandler(spec: unknown): (cfg: { service: (id: string) => Promise<unknown> }) => unknown;",
+        "export const GET = createOpenApiHandler({})({",
+        "  service: async (id: string) => {",
+        "    return await getPolicy(id);",
+        "  },",
+        "});",
+      ].join("\n"),
+    );
+
+    // UTF-8 BOM prefixed C# service should parse without partial_ast_coverage error
+    writeFile(
+      "Worker/BomService.cs",
+      "\uFEFFnamespace Worker;\npublic class BomService {\n  public string Ping() { return \"ok\"; }\n}\n",
+    );
+
+    const res = await scanRepository(repo);
+    const getSym = "src/app/api/policies/[id]/route.ts::GET";
+    expect(res.callGraph.edges).toEqual(
+      expect.arrayContaining([expect.objectContaining({ from_symbol: getSym, to_name: "getPolicy" })]),
+    );
+    const astIssues = (res.repository.diagnostics?.issues ?? []).filter(
+      (i) => i.code === "partial_ast_coverage" && i.file === "Worker/BomService.cs",
+    );
+    expect(astIssues).toHaveLength(0);
+  });
 });

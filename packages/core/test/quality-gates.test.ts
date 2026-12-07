@@ -912,4 +912,68 @@ describe("Dogfooding root-cause fixes (binding, screen widgets, non-prod filteri
     );
     expect(diagIssues).toEqual([]);
   });
+
+  it("flags placeholder 2-step stub handlers, missing ASP.NET route schemas, and route-level empty call-graph logic", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-fault-detect-"));
+    tmpDirs.push(ws);
+
+    writeFiles(ws, {
+      "workspace.yaml": `schema_version: 1\nid: fault-demo\nname: Fault Demo\nrepos:\n  pricing:\n    path: ./repos/pricing\n`,
+      "domains.yaml": `domains:\n  - id: domain:core\n    name: Core\n`,
+      "systems/core/system.yaml": `id: core\nname: Core\npurpose: Core\ndomain: domain:core\nmapped: true\nhomes:\n  pricing:\n    repo: pricing\n`,
+      "systems/core/components/pricing/component.yaml": `id: pricing\nname: Pricing\nkind: service\ndepth: full\ndoes: Calculates prices.\nhome: pricing\n`,
+      "systems/core/components/pricing/contracts.yaml": `interfaces:\n  - id: interface:pricing/http\n    kind: rest\n    known_from: implementation\n    entries:\n      - id: endpoint:pricing/calc\n        method: POST\n        path: /api/v1/calc\n`,
+      "systems/core/components/pricing/handlers.yaml": `handlers:\n  - id: handler:pricing/calc\n    on: endpoint:pricing/calc\n    summary: Handles POST /api/v1/calc\n    steps:\n      - id: execute\n        say: Handles POST /api/v1/calc\n      - id: respond\n        say: Return HTTP 201 response\n        return: 201\n`,
+      "evidence/pricing/repository.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "pricing",
+        commit: "333cccc",
+        branch: "main",
+        dirty: false,
+        scanned_at: "2026-12-05T00:00:00.000Z",
+        scanner_version: "0.7.0",
+        package_roots: [{ path: ".", name: "pricing", language: "csharp", manifest: "Pricing.csproj", frameworks: [{ name: "aspnetcore", facet: "interfaces", support: "supported", source: "manifest" }], capabilities: { interfaces: "supported", stores: "unsupported", messages_published: "unsupported", messages_consumed: "unsupported", jobs: "unsupported", screens: "unsupported", outbound_calls: "unsupported" }, key_dependencies: [] }],
+      }),
+      "evidence/pricing/inventory.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "pricing",
+        commit: "333cccc",
+        scanned_at: "2026-12-05T00:00:00.000Z",
+        summary: { total_surfaces: 1, by_kind: { route: 1 }, by_denominator: { declarative_spec: 0, source_heuristic: 1, infra_manifest: 0 }, by_package: { ".": 1 } },
+        surfaces: [
+          {
+            surface_id: "route:POST:/api/v1/calc",
+            kind: "route",
+            facet: "interfaces",
+            package_root: ".",
+            denominator: "source_heuristic",
+            extractor: "aspnetcore",
+            file: "Controllers/CalcController.cs",
+            lines: [10, 10],
+            details: { method: "POST", path: "/api/v1/calc", api_role: "implementation" },
+          },
+        ],
+        cross_checks: [],
+      }),
+      "evidence/pricing/call-graph.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "pricing",
+        commit: "333cccc",
+        scanned_at: "2026-12-05T00:00:00.000Z",
+        symbols: [
+          { id: "Controllers/CalcController.cs::CalcController.Calc", name: "Calc", kind: "method", parent_class: "CalcController", file: "Controllers/CalcController.cs", package_root: ".", lines: [10, 15], exported: true },
+          { id: "Utils/Helper.cs::Helper.Run", name: "Run", kind: "method", parent_class: "Helper", file: "Utils/Helper.cs", package_root: ".", lines: [1, 5], exported: false },
+        ],
+        edges: [{ from_symbol: "Utils/Helper.cs::Helper.Run", to_name: "Foo", file: "Utils/Helper.cs", line: 3 }],
+        wrappers: [],
+        logic_by_symbol: { "Utils/Helper.cs::Helper.Run": [{ kind: "call", line: 3, target: "Foo" }] },
+      }),
+    });
+
+    const { ledger } = evaluateWorkspace(ws);
+    const blockingCodes = new Set(ledger.entries.filter((e) => e.blocking).map((e) => e.code));
+    expect(blockingCodes.has("empty_handler_logic")).toBe(true);
+    expect(blockingCodes.has("route_missing_contract_schema")).toBe(true);
+    expect(blockingCodes.has("call_graph_empty_logic")).toBe(true);
+  });
 });

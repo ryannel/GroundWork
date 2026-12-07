@@ -18,6 +18,7 @@ import { apiObservationRole, canonicalizePath, isConfiguredApiClient, isDeclarat
 import { buildSpaceBindings, type SpaceBindingIndex } from "./binding.js";
 import { collectSpaceCitations, parseCodeCiteString, type IndexedCitation } from "./cites.js";
 import type { SpaceCompletenessReport } from "./completeness.js";
+import { isPlaceholderStubSteps } from "./handlers-brief.js";
 import { matchesTriageSurfacePattern, type SpaceIndex } from "./index-builder.js";
 import type { SpaceModel } from "./model.js";
 import type { StepGraph } from "./step-graph.js";
@@ -49,6 +50,7 @@ export function classifyGapTier(code: GapCode, axis: GapAxis): GapResolutionTier
     case "zero_surface_package":
     case "route_without_call_graph":
     case "call_graph_empty_logic":
+    case "route_missing_contract_schema":
     case "empty_screen_blueprint":
     case "tree_sitter_load_failed":
     case "skipped_large_source_file":
@@ -222,6 +224,7 @@ export function classifyGapBlocking(
     case "unsupported_framework":
     case "dynamic_outbound_urls":
     case "collapsed_api_surface":
+    case "route_missing_contract_schema":
     case "scanner_gap":
       return { severity: "warning", blocking: false };
 
@@ -270,6 +273,7 @@ export function qualityLayer(entry: GapEntry): QualityLayer {
     case "missing_scan_artifact":
     case "missing_scan_inventory": case "incomplete_file_walk": case "tree_sitter_load_failed":
     case "skipped_large_source_file": case "sparse_checkout_suspected":
+    case "route_without_call_graph": case "call_graph_empty_logic": case "route_missing_contract_schema":
       return "scanner_error";
     case "only_dynamic_api_calls":
       return entry.blocking ? "scanner_error" : "warning";
@@ -1314,10 +1318,12 @@ export function buildSpaceGapLedger(args: {
         }
       }
 
-      // Tier 2: empty_handler_logic (handlers or procedures with 0 steps or empty control-flow branches)
+      // Tier 2: empty_handler_logic (handlers or procedures with 0 steps, placeholder stubs, or empty control-flow branches)
       for (const h of comp.handlers.handlers) {
-        const isEmpty = !Array.isArray(h.steps) || h.steps.length === 0 || hasEmptyNestedBranch(h.steps);
-        if (isEmpty) {
+        const hasZeroSteps = !Array.isArray(h.steps) || h.steps.length === 0;
+        const isStub = !hasZeroSteps && isPlaceholderStubSteps(h.steps);
+        const hasEmptyBranch = !hasZeroSteps && hasEmptyNestedBranch(h.steps);
+        if (hasZeroSteps || isStub || hasEmptyBranch) {
           entries.push({
             id: `gap:empty_handler_logic:${h.id}`,
             code: "empty_handler_logic",
@@ -1325,15 +1331,18 @@ export function buildSpaceGapLedger(args: {
             severity: "error",
             blocking: true,
             tier: "agent_populate",
-            message:
-              !Array.isArray(h.steps) || h.steps.length === 0
-                ? `Handler '${h.id}' on ${comp.id} has 0 steps (blank logic in UI)`
+            message: hasZeroSteps
+              ? `Handler '${h.id}' on ${comp.id} has 0 steps (blank logic in UI)`
+              : isStub
+                ? `Handler '${h.id}' on ${comp.id} only has placeholder execute/respond stub steps (no traced execution flow)`
                 : `Handler '${h.id}' on ${comp.id} contains an empty control-flow branch (if/each/try/parallel)`,
             subject: { system_id: sys.id, component_id: comp.id, entity_id: h.id },
             location: h.source_file ? { model_file: h.source_file } : undefined,
             remediation: {
               kind: "author_yaml",
-              summary: `Trace and populate handler steps for '${h.id}' from source code`,
+              summary: isStub
+                ? `Refresh handler '${h.id}' via call-graph synthesis ('groundwork handlers scaffold') or trace its execution steps from source code`
+                : `Trace and populate handler steps for '${h.id}' from source code`,
               ...(h.source_file ? { target_file: h.source_file } : {}),
               autofixable: false,
             },
@@ -1853,7 +1862,7 @@ export function buildSpaceGapLedger(args: {
     const byPkg = ev.inventory?.summary.by_package ?? {};
     const pkgByPath = new Map(pkgRoots.map((p) => [p.path, p]));
     const webFws = new Set(["next", "express", "fastify", "hono", "@nestjs/core", "react-router-dom", "aspnetcore", "spring-web"]);
-    const libraryPkgRx = /(?:^|[./_-])(?:core|common|shared|abstractions|models|contracts|libraries|libs|versionhandling|enrich|apis?)(?:$|[./_-])/i;
+    const libraryPkgRx = /(?:^|[./_-])(?:core|common|shared|abstractions|domain|models|contracts|dto|adapter|connector|client|libraries|libs|versionhandling|enrich|apis?)(?:$|[./_-])/i;
     for (const sp of ev.structure?.packages ?? []) {
       if (sp.source_files < 20) continue;
       if ((byPkg[sp.package_root] ?? 0) > 0) continue;
@@ -1959,22 +1968,94 @@ export function buildSpaceGapLedger(args: {
             },
             meta: { unindexed_routes: unindexedRoutes.length, total_code_routes: codeRoutes.length },
           });
-        } else if (
-          (ev.call_graph.edges?.length ?? 0) === 0 &&
-          Object.keys(ev.call_graph.logic_by_symbol ?? {}).length === 0
-        ) {
-          entries.push({
-            id: `gap:call_graph_empty_logic:repo:${repoKey}`,
-            code: "call_graph_empty_logic",
-            axis: "scanner",
-            severity: "error",
-            blocking: true,
-            tier: "scanner_error",
-            message: `Repository '${repoKey}' indexed ${cgSymbols.length} symbols for ${codeRoutes.length} route(s) but produced 0 call edges and 0 logic statements`,
-            subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
-            remediation: { kind: "rescan", summary: `Fix AST call/logic extraction for '${repoKey}'`, autofixable: false },
-          });
+        } else {
+          const cgEdges = ev.call_graph.edges ?? [];
+          const cgLogic = ev.call_graph.logic_by_symbol ?? {};
+          const routeFileSet = new Set(codeRoutes.map((r) => r.file.replace(/\\/g, "/")));
+          const interfaceNamesByFile = new Map<string, Set<string>>();
+          for (const sym of cgSymbols) {
+            if (sym.kind === "interface") {
+              const f = sym.file.replace(/\\/g, "/");
+              const set = interfaceNamesByFile.get(f) ?? new Set<string>();
+              set.add(sym.name);
+              interfaceNamesByFile.set(f, set);
+            }
+          }
+          const routeSymIds = new Set(
+            cgSymbols
+              .filter((sym) => {
+                const f = sym.file.replace(/\\/g, "/");
+                if (!routeFileSet.has(f)) return false;
+                if (sym.kind === "interface") return false;
+                if (sym.parent_class && interfaceNamesByFile.get(f)?.has(sym.parent_class)) return false;
+                return true;
+              })
+              .map((sym) => sym.id),
+          );
+          const hasRouteLogic =
+            cgEdges.some((e) => routeSymIds.has(e.from_symbol)) ||
+            [...routeSymIds].some((id) => (cgLogic[id]?.length ?? 0) > 0);
+          if (
+            (cgEdges.length === 0 && Object.keys(cgLogic).length === 0 && routeSymIds.size > 0) ||
+            (routeSymIds.size > 0 && !hasRouteLogic)
+          ) {
+            entries.push({
+              id: `gap:call_graph_empty_logic:repo:${repoKey}`,
+              code: "call_graph_empty_logic",
+              axis: "scanner",
+              severity: "error",
+              blocking: true,
+              tier: "scanner_error",
+              message: `Repository '${repoKey}' indexed ${cgSymbols.length} symbols for ${codeRoutes.length} route(s) but produced 0 call edges and 0 logic statements in route handlers`,
+              subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+              remediation: { kind: "rescan", summary: `Fix AST call/logic extraction for '${repoKey}'`, autofixable: false },
+            });
+          }
         }
+      }
+    }
+
+    // Tier 1: route_missing_contract_schema (scanned HTTP routes with 0 extracted request/response schemas)
+    const allImplRoutes = surfaces.filter(
+      (s) => s.kind === "route" && ["implementation", "conditional"].includes(apiObservationRole(s) ?? ""),
+    );
+    const mutatingRoutes = allImplRoutes.filter((r) => {
+      const m = String((r.details as Record<string, unknown> | undefined)?.method ?? "").toUpperCase();
+      return m === "POST" || m === "PUT" || m === "PATCH";
+    });
+    const hasAnyOpenApiRoute = surfaces.some((s) => s.kind === "route" && s.extractor === "openapi");
+    if (mutatingRoutes.length > 0 && !hasAnyOpenApiRoute) {
+      const routesWithSchemas = allImplRoutes.filter((r) => {
+        const d = (r.details ?? {}) as Record<string, unknown>;
+        const rb = d.request_body as { fields?: unknown[] } | undefined;
+        const resps = Array.isArray(d.responses) ? (d.responses as Array<{ fields?: unknown[] }>) : [];
+        return Boolean(rb) || resps.some((resp) => Array.isArray(resp.fields) && resp.fields.length > 0);
+      });
+      if (routesWithSchemas.length === 0) {
+        const extractors = [...new Set(mutatingRoutes.map((r) => r.extractor))];
+        const schemaCapable = extractors.some((ex) => ex === "aspnetcore");
+        entries.push({
+          id: `gap:route_missing_contract_schema:repo:${repoKey}`,
+          code: "route_missing_contract_schema",
+          axis: "scanner",
+          severity: schemaCapable ? "error" : "warning",
+          blocking: schemaCapable,
+          tier: "scanner_error",
+          message: `Repository '${repoKey}' scanned ${allImplRoutes.length} route(s) (${mutatingRoutes.length} POST/PUT/PATCH via ${extractors.join(", ")}) with 0 request/response schemas extracted`,
+          subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+          remediation: {
+            kind: "rescan",
+            summary: schemaCapable
+              ? `Rescan '${repoKey}' or fix DTO/contract schema extraction in the ${extractors.join(", ")} scanner`
+              : `Add an OpenAPI spec or DTO contract extraction for ${extractors.join(", ")} in '${repoKey}'`,
+            autofixable: false,
+          },
+          meta: {
+            total_routes: allImplRoutes.length,
+            mutating_routes: mutatingRoutes.length,
+            extractors: extractors.join(","),
+          },
+        });
       }
     }
 

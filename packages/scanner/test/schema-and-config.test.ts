@@ -699,4 +699,63 @@ service:
     const warnings = res.repository.diagnostics?.warnings ?? [];
     expect(warnings.some((w) => w.includes("0 columns") || w.includes("otel-logs"))).toBe(false);
   });
+
+  it("handles observability cluster hosts, ConfigMap embedded JSON, config/*.yaml, non-Web .csproj, and Spring Kafka ${prop:default}", async () => {
+    const repo = makeTempRepo({
+      "deploy/base/deployment.yaml": `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: voc-api
+spec:
+  template:
+    spec:
+      containers:
+        - name: app
+          env:
+            - name: JAEGER_ENDPOINT
+              value: http://jaeger-collector.monitoring.svc.cluster.local:14250
+            - name: ALLOY_ENDPOINT
+              value: http://observability-grafana-k8s-monitoring-alloy-receiver.observability.svc.cluster.local:4317
+`,
+      "argocd/csv-helper/configmap.yaml": `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: csv-helper-config
+data:
+  application.yaml: '{ "vista.base.url": "http://prod-api.nvista-prod.svc.cluster.local:8080/api" }'
+`,
+      "config/discovery.yaml": `
+services:
+  - name: gateway
+    apiUrl: "https://gw1.api.volvocars.biz/v1/orders"
+`,
+      "src/Domain/Domain.csproj": `<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.AspNetCore.Http.Abstractions" Version="2.2.0" /></ItemGroup></Project>`,
+      "src/main/java/com/acme/Consumer.java": `
+package com.acme;
+public class Consumer {
+  @KafkaListener(topics = "\${censhare-ingest-topic:aftersales-product-catalog.censhare}")
+  public void onEvent(String payload) {}
+}
+`,
+    });
+
+    const res = await scanRepository(repo);
+
+    // Zero unparsed_config_urls: telemetry cluster hosts ignored, ConfigMap embedded JSON and config/discovery.yaml extracted
+    const issues = res.repository.diagnostics?.issues ?? [];
+    expect(issues.some((i) => i.code === "unparsed_config_urls")).toBe(false);
+    const outbounds = res.inventory.surfaces.filter((s) => s.kind === "outbound_call");
+    expect(outbounds.some((s) => s.file === "argocd/csv-helper/configmap.yaml")).toBe(true);
+    expect(outbounds.some((s) => s.file === "config/discovery.yaml")).toBe(true);
+
+    // Non-Web .csproj class library must NOT be tagged aspnetcore
+    const domainRoot = res.repository.package_roots.find((r) => r.path === "src/Domain");
+    expect(domainRoot?.frameworks.some((f) => f.name === "aspnetcore")).toBe(false);
+
+    // Spring @KafkaListener ${prop:default} resolves to the default topic name
+    const sub = res.inventory.surfaces.find((s) => s.kind === "subscription" && s.extractor === "spring-kafka");
+    expect(sub?.details?.channel).toBe("aftersales-product-catalog.censhare");
+  });
 });

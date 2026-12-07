@@ -541,7 +541,10 @@ function parseCsproj(
       frameworks.push({ name: "blazor-hybrid", facet: "screens", support: "partial", source: relManifest });
       keyDeps.push("blazor-hybrid");
     }
-  } else if (lower.includes("microsoft.net.sdk.web") || lower.includes("microsoft.aspnetcore")) {
+  } else if (
+    lower.includes("microsoft.net.sdk.web") ||
+    /<frameworkreference\b[^>]*include\s*=\s*["']microsoft\.aspnetcore\.app["']/i.test(content)
+  ) {
     frameworks.push({ name: "aspnetcore", facet: "interfaces", support: "supported", source: relManifest });
     keyDeps.push("aspnetcore");
   }

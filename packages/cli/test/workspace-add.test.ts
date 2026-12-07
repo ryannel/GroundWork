@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { discoverWorkspaces } from "@groundwork/core";
 import { addWorkspace, normalizeWorkspaceSource } from "../src/workspace-add.js";
 
@@ -99,6 +99,97 @@ describe("groundwork workspace add", () => {
       const discoveredLocal = discoverWorkspaces(gwRoot).find((w) => w.id === "local-org");
       expect(discoveredLocal?.source).toBe("pointer");
     } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("does not overwrite registrations or hide a workspace with the same ID", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-ws-conflict-"));
+    vi.stubEnv("GROUNDWORK_WORKSPACES", "");
+    try {
+      const gwRoot = path.join(tmp, "gw-root");
+      const first = path.join(tmp, "first");
+      const sameId = path.join(tmp, "same-id");
+      const other = path.join(tmp, "other");
+      fs.mkdirSync(gwRoot, { recursive: true });
+      initGitWorkspaceRepo(first, "local-org", "First");
+      initGitWorkspaceRepo(sameId, "local-org", "Second");
+      initGitWorkspaceRepo(other, "other-org", "Other");
+
+      const result = addWorkspace({ groundworkRoot: gwRoot, source: first });
+      const originalPointer = fs.readFileSync(result.pointer_file!, "utf8");
+      expect(() => addWorkspace({ groundworkRoot: gwRoot, source: sameId, dirName: "another-name" }))
+        .toThrow(/already registered/);
+      expect(() => addWorkspace({ groundworkRoot: gwRoot, source: `file://${sameId}`, dirName: "another-name" }))
+        .toThrow(/already registered/);
+      expect(() => addWorkspace({ groundworkRoot: gwRoot, source: other, dirName: "local-org" }))
+        .toThrow(/pointer .* already exists/);
+      expect(() => addWorkspace({ groundworkRoot: gwRoot, source: `file://${other}`, dirName: "local-org" }))
+        .toThrow(/pointer .* already exists/);
+      expect(fs.readFileSync(result.pointer_file!, "utf8")).toBe(originalPointer);
+      expect(discoverWorkspaces(gwRoot).find((workspace) => workspace.id === "local-org")?.root_dir).toBe(first);
+      expect(addWorkspace({ groundworkRoot: gwRoot, source: first }).root_dir).toBe(first);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("keeps local workspaces out of clones and preserves them across pulls", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-ws-git-"));
+    vi.stubEnv("GROUNDWORK_WORKSPACES", "");
+    try {
+      const source = path.join(tmp, "source");
+      const checkout = path.join(tmp, "checkout");
+      const fresh = path.join(tmp, "fresh");
+      fs.mkdirSync(path.join(source, "examples", "acme-studios"), { recursive: true });
+      fs.mkdirSync(path.join(source, "workspaces"), { recursive: true });
+      fs.copyFileSync(path.resolve(import.meta.dirname, "../../../.gitignore"), path.join(source, ".gitignore"));
+      fs.writeFileSync(path.join(source, "workspaces", ".gitkeep"), "");
+      fs.writeFileSync(path.join(source, "examples", "acme-studios", "workspace.yaml"),
+        "schema_version: 1\nid: workspace:acme-studios\nname: Acme Studios\nrepos: {}\n");
+      execFileSync("git", ["init", "-b", "main"], { cwd: source, stdio: "ignore" });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: source });
+      execFileSync("git", ["config", "user.name", "Test"], { cwd: source });
+      execFileSync("git", ["add", "-A"], { cwd: source });
+      execFileSync("git", ["commit", "-m", "Initial"], { cwd: source, stdio: "ignore" });
+      execFileSync("git", ["clone", source, checkout], { stdio: "ignore" });
+
+      const pointers: string[] = [];
+      for (const id of ["x", "y"]) {
+        const local = path.join(tmp, id);
+        initGitWorkspaceRepo(local, id, id);
+        const result = addWorkspace({ groundworkRoot: checkout, source: local });
+        pointers.push(fs.readFileSync(result.pointer_file!, "utf8"));
+      }
+      const localDirectory = path.join(checkout, "workspaces", "local-directory");
+      fs.mkdirSync(localDirectory);
+      fs.writeFileSync(path.join(localDirectory, "workspace.yaml"),
+        "schema_version: 1\nid: local-directory\nname: Local Directory\nrepos: {}\n");
+      expect(execFileSync("git", ["status", "--porcelain"], { cwd: checkout, encoding: "utf8" }).trim()).toBe("");
+      fs.writeFileSync(path.join(source, "README.md"), "Updated GroundWork\n");
+      execFileSync("git", ["add", "README.md"], { cwd: source });
+      execFileSync("git", ["commit", "-m", "Update"], { cwd: source, stdio: "ignore" });
+      execFileSync("git", ["pull", "--ff-only"], { cwd: checkout, stdio: "ignore" });
+      expect(["x", "y"].map((id) => fs.readFileSync(path.join(checkout, "workspaces", `${id}.yaml`), "utf8")))
+        .toEqual(pointers);
+      expect(discoverWorkspaces(checkout).map((workspace) => workspace.id))
+        .toEqual(["local-directory", "workspace:acme-studios", "x", "y"]);
+
+      execFileSync("git", ["clone", source, fresh], { stdio: "ignore" });
+      expect(discoverWorkspaces(fresh).map((workspace) => workspace.id)).toEqual(["workspace:acme-studios"]);
+      expect(fs.readdirSync(path.join(fresh, "workspaces"))).toEqual([".gitkeep"]);
+      expect(execFileSync("git", ["ls-files", "workspaces"], {
+        cwd: path.resolve(import.meta.dirname, "../../.."),
+        encoding: "utf8",
+      }).trim()).toBe("workspaces/.gitkeep");
+      const trackedExamples = execFileSync("git", ["ls-files", "examples"], {
+        cwd: path.resolve(import.meta.dirname, "../../.."),
+        encoding: "utf8",
+      }).trim().split("\n").map((file) => file.split("/")[1]);
+      expect([...new Set(trackedExamples)]).toEqual(["acme-studios"]);
+    } finally {
+      vi.unstubAllEnvs();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

@@ -156,7 +156,8 @@ function findMatchingDelim(src: string, openIdx: number, openCh: string, closeCh
 }
 
 function normalizeCSharpForTreeSitter(content: string): string {
-  let out = content;
+  // Strip UTF-8 BOM so tree-sitter-c-sharp doesn't emit a leading ERROR node
+  let out = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
 
   // 1. C# 11 raw string literals: $"""...""" or """...""" (3+ quotes)
   {

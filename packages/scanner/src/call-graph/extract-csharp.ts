@@ -84,15 +84,83 @@ function isCsPublishCall(callee: string): boolean {
 }
 
 function isCsDbWriteCall(callee: string): boolean {
-  return /(?:^|\.)(?:SaveChangesAsync|SaveChanges|AddAsync|Update|Remove|ExecuteAsync|InsertAsync|UpsertAsync|DeleteAsync)$/i.test(
+  return /(?:^|\.)(?:SaveChangesAsync|SaveChanges|AddAsync|Update|Remove|ExecuteAsync|InsertAsync|UpsertAsync|DeleteAsync|StringSetAsync|StringSet|HashSetAsync|HashSet|HashDeleteAsync|KeyDeleteAsync|KeyExpireAsync|SetAddAsync|ListRightPushAsync|ListLeftPushAsync|SetStringAsync|CreateItemAsync|ReplaceItemAsync)$/i.test(
     callee,
   );
 }
 
 function isCsDbReadCall(callee: string): boolean {
-  return /(?:^|\.)(?:FirstOrDefaultAsync|SingleOrDefaultAsync|ToListAsync|FindAsync|QueryAsync|QueryFirstOrDefaultAsync|GetByIdAsync)$/i.test(
+  return /(?:^|\.)(?:FirstOrDefaultAsync|SingleOrDefaultAsync|ToListAsync|FindAsync|QueryAsync|QueryFirstOrDefaultAsync|GetByIdAsync|StringGetAsync|StringGet|HashGetAsync|HashGetAllAsync|HashGet|SetMembersAsync|ListRangeAsync|SortedSetRangeByRankAsync|KeyExistsAsync|GetRecordAsync|ReadItemAsync)$/i.test(
     callee,
   );
+}
+
+/**
+ * Extract C# 12 primary constructor parameters directly from raw source lines.
+ * Required because `normalizeCSharpForTreeSitter` strips primary constructor
+ * parameter lists before tree-sitter parses (to keep older grammars error-free).
+ */
+function extractPrimaryCtorDiFields(
+  rawLines: readonly string[],
+  className: string,
+  startLine1Based: number,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  const startIdx = Math.max(0, startLine1Based - 1);
+  const snippet = rawLines.slice(startIdx, Math.min(rawLines.length, startIdx + 25)).join("\n");
+  const escaped = className.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const headerRx = new RegExp(`\\b(?:class|record|struct)\\s+${escaped}(?:<[^>]+>)?\\s*\\(`);
+  const m = headerRx.exec(snippet);
+  if (!m) return out;
+
+  // Walk balanced parentheses from the opening '('
+  let idx = m.index + m[0].length;
+  let depth = 1;
+  while (idx < snippet.length && depth > 0) {
+    const ch = snippet[idx]!;
+    if (ch === "(") depth++;
+    else if (ch === ")") depth--;
+    idx++;
+  }
+  if (depth !== 0) return out;
+  const paramBody = snippet.slice(m.index + m[0].length, idx - 1);
+
+  // Split top-level commas (respecting generics <...> and nested attributes [...])
+  const parts: string[] = [];
+  let angle = 0;
+  let bracket = 0;
+  let paren = 0;
+  let cur = "";
+  for (const ch of paramBody) {
+    if (ch === "<") angle++;
+    else if (ch === ">") angle = Math.max(0, angle - 1);
+    else if (ch === "[") bracket++;
+    else if (ch === "]") bracket = Math.max(0, bracket - 1);
+    else if (ch === "(") paren++;
+    else if (ch === ")") paren = Math.max(0, paren - 1);
+    else if (ch === "," && angle === 0 && bracket === 0 && paren === 0) {
+      parts.push(cur);
+      cur = "";
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) parts.push(cur);
+
+  for (const rawPart of parts) {
+    // Strip leading attributes like [FromKeyedServices("x")], comments, and default values
+    const cleaned = rawPart
+      .replace(/\/\/[^\n]*/g, "")
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/\[[^\]]*\]/g, "")
+      .replace(/=[\s\S]*$/, "")
+      .trim();
+    const pm = cleaned.match(/^(?:(?:in|out|ref|params|scoped)\s+)*([A-Za-z_][A-Za-z0-9_.<>?,\s]*?)\s+([A-Za-z_][A-Za-z0-9_]*)$/);
+    if (pm?.[1] && pm[2]) {
+      out[pm[2]] = stripCsType(pm[1].trim());
+    }
+  }
+  return out;
 }
 
 function extractCSharpFile(
@@ -520,10 +588,12 @@ function collectCSharpDiRegistrations(
 
 function extractCSharpFromTree(
   tree: Parser.Tree,
+  rawContent: string,
   relFile: string,
   pkgRoot: string,
   surfaceIdx: FileSurfaceIndex,
 ): FileExtractionResult {
+  const rawLines = rawContent.split("\n");
   const symbols: CallGraphSymbol[] = [];
   const edges: CallGraphEdge[] = [];
   const wrappers: HttpWrapperDef[] = [];
@@ -802,6 +872,11 @@ function extractCSharpFromTree(
             if (pType && pName) diFields[pName] = stripCsType(pType);
           }
         }
+        // Fallback: `normalizeCSharpForTreeSitter` strips C# 12 primary constructor params
+        // before parsing, so recover them from the raw source lines.
+        if (Object.keys(diFields).length === 0) {
+          Object.assign(diFields, extractPrimaryCtorDiFields(rawLines, className, nodeStartLine(child)));
+        }
 
         const declList = child.childForFieldName("body") ?? child.namedChildren.find((c) => c.type === "declaration_list");
         if (declList) {
@@ -925,7 +1000,7 @@ export const csharpCallGraphExtractor: LanguageCallGraphExtractor = {
   extensions: new Set([".cs"]),
   extract(ctx: FileExtractionContext): FileExtractionResult {
     if (ctx.tree) {
-      const res = extractCSharpFromTree(ctx.tree, ctx.relFile, ctx.pkgRoot, ctx.surfaceIdx);
+      const res = extractCSharpFromTree(ctx.tree, ctx.content, ctx.relFile, ctx.pkgRoot, ctx.surfaceIdx);
       if (res.symbols.length > 0 || !ctx.tree.rootNode.hasError) {
         return res;
       }

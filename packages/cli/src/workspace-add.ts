@@ -2,8 +2,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import yaml from "js-yaml";
-import { loadSpace, syncSkillsToWorkspace, withSpaceStore } from "@groundwork/core";
-import { validateWorkspaceFile, type WorkspaceFile } from "@groundwork/schema";
+import { discoverWorkspaces, loadSpace, syncSkillsToWorkspace, withSpaceStore } from "@groundwork/core";
+import { validateWorkspaceFile, validateWorkspacePointer, type WorkspaceFile, type WorkspacePointerFile } from "@groundwork/schema";
 
 export interface AddWorkspaceOptions {
   readonly groundworkRoot: string;
@@ -85,6 +85,25 @@ function readAndValidateWorkspaceYaml(dir: string): WorkspaceFile {
   return parsed;
 }
 
+function sameDirectory(left: string, right: string): boolean {
+  const resolvedLeft = fs.existsSync(left) ? fs.realpathSync(left) : path.resolve(left);
+  const resolvedRight = fs.existsSync(right) ? fs.realpathSync(right) : path.resolve(right);
+  return resolvedLeft === resolvedRight;
+}
+
+function assertWorkspaceIdAvailable(
+  workspaces: ReturnType<typeof discoverWorkspaces>,
+  id: string,
+  targetDir: string,
+): void {
+  const existing = workspaces.find((workspace) => workspace.id === id);
+  if (existing && !sameDirectory(existing.root_dir, targetDir)) {
+    throw new Error(
+      `Workspace '${id}' is already registered at '${existing.root_dir}'. The existing registration was not changed.`,
+    );
+  }
+}
+
 function ensureLocalGitExcludes(repoDir: string): void {
   const excludePath = path.join(repoDir, ".git", "info", "exclude");
   if (!fs.existsSync(path.dirname(excludePath))) return;
@@ -115,11 +134,23 @@ export function addWorkspace(options: AddWorkspaceOptions): AddWorkspaceResult {
   fs.mkdirSync(workspacesDir, { recursive: true });
 
   const normalized = normalizeWorkspaceSource(source);
+  const existingWorkspaces = discoverWorkspaces(groundworkRoot);
 
   if (normalized.kind === "local") {
     const wsMeta = readAndValidateWorkspaceYaml(normalized.resolved);
     const slug = sanitizeSlug(dirName ?? wsMeta.id ?? normalized.fallbackSlug);
     const ptrFile = path.join(workspacesDir, `${slug}.yaml`);
+    const existingDir = path.join(workspacesDir, slug);
+    if (fs.existsSync(existingDir) && !sameDirectory(existingDir, normalized.resolved)) {
+      throw new Error(`Workspace directory '${existingDir}' already exists. The existing registration was not changed.`);
+    }
+    if (fs.existsSync(ptrFile)) {
+      const pointer = yaml.load(fs.readFileSync(ptrFile, "utf8")) as WorkspacePointerFile;
+      if (!validateWorkspacePointer(pointer).valid || !sameDirectory(path.resolve(workspacesDir, pointer.root), normalized.resolved)) {
+        throw new Error(`Workspace pointer '${ptrFile}' already exists. The existing registration was not changed.`);
+      }
+    }
+    assertWorkspaceIdAvailable(existingWorkspaces, wsMeta.id, normalized.resolved);
     const relRoot = path.relative(workspacesDir, normalized.resolved);
     fs.writeFileSync(
       ptrFile,
@@ -163,6 +194,10 @@ export function addWorkspace(options: AddWorkspaceOptions): AddWorkspaceResult {
         `Workspace directory '${path.relative(groundworkRoot, targetDir)}' already exists. Pass --name <dir> to clone under a different folder name, or run 'git pull' inside it.`,
       );
     }
+    if (fs.existsSync(path.join(workspacesDir, `${slug}.yaml`))) {
+      throw new Error(`Workspace pointer '${path.join(workspacesDir, `${slug}.yaml`)}' already exists. The existing registration was not changed.`);
+    }
+    assertWorkspaceIdAvailable(existingWorkspaces, wsMeta.id, targetDir);
 
     fs.renameSync(tmpDir, targetDir);
 

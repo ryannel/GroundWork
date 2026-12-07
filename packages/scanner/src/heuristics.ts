@@ -13,6 +13,7 @@ import {
 } from "./orm-ast.js";
 import { resolvePackageRoot } from "./package-roots.js";
 import { extractAzureTimerSchedule, extractHangfireSchedule, extractSpringSchedule } from "./schedule-extract.js";
+import { buildCSharpDtoIndex, extractAspNetActionContract, type CSharpDtoIndex } from "./csharp-dto.js";
 
 function isTestFile(relFile: string): boolean {
   const lower = relFile.replace(/\\/g, "/").toLowerCase();
@@ -2696,7 +2697,12 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
       const mKafkaSub = joined.match(springKafkaSub);
       if (mKafkaSub?.[1]) {
         const rawList = mKafkaSub[1];
-        const literals = [...rawList.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(m => m[1]!);
+        const literals = [...rawList.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(m => {
+          const raw = m[1]!;
+          // Resolve Spring property placeholder default: "${my.topic:actual-topic-name}" -> "actual-topic-name"
+          const mDefault = raw.match(/^\$\{[^:}]+:([^}]+)\}$/);
+          return mDefault?.[1] ? mDefault[1].trim() : raw;
+        });
         if (literals.length > 0) {
           for (const ch of literals) {
             surfaces.push({
@@ -3016,7 +3022,12 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
 
 // ── 6. C# (.NET) ─────────────────────────────────────────────────────────────
 
-function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string): SurfaceRecord[] {
+function extractCSharpSurfaces(
+  absFile: string,
+  relFile: string,
+  pkgRoot: string,
+  csDtoIndex?: CSharpDtoIndex,
+): SurfaceRecord[] {
   const normRel = relFile.replace(/\\/g, "/");
   // Skip historical EF Core migration files (keep *ModelSnapshot.cs as authoritative current schema)
   const isModelSnapshot = /ModelSnapshot\.cs$/i.test(normRel);
@@ -3317,6 +3328,9 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
   const quartzJob = /class\s+([A-Za-z0-9_]+)\s*:[^{]*\b(?:IJob|[A-Z][A-Za-z0-9_]*QuartzJob)\b/;
   const azFuncTimer = /\[TimerTrigger\(/;
 
+  const isApiController = /\[ApiController\b/.test(content);
+  const usingNamespaces = [...content.matchAll(/^\s*using\s+([A-Za-z_][A-Za-z0-9_.]*)\s*;/gm)].map((m) => m[1]!);
+
   const pushUnique = (rec: SurfaceRecord) => {
     if (seenLocal.has(rec.surface_id)) return;
     seenLocal.add(rec.surface_id);
@@ -3364,6 +3378,14 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
         const actionName = findActionName();
         routePath = actionName ? `/${ctrlNameMatch[1]}/${actionName}` : `/${ctrlNameMatch[1]}`;
       }
+      const actionContract = extractAspNetActionContract(
+        lines,
+        i,
+        method,
+        isApiController,
+        usingNamespaces,
+        csDtoIndex,
+      );
       surfaces.push({
         surface_id: `route:${method}:${routePath}`,
         kind: "route",
@@ -3373,7 +3395,14 @@ function extractCSharpSurfaces(absFile: string, relFile: string, pkgRoot: string
         extractor: "aspnetcore",
         file: relFile,
         lines: [i + 1, i + 1],
-        details: { method, path: routePath },
+        ...(actionContract.actionName ? { symbol: actionContract.actionName } : {}),
+        details: {
+          method,
+          path: routePath,
+          ...(actionContract.parameters.length > 0 ? { parameters: actionContract.parameters } : {}),
+          ...(actionContract.request_body ? { request_body: actionContract.request_body } : {}),
+          ...(actionContract.responses.length > 0 ? { responses: actionContract.responses } : {}),
+        },
       });
     }
 
@@ -4598,6 +4627,11 @@ export function extractHeuristicSurfaces(
     for (const key of result.covered) expressRegistrations.add(key);
   }
 
+  const nonTestCsFiles = allFiles.filter(
+    (absFile) => path.extname(absFile).toLowerCase() === ".cs" && !isTestFile(path.relative(repoDir, absFile)),
+  );
+  const csDtoIndex = nonTestCsFiles.length > 0 ? buildCSharpDtoIndex(nonTestCsFiles, readFile) : undefined;
+
   for (const absFile of allFiles) {
     const relFile = path.relative(repoDir, absFile);
     if (isTestFile(relFile)) continue;
@@ -4620,7 +4654,7 @@ export function extractHeuristicSurfaces(
     } else if (ext === ".java" || ext === ".kt") {
       surfaces.push(...extractJavaKotlinSurfaces(absFile, relFile, pkgRoot));
     } else if (ext === ".cs") {
-      surfaces.push(...extractCSharpSurfaces(absFile, relFile, pkgRoot));
+      surfaces.push(...extractCSharpSurfaces(absFile, relFile, pkgRoot, csDtoIndex));
     } else if (ext === ".cls") {
       surfaces.push(...extractApexClassSurfaces(absFile, relFile, pkgRoot, sfNamedCreds, readFile));
     } else if (ext === ".trigger") {

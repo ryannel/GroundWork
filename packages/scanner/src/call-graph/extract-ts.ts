@@ -621,12 +621,32 @@ function extractTsFile(
           analyzeFunctionBody(id, name, decl.initializer.parameters, decl.initializer.body);
         } else if (ts.isCallExpression(decl.initializer)) {
           extractRouteRegistrationCalls(decl.initializer);
-          // Wrapped handlers: e.g. `const handler = auth(async function(req) { ... })` or `export const GET = withAuth(...)`
-          const innerFn = decl.initializer.arguments.find(
-            (a): a is ts.ArrowFunction | ts.FunctionExpression =>
-              ts.isArrowFunction(a) || ts.isFunctionExpression(a),
-          );
-          if (exported || innerFn) {
+          // Wrapped handlers: e.g. `const handler = auth(async function(req) { ... })`,
+          // `export const GET = withAuth(...)`, or curried HOCs like
+          // `export const GET = createOpenApiHandler(OpenAPI)({ service: async (...) => { ... } })`
+          const innerFns: Array<ts.ArrowFunction | ts.FunctionExpression | ts.MethodDeclaration> = [];
+          const collectWrappedFns = (callExpr: ts.CallExpression) => {
+            for (const arg of callExpr.arguments) {
+              if (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg)) {
+                innerFns.push(arg);
+              } else if (ts.isObjectLiteralExpression(arg)) {
+                for (const prop of arg.properties) {
+                  if (ts.isPropertyAssignment(prop)) {
+                    if (ts.isArrowFunction(prop.initializer) || ts.isFunctionExpression(prop.initializer)) {
+                      innerFns.push(prop.initializer);
+                    }
+                  } else if (ts.isMethodDeclaration(prop) && prop.body) {
+                    innerFns.push(prop);
+                  }
+                }
+              }
+            }
+          };
+          collectWrappedFns(decl.initializer);
+          if (ts.isCallExpression(decl.initializer.expression)) {
+            collectWrappedFns(decl.initializer.expression);
+          }
+          if (exported || innerFns.length > 0) {
             const name = decl.name.text;
             const id = `${relFile}::${name}`;
             symbols.push({
@@ -638,11 +658,14 @@ function extractTsFile(
               lines: [getTsLine(sf, decl.getStart(sf)), getTsLine(sf, decl.getEnd())],
               ...(exported ? { exported: true } : {}),
             });
-            if (innerFn) {
-              analyzeFunctionBody(id, name, innerFn.parameters, innerFn.body);
-            } else {
-              analyzeFunctionBody(id, name, [], decl.initializer);
+            if (innerFns.length > 0) {
+              for (const fn of innerFns) {
+                analyzeFunctionBody(id, name, fn.parameters, fn.body);
+              }
             }
+            // Also analyze the call expression itself so HOC-passed function references
+            // (e.g. `createOpenApiHandler(OpenAPI)({ service: MyService.run })`) are captured
+            analyzeFunctionBody(id, name, [], decl.initializer);
           }
         } else if (exported && ts.isIdentifier(decl.initializer)) {
           // Exported handler alias: e.g. `export const GET = handler; export const POST = handler;`

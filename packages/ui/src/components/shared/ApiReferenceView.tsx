@@ -267,17 +267,18 @@ function parseScannedRoute(s: ScannedSurface, triageRules: readonly TriageRuleRe
     });
   }
 
-  const rawRb = d.request_body as { content_type?: string; required?: boolean; fields?: ApiFieldSpec[] } | undefined;
+  const rawRb = d.request_body as { content_type?: string; required?: boolean; schema_name?: string; fields?: ApiFieldSpec[] } | undefined;
   const requestBody = rawRb
     ? {
         contentType: rawRb.content_type ?? "application/json",
         required: rawRb.required,
+        ...(rawRb.schema_name ? { schemaId: rawRb.schema_name } : {}),
         fields: cleanOpenApiFields(rawRb.fields),
       }
     : undefined;
 
   const rawResponses = Array.isArray(d.responses)
-    ? (d.responses as Array<{ status: string; description: string; content_type?: string; fields?: ApiFieldSpec[] }>)
+    ? (d.responses as Array<{ status: string; description: string; content_type?: string; schema_name?: string; fields?: ApiFieldSpec[] }>)
     : [];
 
   const responses: ApiResponseSpec[] =
@@ -286,6 +287,7 @@ function parseScannedRoute(s: ScannedSurface, triageRules: readonly TriageRuleRe
           status: r.status,
           description: r.description || (r.status === "default" ? "Error" : "Response"),
           contentType: r.content_type,
+          ...(r.schema_name ? { schemaId: r.schema_name } : {}),
           fields: cleanOpenApiFields(r.fields),
         }))
       : [{ status: method === "POST" ? "201" : "200", description: "Success", contentType: "application/json", fields: [] }];

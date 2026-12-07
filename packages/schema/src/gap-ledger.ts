@@ -138,6 +138,7 @@ export type GapCode =
   | "empty_handler_logic"
   | "empty_interface"
   | "empty_dto_schema"
+  | "route_missing_contract_schema"
   | "empty_topic_schema"
   | "empty_flow"
   | "empty_mapped_system"

@@ -5,7 +5,7 @@ import type { PackageRoot, ScanIssue, SurfaceRecord } from "@groundwork/schema";
 import { inferTargetServiceFromUrlAndKey, NON_SERVICE_CONFIG_KEY_RX } from "./declarative-config.js";
 import { resolvePackageRoot } from "./package-roots.js";
 
-const IGNORE_URL_HOST_RX = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|schemas\.|www\.w3\.org|json-schema\.org|example\.(?:com|org)|github\.com|raw\.githubusercontent\.com|login\.microsoftonline\.com|sts\.windows\.net|graph\.microsoft\.com|kubernetes\.default\.svc|observability-receiver\.|elastic-cloud\.)/i;
+const IGNORE_URL_HOST_RX = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|schemas\.|www\.w3\.org|json-schema\.org|example\.(?:com|org)|github\.com|raw\.githubusercontent\.com|login\.microsoftonline\.com|sts\.windows\.net|graph\.microsoft\.com|kubernetes\.default\.svc|observability-receiver\.|elastic-cloud\.|(?:[a-z0-9-]+\.)*(?:jaeger|zipkin|otel|opentelemetry|prometheus|grafana|alloy|loki|tempo|datadog|newrelic|sentry)[a-z0-9-]*\.|[a-z0-9-]+\.(?:monitoring|observability)\.svc\b)/i;
 const SERVICE_URL_KEY_RX = /(?:url|endpoint|uri|host|base_?url|base_?path|api|service|webhook|broker|facade|backend|gateway|subgraph|router|downstream|upstream)/i;
 const IGNORED_YAML_PATH_RX = /(?:^|\/)(?:\.github|tests?|__tests__|fixtures?|mocks?|docs?|node_modules|integration-test)\//i;
 const IGNORED_YAML_FILE_RX = /(?:^|\/)(?:chart|mkdocs|renovate|dependabot|codecov|pre-commit|catalog-info)\.ya?ml$/i;
@@ -159,8 +159,32 @@ function collectK8sEnvUrls(
     return;
   }
   for (const [k, v] of Object.entries(rec)) {
-    if (typeof v === "string" && SERVICE_URL_KEY_RX.test(k)) {
-      extractUrlOutbound(k, v, relFile, pkgRoot, extractor, sourceService, seen, out);
+    if (typeof v === "string") {
+      if (SERVICE_URL_KEY_RX.test(k)) {
+        extractUrlOutbound(k, v, relFile, pkgRoot, extractor, sourceService, seen, out);
+      } else if (
+        /https?:\/\/[a-zA-Z0-9._-]+/i.test(v) &&
+        (/(?:\.ya?ml|\.json|\.properties|\.conf|\.env)$/i.test(k) || v.trimStart().startsWith("{"))
+      ) {
+        try {
+          const parsed = yaml.load(v);
+          if (parsed && typeof parsed === "object") {
+            collectK8sEnvUrls(parsed, relFile, pkgRoot, extractor, sourceService, seen, out, depth + 1);
+          }
+        } catch {
+          // Fallback: scan KEY=https://... lines inside embedded properties/env blobs
+          for (const line of v.split(/\r?\n/)) {
+            const eqIdx = line.indexOf("=");
+            if (eqIdx > 0) {
+              const pk = line.slice(0, eqIdx).trim();
+              const pv = line.slice(eqIdx + 1).trim();
+              if (SERVICE_URL_KEY_RX.test(pk)) {
+                extractUrlOutbound(pk, pv, relFile, pkgRoot, extractor, sourceService, seen, out);
+              }
+            }
+          }
+        }
+      }
     } else if (v && typeof v === "object") {
       collectK8sEnvUrls(v, relFile, pkgRoot, extractor, sourceService, seen, out, depth + 1);
     }
@@ -397,6 +421,7 @@ export function extractK8sAndHelmSurfaces(
   const looksLikeHelmRelease =
     hasHttpUrl &&
     (HELM_RELEASE_PATH_RX.test(normRel) ||
+      /(?:^|\/)configs?\//i.test(normRel) ||
       /(?:^|\n)(?:config|values|env|envVars|image|- op)\s*:/m.test(raw));
   if (!looksLikeCompose && !looksLikeOtelCol && !looksLikeK8s && !looksLikeHelmValues && !looksLikeHelmRelease) return [];
 

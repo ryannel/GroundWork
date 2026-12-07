@@ -24,6 +24,36 @@ export interface SynthesisContext {
   readonly topicMessagesByChannel: ReadonlyMap<string, string>;
 }
 
+const NOISY_CALL_RECEIVER_RX =
+  /^(?:_?logger|log|console|telemetry|metrics|tracer|activity|string|char|int|long|decimal|double|bool|math|task|guid|datetime|datetimeoffset|timespan|enum|object|array|list|dictionary|enumerable|jsonserializer|jsonconvert|encoding|path|regex|cancellationtoken|httpcontext|modelstate|configuration|options)$/i;
+
+const NOISY_CALL_METHOD_RX =
+  /^(?:log\w*|trace\w*|debug|info|warn|warning|error|fatal|tostring|equals|gethashcode|gettype|dispose|disposeasync|configureawait|throwifcancellationrequested|isnullempty|isnullorempty|isnullorwhitespace|tolist|toarray|todictionary|tohashset|select|where|first|firstordefault|single|singleordefault|any|all|count|orderby|groupby|concat|join|format|trim|split|replace|contains|startswith|endswith|append|clear|add|remove|trygetvalue|parse|tryparse|serialize|deserialize|fromresult|completedtask|whenall|delay)$/i;
+
+function isNoisyMethodName(name: string): boolean {
+  const leaf = name.includes(".") ? name.slice(name.lastIndexOf(".") + 1) : name;
+  return leaf.length <= 2 || NOISY_CALL_METHOD_RX.test(leaf);
+}
+
+function isMeaningfulExternalCall(target: string): boolean {
+  if (!target.includes(".")) return false;
+  const parts = target.split(".");
+  const receiver = parts[0]!.replace(/^this\./, "").replace(/^_/, "");
+  const method = parts[parts.length - 1]!;
+  if (!receiver || !method) return false;
+  if (NOISY_CALL_RECEIVER_RX.test(receiver)) return false;
+  if (NOISY_CALL_METHOD_RX.test(method)) return false;
+  // Keep async/domain service calls (PascalCase or camelCase method names > 3 chars)
+  return /^[A-Za-z][A-Za-z0-9_]{3,}$/.test(method);
+}
+
+function formatCallStepLabel(sym: CallGraphSymbol | undefined, rawTarget: string): string {
+  if (sym) {
+    return sym.parent_class ? `Call ${sym.parent_class}.${sym.name}` : `Call ${sym.name}`;
+  }
+  return `Call ${rawTarget}`;
+}
+
 export function normalizeRoutePath(p: string): string {
   return (
     p
@@ -404,7 +434,28 @@ export function synthesizeHandlerLogic(
           if (calleeLogic && calleeLogic.length > 0) {
             const nextVisited = new Set(visited);
             nextVisited.add(node.target);
-            steps.push(...convertNodes(node.target, calleeLogic, nextVisited, depth + 1));
+            const childSteps = convertNodes(node.target, calleeLogic, nextVisited, depth + 1);
+            if (childSteps.length > 0) {
+              steps.push(...childSteps);
+            } else if (calleeSym && depth <= 2 && !isNoisyMethodName(calleeSym.name)) {
+              steps.push({
+                id: nextUniqueId(calleeSym.name, usedStepIds),
+                say: formatCallStepLabel(calleeSym, node.target),
+                ...(cite ? { cites: [cite] } : {}),
+              });
+            }
+          } else if (calleeSym && depth <= 2 && !isNoisyMethodName(calleeSym.name)) {
+            steps.push({
+              id: nextUniqueId(calleeSym.name, usedStepIds),
+              say: formatCallStepLabel(calleeSym, node.target),
+              ...(cite ? { cites: [cite] } : {}),
+            });
+          } else if (!calleeSym && depth <= 2 && isMeaningfulExternalCall(node.target)) {
+            steps.push({
+              id: nextUniqueId(node.target.split(".").pop() ?? "call", usedStepIds),
+              say: formatCallStepLabel(undefined, node.target),
+              ...(cite ? { cites: [cite] } : {}),
+            });
           }
         }
         continue;
@@ -485,9 +536,15 @@ export function synthesizeHandlerLogic(
       }
 
       if (node.kind === "throw") {
+        const errText = (node.condition ?? "Error thrown").trim();
         failures.push({
-          id: nextUniqueId(`err-${node.condition ?? "throw"}`, usedFailIds),
-          when: node.condition ?? "Error thrown",
+          id: nextUniqueId(`err-${errText}`, usedFailIds),
+          when: errText,
+          ...(cite ? { cites: [cite] } : {}),
+        });
+        steps.push({
+          id: nextUniqueId(`throw-${errText.slice(0, 32)}`, usedStepIds),
+          say: `Throw ${errText}`,
           ...(cite ? { cites: [cite] } : {}),
         });
         continue;
@@ -499,6 +556,11 @@ export function synthesizeHandlerLogic(
           failures.push({
             id: nextUniqueId(`http-${code}`, usedFailIds),
             when: `Returns HTTP ${code}`,
+            return: code,
+            ...(cite ? { cites: [cite] } : {}),
+          });
+          steps.push({
+            id: nextUniqueId(`return-${code}`, usedStepIds),
             return: code,
             ...(cite ? { cites: [cite] } : {}),
           });
