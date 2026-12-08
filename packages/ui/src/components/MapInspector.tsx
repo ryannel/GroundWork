@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   ArrowDownLeft,
   ArrowLeft,
+  ArrowLeftRight,
   ArrowRight,
   ArrowUpRight,
   Box,
@@ -57,6 +58,8 @@ export interface MapInspectorProps {
   onOpen: (id: string, opts?: EntityNavOptions) => void;
   onToggleFocusSystem?: (id: string) => void;
   onToggleExpandSystem?: (id: string) => void;
+  isExpandedEdgePair?: boolean;
+  onToggleExpandEdgePair?: (from: string, to: string) => void;
 }
 
 type TabId = "overview" | "surfaces" | "connections" | "findings";
@@ -178,6 +181,8 @@ export function MapInspector({
   onOpen,
   onToggleFocusSystem,
   onToggleExpandSystem,
+  isExpandedEdgePair,
+  onToggleExpandEdgePair,
 }: MapInspectorProps) {
   const [detail, setDetail] = useState<MapEntityDetail>();
   const [loading, setLoading] = useState(false);
@@ -355,6 +360,7 @@ export function MapInspector({
   }, [graph]);
 
   const [edgeFrom, edgeTo, edgeKind] = isConnection ? selection.slice(5).split("|") : [];
+  const isBundledEdge = isConnection && edgeKind === "bundle";
 
   const matchesTarget = (id: string | undefined, system: string | undefined, target: string | undefined) => {
     if (!target) return false;
@@ -366,6 +372,13 @@ export function MapInspector({
 
   const links = useMemo(() => {
     if (isConnection) {
+      if (isBundledEdge) {
+        return graph.edges.filter(
+          (e) =>
+            (matchesTarget(e.from, e.from_system, edgeFrom) && matchesTarget(e.to, e.to_system, edgeTo)) ||
+            (matchesTarget(e.from, e.from_system, edgeTo) && matchesTarget(e.to, e.to_system, edgeFrom)),
+        );
+      }
       return graph.edges.filter(
         (e) =>
           e.kind === edgeKind &&
@@ -691,15 +704,17 @@ export function MapInspector({
         </div>
 
         {/* Primary & Contextual Actions */}
-        {indexedEntity && (
+        {(indexedEntity || ((isDomain || isUnit) && onToggleFocusSystem)) && (
           <div className="mi-action-bar">
-            <button
-              type="button"
-              className="primary-btn mi-primary-cta"
-              onClick={() => onOpen(selection)}
-            >
-              {fullViewLabel} <ArrowUpRight size={14} />
-            </button>
+            {indexedEntity && (
+              <button
+                type="button"
+                className="primary-btn mi-primary-cta"
+                onClick={() => onOpen(selection)}
+              >
+                {fullViewLabel} <ArrowUpRight size={14} />
+              </button>
+            )}
             {store && (
               <button
                 type="button"
@@ -720,12 +735,20 @@ export function MapInspector({
                 <GitBranch size={13} /> Entrypoints
               </button>
             )}
-            {directSys && onToggleFocusSystem && (
+            {(directSys || isDomain || isUnit) && onToggleFocusSystem && (
               <button
                 type="button"
                 className={`secondary-btn mi-secondary-cta ${isFocusedSystem ? "active" : ""}`}
-                onClick={() => onToggleFocusSystem(directSys.id)}
-                title={isFocusedSystem ? "Exit system focus" : "Focus this system on map"}
+                onClick={() => onToggleFocusSystem(selection)}
+                title={
+                  isFocusedSystem
+                    ? "Exit focus mode"
+                    : isDomain
+                      ? "Focus this domain on map"
+                      : isUnit
+                        ? "Focus this service group on map"
+                        : "Focus this system on map"
+                }
               >
                 <Focus size={13} /> {isFocusedSystem ? "Focused" : "Focus"}
               </button>
@@ -812,49 +835,91 @@ export function MapInspector({
       {/* ── Scrollable Body ── */}
       <div className="inspector-body mi-body">
         {/* DEDICATED EDGE / CONNECTION VIEW */}
-        {isConnection && (
-          <>
-            <div className="mi-edge-banner">
-              <button type="button" className="mi-edge-node" onClick={() => edgeFrom && onSelect(edgeFrom)}>
-                <SmallKindIcon id={edgeFrom ?? ""} size={13} />
-                <span>{labels.get(edgeFrom ?? "") ?? edgeFrom}</span>
-              </button>
-              <div className="mi-edge-arrow">
-                <ArrowRight size={14} />
-                <span className={`badge ${edgeKindTone(edgeKind ?? "")}`}>{edgeKind}</span>
-              </div>
-              <button type="button" className="mi-edge-node" onClick={() => edgeTo && onSelect(edgeTo)}>
-                <SmallKindIcon id={edgeTo ?? ""} size={13} />
-                <span>{labels.get(edgeTo ?? "") ?? edgeTo}</span>
-              </button>
-            </div>
+        {isConnection && (() => {
+          const hasForward = links.some(
+            (e) => matchesTarget(e.from, e.from_system, edgeFrom) && matchesTarget(e.to, e.to_system, edgeTo),
+          );
+          const hasReverse = links.some(
+            (e) => matchesTarget(e.from, e.from_system, edgeTo) && matchesTarget(e.to, e.to_system, edgeFrom),
+          );
+          const isBidirectional = hasForward && hasReverse;
+          const kindTotals = new Map<string, number>();
+          for (const e of links) {
+            kindTotals.set(e.kind, (kindTotals.get(e.kind) ?? 0) + (e.count ?? 1));
+          }
+          const distinctKinds = [...kindTotals.entries()];
+          const canTogglePair = Boolean(onToggleExpandEdgePair && edgeFrom && edgeTo && (isBundledEdge || isExpandedEdgePair));
 
-            <div className="mi-section">
-              <div className="mi-section-head">
-                <span className="mi-section-label">Modeled Connections ({links.length})</span>
+          return (
+            <>
+              <div className="mi-edge-banner">
+                <button type="button" className="mi-edge-node" onClick={() => edgeFrom && onSelect(edgeFrom)}>
+                  <SmallKindIcon id={edgeFrom ?? ""} size={13} />
+                  <span>{labels.get(edgeFrom ?? "") ?? edgeFrom}</span>
+                </button>
+                <div className="mi-edge-arrow">
+                  {isBidirectional ? <ArrowLeftRight size={14} /> : <ArrowRight size={14} />}
+                  <span className={`badge ${isBundledEdge ? "indigo" : edgeKindTone(edgeKind ?? "")}`}>
+                    {isBundledEdge ? `${distinctKinds.length} ${distinctKinds.length === 1 ? "type" : "types"}` : edgeKind}
+                  </span>
+                </div>
+                <button type="button" className="mi-edge-node" onClick={() => edgeTo && onSelect(edgeTo)}>
+                  <SmallKindIcon id={edgeTo ?? ""} size={13} />
+                  <span>{labels.get(edgeTo ?? "") ?? edgeTo}</span>
+                </button>
               </div>
-              <div className="mi-stack">
-                {links.map((e, i) => (
-                  <div key={i} className="mi-edge-card">
-                    <div className="mi-edge-card-top">
-                      <button type="button" className="mi-inline-link" onClick={() => onSelect(e.from)}>
-                        {labels.get(e.from) ?? e.from}
-                      </button>
-                      <ArrowRight size={12} className="mi-muted-icon" />
-                      <button type="button" className="mi-inline-link" onClick={() => onSelect(e.to)}>
-                        {labels.get(e.to) ?? e.to}
-                      </button>
+
+              {isBundledEdge && distinctKinds.length > 0 && (
+                <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+                  {distinctKinds.map(([k, total]) => (
+                    <span key={k} className={`badge ${edgeKindTone(k)}`}>
+                      {k} ×{total}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+              {canTogglePair && (
+                <div style={{ marginBottom: 12 }}>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    style={{ width: "100%", justifyContent: "center", gap: 6 }}
+                    onClick={() => onToggleExpandEdgePair?.(edgeFrom!, edgeTo!)}
+                  >
+                    {isBundledEdge ? <Maximize2 size={13} /> : <Minimize2 size={13} />}
+                    {isBundledEdge ? "Expand methods on map" : "Group back to 1 line"}
+                  </button>
+                </div>
+              )}
+
+              <div className="mi-section">
+                <div className="mi-section-head">
+                  <span className="mi-section-label">Modeled Connections ({links.length})</span>
+                </div>
+                <div className="mi-stack">
+                  {links.map((e, i) => (
+                    <div key={i} className="mi-edge-card">
+                      <div className="mi-edge-card-top">
+                        <button type="button" className="mi-inline-link" onClick={() => onSelect(e.from)}>
+                          {labels.get(e.from) ?? e.from}
+                        </button>
+                        <ArrowRight size={12} className="mi-muted-icon" />
+                        <button type="button" className="mi-inline-link" onClick={() => onSelect(e.to)}>
+                          {labels.get(e.to) ?? e.to}
+                        </button>
+                      </div>
+                      <div className="mi-edge-card-meta">
+                        <span className={`badge ${edgeKindTone(e.kind)}`}>{edgeSummaryBadge(e)}</span>
+                        {meaningfulEdgeNote(e) && <span className="mi-edge-card-label">{meaningfulEdgeNote(e)}</span>}
+                      </div>
                     </div>
-                    <div className="mi-edge-card-meta">
-                      <span className={`badge ${edgeKindTone(e.kind)}`}>{edgeSummaryBadge(e)}</span>
-                      {meaningfulEdgeNote(e) && <span className="mi-edge-card-label">{meaningfulEdgeNote(e)}</span>}
-                    </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
-            </div>
-          </>
-        )}
+            </>
+          );
+        })()}
 
         {/* OVERVIEW TAB */}
         {!isConnection && tab === "overview" && (
@@ -1692,13 +1757,13 @@ export function MapInspector({
         {!isConnection && tab === "findings" && (
           <div className="mi-stack">
             {findings.map((f) => {
-              const isBlocking = f.blocking || f.severity === "error";
+              const isError = f.severity === "error" || f.blocking;
               return (
-                <div key={f.id} className={`mi-finding-card ${isBlocking ? "blocking" : "warning"}`}>
+                <div key={f.id} className={`mi-finding-card ${isError ? "blocking" : "warning"}`}>
                   <div className="mi-finding-head">
-                    <span className={`badge ${isBlocking ? "rose" : "amber"}`}>
-                      {isBlocking ? <ShieldAlert size={11} /> : <AlertTriangle size={11} />}
-                      {isBlocking ? "blocking" : f.severity}
+                    <span className={`badge ${isError ? "rose" : "amber"}`}>
+                      {isError ? <ShieldAlert size={11} /> : <AlertTriangle size={11} />}
+                      {isError ? "error" : f.severity}
                     </span>
                     <span className="mi-finding-code mono">{f.code}</span>
                   </div>

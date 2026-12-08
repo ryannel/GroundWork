@@ -10,9 +10,15 @@ import {
   Send,
   Zap,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { HandlerDef, HandlerStep } from "../../../types";
+import { parseLinqExpression } from "./linqExpression";
 import { collectTransitiveEffects, type ResolvedTarget } from "./model";
+
+export interface BranchControl {
+  expanded: boolean;
+  version: number;
+}
 
 interface Props {
   steps: readonly HandlerStep[];
@@ -24,10 +30,160 @@ interface Props {
   highlightTargetOwner?: string | null;
   highlightStatus?: string | null;
   onSelectStatus?: (status: string) => void;
+  branchControl?: BranchControl;
   topLevelOnly?: boolean;
   maxRows?: number;
   ordinalPrefix?: string;
   depth?: number;
+}
+
+function countStepsRecursive(steps: readonly HandlerStep[]): number {
+  let n = 0;
+  for (const s of steps) {
+    n += 1;
+    if (s.then) n += countStepsRecursive(s.then);
+    if (s.else) n += countStepsRecursive(s.else);
+    if (s.steps) n += countStepsRecursive(s.steps);
+    if (s.try) n += countStepsRecursive(s.try);
+    if (s.catch) n += countStepsRecursive(s.catch);
+    if (s.finally) n += countStepsRecursive(s.finally);
+    if (s.parallel) {
+      for (const lane of s.parallel) n += countStepsRecursive(lane.steps);
+    }
+    if (s.retry?.exhausted) n += countStepsRecursive(s.retry.exhausted);
+  }
+  return n;
+}
+
+function summarizeBranchEffects(
+  steps: readonly HandlerStep[],
+  proceduresById?: ReadonlyMap<string, HandlerDef>,
+): string {
+  const total = countStepsRecursive(steps);
+  const parts: string[] = [`${total} ${total === 1 ? "step" : "steps"}`];
+  if (proceduresById) {
+    const fx = collectTransitiveEffects(steps, proceduresById);
+    if (fx.calls.length > 0) parts.push(`${fx.calls.length} call${fx.calls.length === 1 ? "" : "s"}`);
+    if (fx.reads.length + fx.writes.length > 0) parts.push(`${fx.reads.length + fx.writes.length} DB`);
+    if (fx.publishes.length > 0) parts.push(`${fx.publishes.length} pub`);
+  }
+  return parts.join(" · ");
+}
+
+function stepsContainMatch(
+  steps: readonly HandlerStep[],
+  resolveTarget: (id: string, kind: ResolvedTarget["kind"]) => ResolvedTarget,
+  highlightTargetOwner?: string | null,
+  highlightStatus?: string | null,
+): boolean {
+  if (!highlightTargetOwner && !highlightStatus) return false;
+  for (const s of steps) {
+    if (highlightStatus && s.return !== undefined && String(s.return) === highlightStatus) return true;
+    if (highlightTargetOwner) {
+      const meta = classifyStep(s);
+      const rawPrimaryId = s.call ?? s.publish ?? s.run ?? s.write ?? s.read;
+      const resolved = rawPrimaryId ? resolveTarget(rawPrimaryId, meta.targetKind) : null;
+      const storeTarget = s.to ?? s.from;
+      const owner = s.write || s.read ? (storeTarget ? storeTarget.replace(/^store:/, "") : resolved?.owner) : resolved?.owner;
+      if (owner && owner === highlightTargetOwner) return true;
+    }
+    if (s.then && stepsContainMatch(s.then, resolveTarget, highlightTargetOwner, highlightStatus)) return true;
+    if (s.else && stepsContainMatch(s.else, resolveTarget, highlightTargetOwner, highlightStatus)) return true;
+    if (s.steps && stepsContainMatch(s.steps, resolveTarget, highlightTargetOwner, highlightStatus)) return true;
+    if (s.try && stepsContainMatch(s.try, resolveTarget, highlightTargetOwner, highlightStatus)) return true;
+    if (s.catch && stepsContainMatch(s.catch, resolveTarget, highlightTargetOwner, highlightStatus)) return true;
+    if (s.finally && stepsContainMatch(s.finally, resolveTarget, highlightTargetOwner, highlightStatus)) return true;
+    if (s.parallel?.some((l) => stepsContainMatch(l.steps, resolveTarget, highlightTargetOwner, highlightStatus))) return true;
+    if (s.retry?.exhausted && stepsContainMatch(s.retry.exhausted, resolveTarget, highlightTargetOwner, highlightStatus)) return true;
+  }
+  return false;
+}
+
+type BranchTone = "then" | "else" | "try" | "fail" | "neutral" | "accent";
+
+function BranchBlock({
+  label,
+  detail,
+  tone,
+  steps,
+  citeBase,
+  onNavigate,
+  diffByStepId,
+  resolveTarget,
+  proceduresById,
+  highlightTargetOwner,
+  highlightStatus,
+  onSelectStatus,
+  branchControl,
+  ordinalPrefix,
+  depth,
+}: {
+  label: string;
+  detail?: string;
+  tone: BranchTone;
+  steps: readonly HandlerStep[];
+  citeBase?: string;
+  onNavigate?: (id: string) => void;
+  diffByStepId?: ReadonlyMap<string, "added" | "modified" | "removed">;
+  resolveTarget: (id: string, kind: ResolvedTarget["kind"]) => ResolvedTarget;
+  proceduresById?: ReadonlyMap<string, HandlerDef>;
+  highlightTargetOwner?: string | null;
+  highlightStatus?: string | null;
+  onSelectStatus?: (status: string) => void;
+  branchControl?: BranchControl;
+  ordinalPrefix: string;
+  depth: number;
+}) {
+  const hasMatch = stepsContainMatch(steps, resolveTarget, highlightTargetOwner, highlightStatus);
+  const [open, setOpen] = useState(depth < 3);
+
+  useEffect(() => {
+    if (branchControl && branchControl.version > 0) {
+      setOpen(branchControl.expanded);
+    }
+  }, [branchControl?.version, branchControl?.expanded]);
+
+  const effectiveOpen = open || hasMatch;
+  const summary = summarizeBranchEffects(steps, proceduresById);
+  const directCount = steps.length;
+
+  return (
+    <div className={`ep-branch-box tone-${tone} ${depth >= 3 ? "is-deep" : ""}`}>
+      <button
+        type="button"
+        className="ep-branch-hdr"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={effectiveOpen}
+      >
+        <span className="ep-branch-hdr-left">
+          {effectiveOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+          <span className={`ep-branch-label tone-${tone}`}>{label}</span>
+          {detail && <span className="ep-branch-detail mono">{detail}</span>}
+        </span>
+        <span className="ep-branch-meta">
+          {effectiveOpen ? `${directCount} ${directCount === 1 ? "step" : "steps"}` : summary}
+        </span>
+      </button>
+      {effectiveOpen && (
+        <div className="ep-branch-body">
+          <ExecutionSpine
+            steps={steps}
+            citeBase={citeBase}
+            onNavigate={onNavigate}
+            diffByStepId={diffByStepId}
+            resolveTarget={resolveTarget}
+            proceduresById={proceduresById}
+            highlightTargetOwner={highlightTargetOwner}
+            highlightStatus={highlightStatus}
+            onSelectStatus={onSelectStatus}
+            branchControl={branchControl}
+            ordinalPrefix={ordinalPrefix}
+            depth={depth + 1}
+          />
+        </div>
+      )}
+    </div>
+  );
 }
 
 function classifyStep(step: HandlerStep): {
@@ -81,6 +237,7 @@ function StepRow({
   highlightTargetOwner,
   highlightStatus,
   onSelectStatus,
+  branchControl,
   topLevelOnly,
   depth,
 }: {
@@ -95,6 +252,7 @@ function StepRow({
   highlightTargetOwner?: string | null;
   highlightStatus?: string | null;
   onSelectStatus?: (status: string) => void;
+  branchControl?: BranchControl;
   topLevelOnly?: boolean;
   depth: number;
 }) {
@@ -154,23 +312,38 @@ function StepRow({
   const primaryText =
     step.say ??
     (step.if ? `If ${step.if}` : step.each ? `For each ${step.each}` : step.return !== undefined ? `Return ${step.return}` : step.id);
+  const boundQuery = (step.read || step.write) && step.say?.match(/^(Read|Write) ([^\n(]+) \(([\s\S]+)\)$/);
+  const linq = boundQuery
+    ? parseLinqExpression(boundQuery[3]!)
+    : step.say?.startsWith("Call ") ? parseLinqExpression(step.say) : null;
+  const linqTitle = boundQuery ? `${boundQuery[1]} ${boundQuery[2]}` : `LINQ query · ${linq?.source}`;
 
-  const citeText =
+  const rawCite =
     step.cites && step.cites.length > 0
-      ? `${citeBase ?? ""}${typeof step.cites[0] === "string" ? step.cites[0] : JSON.stringify(step.cites[0])}`
+      ? typeof step.cites[0] === "string"
+        ? step.cites[0]
+        : JSON.stringify(step.cites[0])
       : null;
+  const citeText = rawCite
+    ? rawCite.startsWith("#") && citeBase
+      ? `${citeBase}${rawCite}`
+      : rawCite
+    : null;
+
+  const isNested = depth > 0;
+  const isControlFlow = Boolean(step.if || step.try || step.parallel || step.retry || step.each);
 
   return (
     <div
-      className={`ep-step-wrap ${isLast && !hasSubBranches && !(matchedProc && expandedProc) ? "is-last" : ""} ${isDimmed ? "is-dimmed" : ""}`}
+      className={`ep-step-wrap ${isNested ? "is-nested" : ""} ${isLast && !hasSubBranches && !(matchedProc && expandedProc) ? "is-last" : ""} ${isDimmed ? "is-dimmed" : ""}`}
       style={{ ["--step-color" as string]: meta.colorVar }}
     >
-      {/* Left ordinal gutter */}
-      <div className="ep-step-ord">{ordinal}</div>
+      {/* Left ordinal gutter (top-level only so nested branches stay compact and readable) */}
+      {!isNested && <div className="ep-step-ord">{ordinal}</div>}
 
       {/* Vertical connector & node */}
       <div className="ep-step-track">
-        {meta.isSideEffect || meta.icon ? (
+        {!isNested && (meta.isSideEffect || meta.icon) ? (
           <span className="ep-step-node-lg">{meta.icon}</span>
         ) : (
           <span className="ep-step-node-sm" />
@@ -180,7 +353,7 @@ function StepRow({
       {/* Step content */}
       <div style={{ minWidth: 0 }}>
         <div
-          className={`ep-step-body ${isHighlighted ? "is-highlighted" : ""}`}
+          className={`ep-step-body ${isControlFlow ? "is-control" : ""} ${isHighlighted ? "is-highlighted" : ""}`}
           style={
             diff === "added"
               ? { borderColor: "var(--emerald)", background: "var(--emerald-soft)" }
@@ -189,56 +362,52 @@ function StepRow({
                 : undefined
           }
         >
-          {/* Line 1: Type badge + human action + hover copy/#id actions */}
-          <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
-            <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap", minWidth: 0, flex: 1 }}>
-              {meta.kindLabel && (
-                <span
-                  className="ep-step-kind"
-                  style={step.return !== undefined && onSelectStatus ? { cursor: "pointer" } : undefined}
-                  onClick={() => {
-                    if (step.return !== undefined && onSelectStatus) onSelectStatus(String(step.return));
-                  }}
-                >
-                  {meta.kindLabel}
-                </span>
-              )}
-              <span style={{ fontSize: 13, fontWeight: 600, color: "var(--text)", lineHeight: 1.4 }}>
-                {primaryText}
-              </span>
-              {diff && (
-                <span className={`badge ${diff === "added" ? "emerald" : diff === "modified" ? "amber" : "rose"}`} style={{ fontSize: 9.5 }}>
-                  {diff}
-                </span>
-              )}
-            </div>
-
-            <div className="ep-step-actions">
-              <button
-                type="button"
+          {/* Line 1: Type badge + human action (full width — actions overlay on hover) */}
+          <div style={{ display: "flex", alignItems: "baseline", gap: 6, flexWrap: "wrap", minWidth: 0 }}>
+            {meta.kindLabel && (
+              <span
+                className="ep-step-kind"
+                style={step.return !== undefined && onSelectStatus ? { cursor: "pointer" } : undefined}
                 onClick={() => {
-                  navigator.clipboard?.writeText(`#${step.id}`).catch(() => {});
-                  setCopiedId(true);
-                  setTimeout(() => setCopiedId(false), 1200);
-                }}
-                title={`Copy step anchor #${step.id}`}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 3,
-                  background: "var(--bg)",
-                  border: "1px solid var(--border)",
-                  borderRadius: 5,
-                  padding: "1px 5px",
-                  color: "var(--text-faint)",
-                  fontSize: 10,
-                  cursor: "pointer",
+                  if (step.return !== undefined && onSelectStatus) onSelectStatus(String(step.return));
                 }}
               >
-                <span className="mono">#{step.id}</span>
-                {copiedId ? <Check size={9} color="var(--emerald)" /> : <Copy size={9} />}
-              </button>
-            </div>
+                {meta.kindLabel}
+              </span>
+            )}
+            <span className="ep-step-title">
+              {linq ? linqTitle : primaryText}
+            </span>
+            {diff && (
+              <span className={`badge ${diff === "added" ? "emerald" : diff === "modified" ? "amber" : "rose"}`} style={{ fontSize: 9.5 }}>
+                {diff}
+              </span>
+            )}
+          </div>
+
+          {linq && (
+            <details className="ep-linq">
+              <summary>{linq.summary ? `${linq.summary} · ` : ""}View captured LINQ</summary>
+              <pre className="ep-code-pre"><code>{linq.formatted}</code></pre>
+              {!linq.hasFinalArguments && <div className="ep-linq-cite">Final call arguments were not captured.</div>}
+              {citeText && !resolved && <div className="ep-linq-cite mono">{citeText}</div>}
+            </details>
+          )}
+
+          <div className="ep-step-actions">
+            <button
+              type="button"
+              onClick={() => {
+                navigator.clipboard?.writeText(`#${step.id}`).catch(() => {});
+                setCopiedId(true);
+                setTimeout(() => setCopiedId(false), 1200);
+              }}
+              title={`Copy step anchor #${step.id}`}
+              className="ep-step-id-btn"
+            >
+              <span className="mono ep-step-id-text">#{step.id}</span>
+              {copiedId ? <Check size={9} color="var(--emerald)" style={{ flexShrink: 0 }} /> : <Copy size={9} style={{ flexShrink: 0 }} />}
+            </button>
           </div>
 
           {step.does && (
@@ -320,6 +489,7 @@ function StepRow({
               highlightTargetOwner={highlightTargetOwner}
               highlightStatus={highlightStatus}
               onSelectStatus={onSelectStatus}
+              branchControl={branchControl}
               ordinalPrefix={`${ordinal}.`}
               depth={depth + 1}
             />
@@ -328,166 +498,158 @@ function StepRow({
 
         {/* Control-flow sub-branches */}
         {hasSubBranches && (
-          <div style={{ marginTop: 4 }}>
+          <div className="ep-branches-group">
             {step.then && step.then.length > 0 && (
-              <div className="ep-branch-box">
-                <div style={{ fontSize: 10, fontWeight: 700, color: "var(--text-faint)", paddingLeft: 6, marginBottom: 4, letterSpacing: "0.05em" }}>
-                  THEN
-                </div>
-                <ExecutionSpine
-                  steps={step.then}
-                  citeBase={citeBase}
-                  onNavigate={onNavigate}
-                  diffByStepId={diffByStepId}
-                  resolveTarget={resolveTarget}
-                  proceduresById={proceduresById}
-                  highlightTargetOwner={highlightTargetOwner}
-                  highlightStatus={highlightStatus}
-                  onSelectStatus={onSelectStatus}
-                  ordinalPrefix={`${ordinal}.`}
-                  depth={depth + 1}
-                />
-              </div>
+              <BranchBlock
+                label="THEN"
+                tone="then"
+                steps={step.then}
+                citeBase={citeBase}
+                onNavigate={onNavigate}
+                diffByStepId={diffByStepId}
+                resolveTarget={resolveTarget}
+                proceduresById={proceduresById}
+                highlightTargetOwner={highlightTargetOwner}
+                highlightStatus={highlightStatus}
+                onSelectStatus={onSelectStatus}
+                branchControl={branchControl}
+                ordinalPrefix={`${ordinal}.`}
+                depth={depth}
+              />
             )}
             {step.else && step.else.length > 0 && (
-              <div className="ep-branch-box is-muted">
-                <div style={{ fontSize: 10, fontWeight: 700, color: "var(--text-faint)", paddingLeft: 6, marginBottom: 4, letterSpacing: "0.05em" }}>
-                  ELSE
-                </div>
-                <ExecutionSpine
-                  steps={step.else}
-                  citeBase={citeBase}
-                  onNavigate={onNavigate}
-                  diffByStepId={diffByStepId}
-                  resolveTarget={resolveTarget}
-                  proceduresById={proceduresById}
-                  highlightTargetOwner={highlightTargetOwner}
-                  highlightStatus={highlightStatus}
-                  onSelectStatus={onSelectStatus}
-                  ordinalPrefix={`${ordinal}.`}
-                  depth={depth + 1}
-                />
-              </div>
+              <BranchBlock
+                label="ELSE"
+                tone="else"
+                steps={step.else}
+                citeBase={citeBase}
+                onNavigate={onNavigate}
+                diffByStepId={diffByStepId}
+                resolveTarget={resolveTarget}
+                proceduresById={proceduresById}
+                highlightTargetOwner={highlightTargetOwner}
+                highlightStatus={highlightStatus}
+                onSelectStatus={onSelectStatus}
+                branchControl={branchControl}
+                ordinalPrefix={`${ordinal}.`}
+                depth={depth}
+              />
             )}
             {step.steps && step.steps.length > 0 && (
-              <div className="ep-branch-box">
-                {step.each && (
-                  <div style={{ fontSize: 10, fontWeight: 700, color: "var(--text-faint)", paddingLeft: 6, marginBottom: 4 }}>
-                    FOR EACH {step.each}
-                  </div>
-                )}
-                <ExecutionSpine
-                  steps={step.steps}
-                  citeBase={citeBase}
-                  onNavigate={onNavigate}
-                  diffByStepId={diffByStepId}
-                  resolveTarget={resolveTarget}
-                  proceduresById={proceduresById}
-                  highlightTargetOwner={highlightTargetOwner}
-                  highlightStatus={highlightStatus}
-                  onSelectStatus={onSelectStatus}
-                  ordinalPrefix={`${ordinal}.`}
-                  depth={depth + 1}
-                />
-              </div>
+              <BranchBlock
+                label={step.each ? "FOR EACH" : "STEPS"}
+                detail={step.each}
+                tone="accent"
+                steps={step.steps}
+                citeBase={citeBase}
+                onNavigate={onNavigate}
+                diffByStepId={diffByStepId}
+                resolveTarget={resolveTarget}
+                proceduresById={proceduresById}
+                highlightTargetOwner={highlightTargetOwner}
+                highlightStatus={highlightStatus}
+                onSelectStatus={onSelectStatus}
+                branchControl={branchControl}
+                ordinalPrefix={`${ordinal}.`}
+                depth={depth}
+              />
             )}
             {step.try && step.try.length > 0 && (
-              <div className="ep-branch-box">
-                <div style={{ fontSize: 10, fontWeight: 700, color: "var(--text-faint)", paddingLeft: 6, marginBottom: 4 }}>TRY</div>
-                <ExecutionSpine
-                  steps={step.try}
-                  citeBase={citeBase}
-                  onNavigate={onNavigate}
-                  diffByStepId={diffByStepId}
-                  resolveTarget={resolveTarget}
-                  proceduresById={proceduresById}
-                  highlightTargetOwner={highlightTargetOwner}
-                  highlightStatus={highlightStatus}
-                  onSelectStatus={onSelectStatus}
-                  ordinalPrefix={`${ordinal}.`}
-                  depth={depth + 1}
-                />
-              </div>
+              <BranchBlock
+                label="TRY"
+                tone="try"
+                steps={step.try}
+                citeBase={citeBase}
+                onNavigate={onNavigate}
+                diffByStepId={diffByStepId}
+                resolveTarget={resolveTarget}
+                proceduresById={proceduresById}
+                highlightTargetOwner={highlightTargetOwner}
+                highlightStatus={highlightStatus}
+                onSelectStatus={onSelectStatus}
+                branchControl={branchControl}
+                ordinalPrefix={`${ordinal}.`}
+                depth={depth}
+              />
             )}
             {step.catch && step.catch.length > 0 && (
-              <div className="ep-branch-box is-fail">
-                <div style={{ fontSize: 10, fontWeight: 700, color: "var(--step-fail)", paddingLeft: 6, marginBottom: 4 }}>CATCH</div>
-                <ExecutionSpine
-                  steps={step.catch}
-                  citeBase={citeBase}
-                  onNavigate={onNavigate}
-                  diffByStepId={diffByStepId}
-                  resolveTarget={resolveTarget}
-                  proceduresById={proceduresById}
-                  highlightTargetOwner={highlightTargetOwner}
-                  highlightStatus={highlightStatus}
-                  onSelectStatus={onSelectStatus}
-                  ordinalPrefix={`${ordinal}.`}
-                  depth={depth + 1}
-                />
-              </div>
+              <BranchBlock
+                label="CATCH"
+                tone="fail"
+                steps={step.catch}
+                citeBase={citeBase}
+                onNavigate={onNavigate}
+                diffByStepId={diffByStepId}
+                resolveTarget={resolveTarget}
+                proceduresById={proceduresById}
+                highlightTargetOwner={highlightTargetOwner}
+                highlightStatus={highlightStatus}
+                onSelectStatus={onSelectStatus}
+                branchControl={branchControl}
+                ordinalPrefix={`${ordinal}.`}
+                depth={depth}
+              />
             )}
             {step.finally && step.finally.length > 0 && (
-              <div className="ep-branch-box">
-                <div style={{ fontSize: 10, fontWeight: 700, color: "var(--text-faint)", paddingLeft: 6, marginBottom: 4 }}>FINALLY</div>
-                <ExecutionSpine
-                  steps={step.finally}
-                  citeBase={citeBase}
-                  onNavigate={onNavigate}
-                  diffByStepId={diffByStepId}
-                  resolveTarget={resolveTarget}
-                  proceduresById={proceduresById}
-                  highlightTargetOwner={highlightTargetOwner}
-                  highlightStatus={highlightStatus}
-                  onSelectStatus={onSelectStatus}
-                  ordinalPrefix={`${ordinal}.`}
-                  depth={depth + 1}
-                />
-              </div>
+              <BranchBlock
+                label="FINALLY"
+                tone="neutral"
+                steps={step.finally}
+                citeBase={citeBase}
+                onNavigate={onNavigate}
+                diffByStepId={diffByStepId}
+                resolveTarget={resolveTarget}
+                proceduresById={proceduresById}
+                highlightTargetOwner={highlightTargetOwner}
+                highlightStatus={highlightStatus}
+                onSelectStatus={onSelectStatus}
+                branchControl={branchControl}
+                ordinalPrefix={`${ordinal}.`}
+                depth={depth}
+              />
             )}
             {step.parallel && step.parallel.length > 0 && (
-              <div className="ep-branch-box">
+              <>
                 {step.parallel.map((lane, lIdx) => (
-                  <div key={lIdx} style={{ marginBottom: 6 }}>
-                    <div style={{ fontSize: 10, fontWeight: 700, color: "var(--accent)", paddingLeft: 6, marginBottom: 4 }}>
-                      LANE {lane.lane ?? lIdx + 1}
-                    </div>
-                    <ExecutionSpine
-                      steps={lane.steps}
-                      citeBase={citeBase}
-                      onNavigate={onNavigate}
-                      diffByStepId={diffByStepId}
-                      resolveTarget={resolveTarget}
-                      proceduresById={proceduresById}
-                      highlightTargetOwner={highlightTargetOwner}
-                      highlightStatus={highlightStatus}
-                      onSelectStatus={onSelectStatus}
-                      ordinalPrefix={`${ordinal}.${lIdx + 1}.`}
-                      depth={depth + 1}
-                    />
-                  </div>
+                  <BranchBlock
+                    key={lIdx}
+                    label="LANE"
+                    detail={String(lane.lane ?? lIdx + 1)}
+                    tone="accent"
+                    steps={lane.steps}
+                    citeBase={citeBase}
+                    onNavigate={onNavigate}
+                    diffByStepId={diffByStepId}
+                    resolveTarget={resolveTarget}
+                    proceduresById={proceduresById}
+                    highlightTargetOwner={highlightTargetOwner}
+                    highlightStatus={highlightStatus}
+                    onSelectStatus={onSelectStatus}
+                    branchControl={branchControl}
+                    ordinalPrefix={`${ordinal}.${lIdx + 1}.`}
+                    depth={depth}
+                  />
                 ))}
-              </div>
+              </>
             )}
             {step.retry?.exhausted && step.retry.exhausted.length > 0 && (
-              <div className="ep-branch-box is-fail">
-                <div style={{ fontSize: 10, fontWeight: 700, color: "var(--step-fail)", paddingLeft: 6, marginBottom: 4 }}>
-                  RETRY EXHAUSTED{step.retry.times ? ` (${step.retry.times}x)` : ""}
-                </div>
-                <ExecutionSpine
-                  steps={step.retry.exhausted}
-                  citeBase={citeBase}
-                  onNavigate={onNavigate}
-                  diffByStepId={diffByStepId}
-                  resolveTarget={resolveTarget}
-                  proceduresById={proceduresById}
-                  highlightTargetOwner={highlightTargetOwner}
-                  highlightStatus={highlightStatus}
-                  onSelectStatus={onSelectStatus}
-                  ordinalPrefix={`${ordinal}.`}
-                  depth={depth + 1}
-                />
-              </div>
+              <BranchBlock
+                label="RETRY EXHAUSTED"
+                detail={step.retry.times ? `${step.retry.times}x` : undefined}
+                tone="fail"
+                steps={step.retry.exhausted}
+                citeBase={citeBase}
+                onNavigate={onNavigate}
+                diffByStepId={diffByStepId}
+                resolveTarget={resolveTarget}
+                proceduresById={proceduresById}
+                highlightTargetOwner={highlightTargetOwner}
+                highlightStatus={highlightStatus}
+                onSelectStatus={onSelectStatus}
+                branchControl={branchControl}
+                ordinalPrefix={`${ordinal}.`}
+                depth={depth}
+              />
             )}
           </div>
         )}
@@ -506,6 +668,7 @@ export function ExecutionSpine({
   highlightTargetOwner,
   highlightStatus,
   onSelectStatus,
+  branchControl,
   topLevelOnly = false,
   maxRows,
   ordinalPrefix = "",
@@ -530,12 +693,13 @@ export function ExecutionSpine({
           highlightTargetOwner={highlightTargetOwner}
           highlightStatus={highlightStatus}
           onSelectStatus={onSelectStatus}
+          branchControl={branchControl}
           topLevelOnly={topLevelOnly}
           depth={depth}
         />
       ))}
       {hiddenCount > 0 && (
-        <div style={{ paddingLeft: 52, fontSize: 11.5, color: "var(--text-faint)", fontStyle: "italic" }}>
+        <div style={{ paddingLeft: 48, fontSize: 11.5, color: "var(--text-faint)", fontStyle: "italic" }}>
           +{hiddenCount} more {hiddenCount === 1 ? "step" : "steps"} in full explorer
         </div>
       )}

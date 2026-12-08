@@ -102,8 +102,12 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
       entityId === targetId ||
       sysId === targetId ||
       (targetId.startsWith("domain:") && Boolean(sysId && domainSystemsById.get(targetId)?.has(sysId)));
-    const matchingEdges = space.edges.filter(
-      (e) => e.kind === kind && matchesSide(e.from, e.from_system, fromId) && matchesSide(e.to, e.to_system, toId),
+    const isBundle = kind === "bundle";
+    const matchingEdges = space.edges.filter((e) =>
+      isBundle
+        ? (matchesSide(e.from, e.from_system, fromId) && matchesSide(e.to, e.to_system, toId)) ||
+          (matchesSide(e.from, e.from_system, toId) && matchesSide(e.to, e.to_system, fromId))
+        : e.kind === kind && matchesSide(e.from, e.from_system, fromId) && matchesSide(e.to, e.to_system, toId),
     );
     const callerScannerGaps = space.gaps.filter((g) => g.kind === "scanner_gap" && g.entity_id === fromId);
     const unmodeledGaps = space.gaps.filter(
@@ -127,7 +131,7 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
         <div className="inspector-header">
           <div>
             <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 4, flexWrap: "wrap" }}>
-              <span className="badge indigo">{kind}</span>
+              <span className="badge indigo">{isBundle ? "grouped" : kind}</span>
               {matchingEdges.length > 0 && <span className="badge">{matchingEdges.length} modeled</span>}
               {unmodeledGaps.length > 0 && <span className="badge rose">{unmodeledGaps.length} unmodeled</span>}
             </div>
@@ -155,7 +159,7 @@ export function InspectorDrawer({ space, selectedId, onClose, onSelect, onOpenFu
 
           {matchingEdges.length > 0 && (
             <div className="section-card">
-              <div className="section-title">Modeled {kind}s ({matchingEdges.length})</div>
+              <div className="section-title">Modeled {isBundle ? "connections" : `${kind}s`} ({matchingEdges.length})</div>
               <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
                 {matchingEdges.map((e, idx) => (
                   <div

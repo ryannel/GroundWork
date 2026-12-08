@@ -315,9 +315,16 @@ export interface IndexedSearchHit {
   readonly system_id: string | null;
 }
 
-export function fetchSearch(ws: string, project: string | undefined, query: string, signal: AbortSignal) {
+export function fetchSearch(
+  ws: string,
+  project: string | undefined,
+  query: string,
+  signal: AbortSignal,
+  opts?: { kind?: string; limit?: number },
+) {
   const params = spaceQuery(ws, project);
   params.set("q", query);
-  params.set("limit", "24");
+  params.set("limit", String(opts?.limit ?? 24));
+  if (opts?.kind) params.set("kind", opts.kind);
   return requestJson<{ hits: IndexedSearchHit[] }>(`/api/search?${params}`, signal);
 }

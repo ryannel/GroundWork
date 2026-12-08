@@ -2,12 +2,14 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { MapGraph, MapView } from "@groundwork/schema";
 import { fetchMap } from "../api";
 import type { AppRoute, EntityNavOptions } from "../router";
+import { getMapFetchExpandIds } from "../utils/mapFocus";
+import { canonicalPairKey } from "../utils/mapEdges";
 import { systemChildCount } from "../utils/mapGrouping";
 import { MapInspector } from "./MapInspector";
 import { SystemMapCanvas } from "./SystemMapCanvas";
 
 type MapRoute = Extract<AppRoute, { kind: "map" }>;
-const MAX_EXPANDED = 12;
+const MAX_EXPANDED = 100;
 const EMPTY_EXPANDED = new Set<string>();
 
 function addExpansion(current: ReadonlySet<string>, id: string): ReadonlySet<string> {
@@ -44,13 +46,14 @@ export function MapWorkspace({ route, project, onNavigate, onOpenEntity }: Props
   const [view, setView] = useState<MapView>();
   const [loadError, setLoadError] = useState<string>();
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(EMPTY_EXPANDED);
+  const [expandedEdgePairs, setExpandedEdgePairs] = useState<ReadonlySet<string>>(EMPTY_EXPANDED);
   const [lookup, setLookup] = useState(() => select && !isOverviewItem(undefined, select) ? select : undefined);
   const [inspectorHistory, setInspectorHistory] = useState<readonly string[]>([]);
   const viewRef = useRef<MapView | undefined>(undefined);
   const selectRef = useRef(select);
   selectRef.current = select;
 
-  const expand = useMemo(() => focus ? [focus] : [...expanded], [expanded, focus]);
+  const expand = useMemo(() => getMapFetchExpandIds(focus, expanded), [expanded, focus]);
   const scope = useMemo(() => ({ expand, lookup }), [expand, lookup]);
 
   useEffect(() => {
@@ -59,13 +62,13 @@ export function MapWorkspace({ route, project, onNavigate, onOpenEntity }: Props
       return;
     }
     const owner = owningSystem(view?.graph, select);
-    if (owner && (expanded.has(owner) || owner === focus)) {
+    if (owner && expand.includes(owner)) {
       setLookup(undefined);
       return;
     }
     // Keep an unresolved direct link until the background index can resolve its owner.
     setLookup(select);
-  }, [select, view?.graph, focus, expanded]);
+  }, [select, view?.graph, expand]);
 
   useEffect(() => {
     let flight: AbortController | undefined;
@@ -154,6 +157,19 @@ export function MapWorkspace({ route, project, onNavigate, onOpenEntity }: Props
     });
   const toggleFocus = (id: string) =>
     onNavigate({ ...route, focus: focus === id ? undefined : id });
+  const toggleExpandEdgePair = (pairKey: string) =>
+    setExpandedEdgePairs((current) => {
+      const next = new Set(current);
+      if (next.has(pairKey)) next.delete(pairKey);
+      else next.add(pairKey);
+      return next;
+    });
+
+  const selectedEdgePairKey = (() => {
+    if (!select?.startsWith("edge:")) return null;
+    const [from, to] = select.slice(5).split("|");
+    return from && to ? canonicalPairKey(from, to) : null;
+  })();
 
   const inspector = select ? (
     <MapInspector
@@ -165,12 +181,17 @@ export function MapWorkspace({ route, project, onNavigate, onOpenEntity }: Props
       canGoBack={inspectorHistory.length > 0}
       isFocusedSystem={focus === select}
       isExpandedSystem={expanded.has(select)}
+      isExpandedEdgePair={Boolean(selectedEdgePairKey && expandedEdgePairs.has(selectedEdgePairKey))}
       onGoBack={goBackInspector}
       onClose={clearSelection}
       onSelect={selectItemFromInspector}
       onOpen={onOpenEntity}
       onToggleFocusSystem={toggleFocus}
       onToggleExpandSystem={toggleExpand}
+      onToggleExpandEdgePair={(from, to) => {
+        toggleExpandEdgePair(canonicalPairKey(from, to));
+        clearSelection();
+      }}
     />
   ) : null;
   const expandAll = graph.systems.filter(s => systemChildCount(s) > 0);
@@ -193,8 +214,11 @@ export function MapWorkspace({ route, project, onNavigate, onOpenEntity }: Props
         onOpenFullView={onOpenEntity}
         expandedSystems={expanded}
         onToggleExpand={toggleExpand}
-        onExpandAll={expandAll.length <= MAX_EXPANDED ? () => setExpanded(new Set(expandAll.map(s => s.id))) : undefined}
+        onExpandAll={expandAll.length > 0 ? (ids) => setExpanded(new Set((ids ?? expandAll.map(s => s.id)).slice(0, MAX_EXPANDED))) : undefined}
         onCollapseAll={() => setExpanded(EMPTY_EXPANDED)}
+        expandedEdgePairs={expandedEdgePairs}
+        onToggleExpandEdgePair={toggleExpandEdgePair}
+        onSetExpandedEdgePairs={setExpandedEdgePairs}
         fullscreenSide={inspector}
         toolbarExtra={
           view.status === "ready" && !loadError

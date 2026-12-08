@@ -472,7 +472,10 @@ export function buildRichEndpoints(
           : scannedParsed?.requestBody
             ? {
                 ...scannedParsed.requestBody,
-                schemaId: reqSchema?.id ?? (ep.request && ep.request !== "none" ? ep.request : undefined),
+                schemaId:
+                  reqSchema?.id ??
+                  (ep.request && ep.request !== "none" ? ep.request : undefined) ??
+                  scannedParsed.requestBody.schemaId,
               }
             : reqSchema || (ep.request && ep.request !== "none")
               ? {

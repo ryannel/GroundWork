@@ -35,7 +35,8 @@ function CopyBtn({ text, label = "Copy" }: { text: string; label?: string }) {
 }
 
 /**
- * Contextual Right Rail (340px sticky) — adapts per trigger kind so there is never empty dead space:
+ * Bottom Contextual Wire Strip — adapts per trigger kind in a responsive 2-column grid
+ * below Execution Logic so the main contract & timeline views get full width:
  * - HTTP: Copyable cURL + synced Response JSON + Request JSON (using theme --code-bg tokens)
  * - WebSocket: Handshake / wscat snippet + Downstream Touches
  * - Subscription: Event envelope, consumer group, and Publishers
@@ -47,16 +48,20 @@ export function WireRail({
   item,
   space,
   activeStatus,
+  onSelectStatus,
   onNavigate,
   onSelectEntryKey,
 }: {
   item: EntrypointItem;
   space?: SpacePayload;
   activeStatus: string;
+  onSelectStatus?: (status: string) => void;
   onNavigate: (id: string) => void;
   onSelectEntryKey?: (key: string) => void;
 }) {
-  // 1. HTTP / gRPC / RPC: cURL or grpcurl + Request JSON + Response JSON (synced to activeStatus)
+  const [reqTab, setReqTab] = useState<"curl" | "json">("curl");
+
+  // 1. HTTP / gRPC / RPC: Tabbed Request (cURL | JSON) + Status-tabbed Response JSON (synced with activeStatus)
   if (item.kind === "http" && item.richEndpoint) {
     const ep = item.richEndpoint;
     const activeResp = ep.responses.find((r) => r.status === activeStatus) ?? ep.responses[0];
@@ -69,42 +74,66 @@ export function WireRail({
       ? `grpcurl -d '${reqJson ? reqJson.replace(/\s+/g, " ").trim() : "{}"}' \\\n  localhost:50051 \\\n  ${rpcTarget}`
       : buildCurlExample({ ...ep, method: verbUp, path: item.pathOrName });
 
+    const effectiveReqTab = reqTab === "json" && !reqJson ? "curl" : reqTab;
+    const reqSnippet = effectiveReqTab === "json" && reqJson ? reqJson : requestExample;
+
     return (
       <div className="ep-wire-rail">
         <div className="ep-code-card">
           <div className="ep-code-hdr">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              {isRpc ? "gRPC / RPC Request" : "cURL Request"}
-              <span className="ep-inferred-tag">example</span>
-            </span>
-            <CopyBtn text={requestExample} />
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+              <button
+                type="button"
+                className={`ep-code-tab ${effectiveReqTab === "curl" ? "active" : ""}`}
+                onClick={() => setReqTab("curl")}
+              >
+                {isRpc ? "gRPC" : "cURL"}
+              </button>
+              {reqJson && (
+                <button
+                  type="button"
+                  className={`ep-code-tab ${effectiveReqTab === "json" ? "active" : ""}`}
+                  onClick={() => setReqTab("json")}
+                >
+                  Request JSON
+                </button>
+              )}
+            </div>
+            <CopyBtn text={reqSnippet} />
           </div>
-          <pre className="ep-code-pre">{requestExample}</pre>
+          <pre className="ep-code-pre">{reqSnippet}</pre>
         </div>
 
-        {reqJson && (
+        {activeResp && (
           <div className="ep-code-card">
             <div className="ep-code-hdr">
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                Request Body
-                <span className="ep-inferred-tag">sample</span>
-              </span>
-              <CopyBtn text={reqJson} />
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 4, flexWrap: "wrap" }}>
+                <span style={{ marginRight: 2 }}>Response</span>
+                {ep.responses.map((r) => {
+                  const selected = r.status === activeResp.status;
+                  return (
+                    <button
+                      key={r.status}
+                      type="button"
+                      className={`ep-code-tab mono ${selected ? "active" : ""}`}
+                      onClick={() => onSelectStatus?.(r.status)}
+                    >
+                      {r.status}
+                    </button>
+                  );
+                })}
+              </div>
+              {respJson && <CopyBtn text={respJson} />}
             </div>
-            <pre className="ep-code-pre">{reqJson}</pre>
-          </div>
-        )}
-
-        {respJson && activeResp && (
-          <div className="ep-code-card">
-            <div className="ep-code-hdr">
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                Response {activeResp.status}
-                <span className="ep-inferred-tag">sample</span>
-              </span>
-              <CopyBtn text={respJson} />
-            </div>
-            <pre className="ep-code-pre">{respJson}</pre>
+            {respJson ? (
+              <pre className="ep-code-pre">{respJson}</pre>
+            ) : (
+              <div style={{ padding: "12px 14px", fontSize: 11.5, color: "var(--text-faint)" }}>
+                {activeResp.schemaId
+                  ? `${activeResp.status} ${activeResp.description} (${activeResp.schemaId} — no fields extracted)`
+                  : `${activeResp.status} ${activeResp.description} — no body fields documented`}
+              </div>
+            )}
           </div>
         )}
       </div>

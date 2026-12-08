@@ -135,17 +135,17 @@ function FieldRows({ fields }: { fields: readonly DisplayField[] }) {
 }
 
 /**
- * Compact 1-line Request Signature bar that expands in place to show Parameters & Request Body
- * without pushing the Execution Spine off-screen.
+ * Contract-first Request card (open by default, collapsible) showing Path/Query/Header parameters
+ * and Request Body schema fields with type, required badge, and schema label.
  */
 export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
   const reqDiffCount = (ep.requestBody?.fields ?? []).filter((f) => Boolean(f.diffKind)).length;
   const hasRequestDiff = reqDiffCount > 0;
-  const [expanded, setExpanded] = useState(hasRequestDiff);
+  const [expanded, setExpanded] = useState(true);
 
   useEffect(() => {
-    if (hasRequestDiff) setExpanded(true);
-  }, [ep.id, hasRequestDiff]);
+    setExpanded(true);
+  }, [ep.id]);
 
   const params = ep.parameters ?? [];
   const pathParams = params.filter((p) => p.in === "path");
@@ -165,33 +165,28 @@ export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
   const reqSchemaLabel = meaningfulSchemaLabel(ep.requestBody?.schemaId);
   if (ep.requestBody) {
     const fieldLabel = bodyFieldCount > 0 ? `${bodyFieldCount} ${bodyFieldCount === 1 ? "field" : "fields"}` : "body";
-    summaryParts.push(reqSchemaLabel ? `${reqSchemaLabel} (${fieldLabel})` : `Request Fields (${bodyFieldCount})`);
+    summaryParts.push(fieldLabel);
   }
 
   return (
-    <div className="ep-card" style={{ padding: "11px 16px" }}>
+    <div className="ep-card ep-contract-card">
       <button
         type="button"
+        className="ep-collapse-hdr"
         onClick={() => setExpanded((v) => !v)}
-        style={{
-          width: "100%",
-          background: "none",
-          border: "none",
-          padding: 0,
-          cursor: "pointer",
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          gap: 10,
-          textAlign: "left",
-        }}
+        aria-expanded={expanded}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
           {expanded ? <ChevronDown size={14} color="var(--text-faint)" /> : <ChevronRight size={14} color="var(--text-faint)" />}
-          <span style={{ fontSize: 11, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.05em", color: "var(--text-faint)" }}>
+          <span className="section-title" style={{ margin: 0 }}>
             Request
           </span>
-          <span className="mono" style={{ fontSize: 12, color: "var(--text)", fontWeight: 600 }}>
+          {reqSchemaLabel && (
+            <span className="badge mono" style={{ fontSize: 10.5 }} title={ep.requestBody?.schemaId}>
+              {reqSchemaLabel}
+            </span>
+          )}
+          <span style={{ fontSize: 11.5, color: "var(--text-faint)" }}>
             {summaryParts.join(" · ")}
           </span>
           {hasRequestDiff && (
@@ -200,9 +195,11 @@ export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
             </span>
           )}
         </div>
-        <span style={{ fontSize: 11, color: "var(--text-faint)", flexShrink: 0 }}>
-          {expanded ? "Hide schema" : "Inspect fields"}
-        </span>
+        {ep.requestBody?.contentType && (
+          <span className="mono" style={{ fontSize: 10.5, color: "var(--text-faint)", flexShrink: 0 }}>
+            {ep.requestBody.contentType}
+          </span>
+        )}
       </button>
 
       {expanded && (
@@ -228,22 +225,9 @@ export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
           {ep.requestBody && (
             <div>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 6 }}>
-                <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
-                  <div className="section-title" style={{ margin: 0 }}>
-                    Request Fields ({ep.requestBody.fields.length})
-                  </div>
-                  {reqSchemaLabel && (
-                    <span className="badge mono" style={{ fontSize: 10.5 }} title={ep.requestBody.schemaId}>
-                      {reqSchemaLabel}
-                    </span>
-                  )}
+                <div className="section-title" style={{ margin: 0 }}>
+                  Body ({ep.requestBody.fields.length})
                 </div>
-                <span
-                  className="mono"
-                  style={{ fontSize: 10.5, color: "var(--text-faint)", whiteSpace: "nowrap", flexShrink: 0 }}
-                >
-                  {ep.requestBody.contentType}
-                </span>
               </div>
               {ep.requestBody.fields.length > 0 ? (
                 <FieldRows fields={ep.requestBody.fields} />

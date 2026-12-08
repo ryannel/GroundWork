@@ -615,9 +615,67 @@ export function buildUnifiedEntrypoints(
   };
 }
 
-/** Returns true only when a handler exists AND has at least one modeled execution step (excludes empty scaffolds). */
+/** Detects mechanical 1-2 step execute/respond placeholder stubs with no real execution logic. */
+function isPlaceholderStubSteps(steps: readonly HandlerStep[] | undefined): boolean {
+  if (!Array.isArray(steps) || steps.length === 0 || steps.length > 2) return false;
+  let hasMechanicalExecute = false;
+  for (const raw of steps) {
+    const s = raw as unknown as Record<string, unknown>;
+    if (
+      s.call ||
+      s.read ||
+      s.write ||
+      s.publish ||
+      s.run ||
+      s.if ||
+      s.each ||
+      s.try ||
+      s.parallel ||
+      s.transaction ||
+      s.navigate ||
+      s.validate
+    ) {
+      return false;
+    }
+    const id = typeof s.id === "string" ? s.id.toLowerCase() : "";
+    const idLeaf = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id;
+    const kind = typeof s.kind === "string" ? s.kind.toLowerCase() : "";
+    const label = String(s.label ?? s.say ?? s.does ?? "").trim();
+    const hasCite = Boolean(s.cite || (Array.isArray(s.cites) && s.cites.length > 0));
+    const isExecStub =
+      idLeaf === "execute" ||
+      idLeaf === "process" ||
+      idLeaf === "process-request" ||
+      idLeaf === "handle" ||
+      idLeaf === "handle-request" ||
+      (!hasCite &&
+        (idLeaf === "load-view-data" ||
+          idLeaf === "render-screen" ||
+          idLeaf === "parse-event" ||
+          idLeaf === "process-event")) ||
+      /^Execute\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|WS)\b/i.test(label) ||
+      /^Handles?\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|WS)\b/i.test(label) ||
+      (steps.length === 1 && !hasCite && s.return === undefined);
+    const isRespondStub =
+      idLeaf === "respond" ||
+      kind === "respond" ||
+      (s.return !== undefined && !hasCite && !s.call && !s.read && !s.write);
+    if (isExecStub) {
+      hasMechanicalExecute = true;
+    } else if (!isRespondStub) {
+      return false;
+    }
+  }
+  return hasMechanicalExecute;
+}
+
+/** Returns true only when a handler exists AND has real traced execution steps (excludes scaffolds and placeholder stubs). */
 export function hasModeledLogic(item: Pick<EntrypointItem, "handler"> | null | undefined): boolean {
-  return Boolean(item?.handler && item.handler.steps.length > 0);
+  const h = item?.handler;
+  if (!h) return false;
+  if (h.status === "scaffold") return false;
+  if (!Array.isArray(h.steps) || h.steps.length === 0) return false;
+  return !isPlaceholderStubSteps(h.steps);
 }
 
 /** Lightweight adapter for External 3rd-party & Unmapped Stub System views (no handlers). */

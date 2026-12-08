@@ -1,25 +1,24 @@
 import { getSharedElk } from "../utils/elkWorker";
 import {
+  ArrowLeftRight,
   Box,
-  Check,
   ChevronDown,
   ChevronRight,
-  ChevronsDownUp,
-  ChevronsUpDown,
   Crosshair,
   Database,
   Eye,
   FolderGit2,
+  GitMerge,
   Globe,
-  Info,
   Layers,
   LayoutGrid,
   MessageSquare,
   Package,
-  Search,
+  RotateCcw,
   Server,
   SlidersHorizontal,
   Smartphone,
+  Split,
   Wrench,
   X,
 } from "lucide-react";
@@ -30,7 +29,13 @@ import {
   computeSystemGrouping, getComponentPartition, systemChildCount, systemCounts,
   type CanvasComponent, type CanvasStore, type CanvasSystem, type CanvasTopic, type DockedInfraItem,
 } from "../utils/mapGrouping";
+import { computeFocusScope } from "../utils/mapFocus";
 import { computeMapSpotlight, edgeSelectionId } from "../utils/mapSpotlight";
+import {
+  buildVisibleEdges,
+  type ConnectionMode,
+  type EdgeLayer,
+} from "../utils/mapEdges";
 import { placeEdgeLabel, roundedCornerRadius, type LabelObstacle } from "../utils/mapEdgeLabels";
 import { getStoreTables } from "../utils/spaceLookup";
 import { buildRichEndpoints } from "./shared/ApiReferenceView";
@@ -83,12 +88,15 @@ interface GraphNodeMeta {
   readonly title: string;
   readonly subtitle: string;
   readonly mapped?: boolean;
+  readonly externalBoundary?: "third_party" | "internal_unmapped" | "unclassified";
   readonly badge?: string;
   readonly countText?: string;
   readonly expandable?: boolean;
   readonly expanded?: boolean;
+  readonly focusable?: boolean;
   readonly isUnit?: boolean;
   readonly isDomain?: boolean;
+  readonly isOtherOrg?: boolean;
   readonly domainDepth?: number;
   readonly docked?: readonly DockedInfraItem[];
   readonly diffKind?: "added" | "modified" | "removed";
@@ -113,19 +121,34 @@ interface PositionedLabel extends LabelObstacle {
   readonly text: string;
 }
 
-function EdgePill({ label, fill, stroke, strokeWidth, textColor }: {
+function EdgePill({ label, fill, stroke, strokeWidth, textColor, dotColors }: {
   label: PositionedLabel;
   fill: string;
   stroke: string;
   strokeWidth: number;
   textColor: string;
+  dotColors?: readonly string[];
 }) {
   const { x, y, width, height, text } = label;
+  const dots = dotColors && dotColors.length > 0 ? dotColors.slice(0, 4) : [];
+  const dotsWidth = dots.length > 0 ? dots.length * 7 + 4 : 0;
+  const textOffsetX = dots.length > 0 ? dotsWidth / 2 : 0;
+  const dotsStartX = -width / 2 + 8;
+
   return (
     <g transform={`translate(${x}, ${y})`}>
       <rect x={-width / 2} y={-height / 2} width={width} height={height} rx={height / 2}
         fill={fill} stroke={stroke} strokeWidth={strokeWidth} />
-      <text textAnchor="middle" dominantBaseline="central" fontSize={10} fontWeight={700} fill={textColor}>
+      {dots.map((color, i) => (
+        <circle
+          key={`${color}-${i}`}
+          cx={dotsStartX + i * 7}
+          cy={0}
+          r={2.5}
+          fill={color}
+        />
+      ))}
+      <text x={textOffsetX} textAnchor="middle" dominantBaseline="central" fontSize={10} fontWeight={700} fill={textColor}>
         {text}
       </text>
     </g>
@@ -139,6 +162,13 @@ interface PositionedEdge {
   readonly kind: string;
   readonly label?: string;
   readonly count?: number;
+  readonly pairKey: string;
+  readonly isBundle: boolean;
+  readonly bidirectional: boolean;
+  readonly kinds: readonly string[];
+  readonly subEdgeCount: number;
+  readonly canExpand: boolean;
+  readonly canCollapse: boolean;
   readonly points: readonly { x: number; y: number }[];
 }
 
@@ -159,8 +189,11 @@ interface Props {
   onOpenFullView?: (id: string) => void;
   expandedSystems: ReadonlySet<string>;
   onToggleExpand: (systemId: string) => void;
-  onExpandAll?: () => void;
+  onExpandAll?: (systemIds?: readonly string[]) => void;
   onCollapseAll?: () => void;
+  expandedEdgePairs?: ReadonlySet<string>;
+  onToggleExpandEdgePair?: (pairKey: string) => void;
+  onSetExpandedEdgePairs?: (pairs: ReadonlySet<string>) => void;
   diffByEntity?: ReadonlyMap<string, "added" | "modified" | "removed">;
   toolbarExtra?: React.ReactNode;
   fullscreenSide?: React.ReactNode;
@@ -170,14 +203,17 @@ function plural(n: number, singular: string, pluralWord = `${singular}s`): strin
   return `${n} ${n === 1 ? singular : pluralWord}`;
 }
 
-function edgeColor(kind: string): {
+function edgeColor(kind: string, kinds?: readonly string[]): {
   stroke: string;
   hoverStroke: string;
   dash?: string;
   marker: string;
   hoverMarker: string;
 } {
-  switch (kind) {
+  const effectiveKind = kind === "bundle" && kinds && kinds.length === 1 ? kinds[0]! : kind;
+  switch (effectiveKind) {
+    case "bundle":
+      return { stroke: "#64748b", hoverStroke: "#4f46e5", marker: "url(#arrow-bundle)", hoverMarker: "url(#arrow-bundle-hover)" };
     case "call":
       return { stroke: "#4f46e5", hoverStroke: "#2563eb", marker: "url(#arrow-call)", hoverMarker: "url(#arrow-call-hover)" };
     case "depends":
@@ -193,6 +229,19 @@ function edgeColor(kind: string): {
     default:
       return { stroke: "#64748b", hoverStroke: "#3b82f6", marker: "url(#arrow-call)", hoverMarker: "url(#arrow-call-hover)" };
   }
+}
+
+function uniqueKindDotColors(kinds: readonly string[]): string[] {
+  const colors: string[] = [];
+  const seen = new Set<string>();
+  for (const k of kinds) {
+    const c = edgeColor(k).stroke;
+    if (!seen.has(c)) {
+      seen.add(c);
+      colors.push(c);
+    }
+  }
+  return colors;
 }
 
 function NodeIcon({ kind }: { kind: GraphNodeMeta["kind"] }) {
@@ -219,27 +268,6 @@ function NodeIcon({ kind }: { kind: GraphNodeMeta["kind"] }) {
   }
 }
 
-type EdgeLayer = "sync" | "async" | "data" | "depends" | "unresolved";
-
-function edgeLayerOf(kind: string): EdgeLayer | null {
-  switch (kind) {
-    case "call":
-      return "sync";
-    case "unresolved_call":
-      return "unresolved";
-    case "publish":
-    case "consume":
-      return "async";
-    case "read":
-    case "write":
-      return "data";
-    case "depends":
-      return "depends";
-    default:
-      return null;
-  }
-}
-
 export function SystemMapCanvas({
   domains,
   systems,
@@ -259,6 +287,9 @@ export function SystemMapCanvas({
   onToggleExpand,
   onExpandAll,
   onCollapseAll,
+  expandedEdgePairs: controlledExpandedEdgePairs,
+  onToggleExpandEdgePair,
+  onSetExpandedEdgePairs,
   diffByEntity,
   toolbarExtra,
   fullscreenSide,
@@ -283,20 +314,53 @@ export function SystemMapCanvas({
     },
     [onFocusSystem],
   );
-  const [showExternals, setShowExternals] = useState<boolean>(() => externals.length <= 4);
+  // Infrastructure externals (feature flags, token/auth providers, observability, cloud plumbing) are hidden by default.
+  // Business-logic externals (banks, tax providers, PSPs, transport, CMS, etc.) are shown by default.
+  const [showInfraExternals, setShowInfraExternals] = useState<boolean>(false);
+  const [showBusinessExternals, setShowBusinessExternals] = useState<boolean>(true);
+  const [showInternalEdges, setShowInternalEdges] = useState<boolean>(
+    () => externals.filter((e) => e.external.boundary !== "third_party").length <= 6,
+  );
   const [hideSupportModules, setHideSupportModules] = useState(true);
   const [isolateEgo, setIsolateEgo] = useState(false);
   const [directDepsOnly, setDirectDepsOnly] = useState(false);
   const [compactInfra, setCompactInfra] = useState(true);
   const [hideLibraries, setHideLibraries] = useState(true);
+  const [connectionMode, setConnectionMode] = useState<ConnectionMode>("grouped");
+  const [localExpandedEdgePairs, setLocalExpandedEdgePairs] = useState<ReadonlySet<string>>(() => new Set());
+  const expandedEdgePairs = controlledExpandedEdgePairs ?? localExpandedEdgePairs;
+  const setExpandedEdgePairs = useCallback(
+    (updater: (prev: ReadonlySet<string>) => ReadonlySet<string>) => {
+      if (onSetExpandedEdgePairs) {
+        onSetExpandedEdgePairs(updater(expandedEdgePairs));
+      } else {
+        setLocalExpandedEdgePairs(updater);
+      }
+    },
+    [expandedEdgePairs, onSetExpandedEdgePairs],
+  );
+  const toggleExpandEdgePair = useCallback(
+    (pairKey: string) => {
+      if (onToggleExpandEdgePair) {
+        onToggleExpandEdgePair(pairKey);
+      } else {
+        setLocalExpandedEdgePairs((prev) => {
+          const next = new Set(prev);
+          if (next.has(pairKey)) next.delete(pairKey);
+          else next.add(pairKey);
+          return next;
+        });
+      }
+    },
+    [onToggleExpandEdgePair],
+  );
   const [hiddenEdgeLayers, setHiddenEdgeLayers] = useState<ReadonlySet<EdgeLayer>>(() => new Set());
   const [expandedDomains, setExpandedDomains] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedUnits, setExpandedUnits] = useState<ReadonlySet<string>>(() => new Set());
+  const pendingExpandAllUnitsRef = useRef(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
   const [isCompactLod, setIsCompactLod] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchMatchIdx, setSearchMatchIdx] = useState(-1);
   const [focusTarget, setFocusTarget] = useState<ViewportFocusTarget | null>(null);
   const [fitSeq, setFitSeq] = useState(0);
   const nextFocusSeqRef = useRef(0);
@@ -309,11 +373,38 @@ export function SystemMapCanvas({
   const needsAutoFitRef = useRef(true);
   const [displayMenuOpen, setDisplayMenuOpen] = useState(false);
   const [legendMenuOpen, setLegendMenuOpen] = useState(false);
+  const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
+  const [scopeQuery, setScopeQuery] = useState("");
+  const [scopeActiveIdx, setScopeActiveIdx] = useState(0);
+  const [scopeCollapsedIds, setScopeCollapsedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [scopeExpandedSystemIds, setScopeExpandedSystemIds] = useState<ReadonlySet<string>>(() => new Set());
   const displayMenuRef = useRef<HTMLDivElement>(null);
   const legendMenuRef = useRef<HTMLDivElement>(null);
+  const scopeMenuRef = useRef<HTMLDivElement>(null);
+  const scopeInputRef = useRef<HTMLInputElement>(null);
+  const scopeListRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!displayMenuOpen && !legendMenuOpen) return;
+    setDisplayMenuOpen(false);
+    setLegendMenuOpen(false);
+    setScopeMenuOpen(false);
+  }, [selectedId]);
+
+  useEffect(() => {
+    if (scopeMenuOpen) {
+      setScopeQuery("");
+      setScopeActiveIdx(0);
+      const t = window.setTimeout(() => {
+        scopeInputRef.current?.focus();
+        const cur = scopeListRef.current?.querySelector(".canvas-scope-row.current") as HTMLElement | null;
+        cur?.scrollIntoView({ block: "center" });
+      }, 10);
+      return () => window.clearTimeout(t);
+    }
+  }, [scopeMenuOpen]);
+
+  useEffect(() => {
+    if (!displayMenuOpen && !legendMenuOpen && !scopeMenuOpen) return;
     const onPointerDown = (e: MouseEvent) => {
       if (displayMenuOpen && displayMenuRef.current && !displayMenuRef.current.contains(e.target as Node)) {
         setDisplayMenuOpen(false);
@@ -321,11 +412,15 @@ export function SystemMapCanvas({
       if (legendMenuOpen && legendMenuRef.current && !legendMenuRef.current.contains(e.target as Node)) {
         setLegendMenuOpen(false);
       }
+      if (scopeMenuOpen && scopeMenuRef.current && !scopeMenuRef.current.contains(e.target as Node)) {
+        setScopeMenuOpen(false);
+      }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setDisplayMenuOpen(false);
         setLegendMenuOpen(false);
+        setScopeMenuOpen(false);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -334,14 +429,64 @@ export function SystemMapCanvas({
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [displayMenuOpen, legendMenuOpen]);
+  }, [displayMenuOpen, legendMenuOpen, scopeMenuOpen]);
 
-  // Reset focusedSystemId if workspace changes and no longer contains it
+  // Domain hierarchy helpers (supports arbitrary parent -> sub-domain nesting)
+  const domainMetaById = useMemo(() => {
+    const map = new Map<string, MapDomain>();
+    for (const d of domains ?? []) map.set(d.id, d);
+    return map;
+  }, [domains]);
+
+  const getDomainParent = useCallback(
+    (domId: string): string | undefined => {
+      const parent = domainMetaById.get(domId)?.parent;
+      return parent && parent !== domId ? parent : undefined;
+    },
+    [domainMetaById],
+  );
+
+  const getDomainAncestors = useCallback(
+    (domId: string): string[] => {
+      const chain: string[] = [];
+      const seen = new Set<string>();
+      let curr: string | undefined = domId;
+      while (curr && !seen.has(curr)) {
+        seen.add(curr);
+        chain.push(curr);
+        curr = getDomainParent(curr);
+      }
+      return chain;
+    },
+    [getDomainParent],
+  );
+
+  const getDomainLabel = useCallback(
+    (domId: string): string => domainMetaById.get(domId)?.name ?? formatDomainLabel(domId),
+    [domainMetaById],
+  );
+
+  const allDomainIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const sys of systems) {
+      for (const anc of getDomainAncestors(sys.system.domain ?? "domain:general")) {
+        set.add(anc);
+      }
+    }
+    return [...set];
+  }, [systems, getDomainAncestors]);
+
+  const focusScope = useMemo(
+    () => computeFocusScope(focusedSystemId, domains, systems, edges, { hideLibraries }),
+    [focusedSystemId, domains, systems, edges, hideLibraries],
+  );
+
+  // Reset focusedSystemId if workspace changes and no longer contains the focused domain/system/unit
   useEffect(() => {
-    if (focusedSystemId && !systems.some((s) => s.id === focusedSystemId)) {
+    if (focusedSystemId && !focusScope) {
       setFocusedSystemId(null);
     }
-  }, [systems, focusedSystemId]);
+  }, [focusedSystemId, focusScope, setFocusedSystemId]);
 
   const triggerHighlight = useCallback((id: string) => {
     setRecentToggledId(id);
@@ -352,11 +497,12 @@ export function SystemMapCanvas({
     }, 700);
   }, []);
 
-  // Auto-fit viewport on workspace switch or entering/exiting Focus mode,
-  // but preserve pan & zoom when expanding/collapsing individual nodes or toggling display options.
+  // Auto-fit viewport on workspace switch (system ID set changes) or entering/exiting Focus mode,
+  // but preserve pan & zoom when expanding/collapsing individual systems (which refreshes `systems` with loaded children).
+  const systemSetKey = useMemo(() => systems.map((s) => s.id).join("|"), [systems]);
   useEffect(() => {
     needsAutoFitRef.current = true;
-  }, [systems, focusedSystemId]);
+  }, [systemSetKey, focusedSystemId]);
 
   // Reset hover and 1-hop state when selection is cleared
   useEffect(() => {
@@ -434,51 +580,6 @@ export function SystemMapCanvas({
     [expandedSystems, onToggleExpand],
   );
 
-  // Domain hierarchy helpers (supports arbitrary parent -> sub-domain nesting)
-  const domainMetaById = useMemo(() => {
-    const map = new Map<string, MapDomain>();
-    for (const d of domains ?? []) map.set(d.id, d);
-    return map;
-  }, [domains]);
-
-  const getDomainParent = useCallback(
-    (domId: string): string | undefined => {
-      const parent = domainMetaById.get(domId)?.parent;
-      return parent && parent !== domId ? parent : undefined;
-    },
-    [domainMetaById],
-  );
-
-  const getDomainAncestors = useCallback(
-    (domId: string): string[] => {
-      const chain: string[] = [];
-      const seen = new Set<string>();
-      let curr: string | undefined = domId;
-      while (curr && !seen.has(curr)) {
-        seen.add(curr);
-        chain.push(curr);
-        curr = getDomainParent(curr);
-      }
-      return chain;
-    },
-    [getDomainParent],
-  );
-
-  const getDomainLabel = useCallback(
-    (domId: string): string => domainMetaById.get(domId)?.name ?? formatDomainLabel(domId),
-    [domainMetaById],
-  );
-
-  const allDomainIds = useMemo(() => {
-    const set = new Set<string>();
-    for (const sys of systems) {
-      for (const anc of getDomainAncestors(sys.system.domain ?? "domain:general")) {
-        set.add(anc);
-      }
-    }
-    return [...set];
-  }, [systems, getDomainAncestors]);
-
   // Prune stale domain IDs on workspace change
   useEffect(() => {
     const validDomains = new Set(allDomainIds);
@@ -532,6 +633,33 @@ export function SystemMapCanvas({
       });
     }
   }, [expandedSystems, systems, getDomainAncestors]);
+
+  // When user chooses "Full" detail level, expand all service groups as soon as system components finish loading
+  useEffect(() => {
+    if (!pendingExpandAllUnitsRef.current) return;
+    const loadedUnitIds: string[] = [];
+    let anyPending = false;
+    for (const s of systems) {
+      if (!expandedSystems.has(s.id) && focusedSystemId !== s.id) continue;
+      if (s.components.length === 0 && systemChildCount(s) > 0) {
+        anyPending = true;
+        continue;
+      }
+      if (s.components.length > 0) {
+        const g = computeSystemGrouping(s, edges, { hideLibraries });
+        for (const u of g.units) loadedUnitIds.push(u.id);
+      }
+    }
+    if (loadedUnitIds.length > 0) {
+      setExpandedUnits((prev) => {
+        if (loadedUnitIds.every((id) => prev.has(id))) return prev;
+        return new Set([...prev, ...loadedUnitIds]);
+      });
+    }
+    if (!anyPending) {
+      pendingExpandAllUnitsRef.current = false;
+    }
+  }, [systems, expandedSystems, focusedSystemId, edges, hideLibraries]);
 
   const toggleUnit = (unitId: string) => {
     pendingAnchorRef.current = {
@@ -594,22 +722,108 @@ export function SystemMapCanvas({
     return set;
   }, [edges]);
 
-  // When a single system is focused, determine its direct cross-system & external neighbors
-  const focusedNeighborIds = useMemo(() => {
-    if (!focusedSystemId) return null;
-    const neighbors = new Set<string>([focusedSystemId]);
-    for (const e of edges) {
-      if (e.from_system === focusedSystemId) {
-        if (e.to_system) neighbors.add(e.to_system);
-        if (e.to.startsWith("external:")) neighbors.add(e.to);
+  // Helper: check whether a domain (or any ancestor) is marked as a sister/other-org domain
+  const isOtherOrgDomain = useCallback(
+    (domId: string): boolean => {
+      const domById = new Map((domains ?? []).map((d) => [d.id, d]));
+      for (const anc of getDomainAncestors(domId)) {
+        if (domById.get(anc)?.org_scope === "other_org") return true;
       }
-      if (e.to_system === focusedSystemId) {
-        if (e.from_system) neighbors.add(e.from_system);
-        if (e.from.startsWith("external:")) neighbors.add(e.from);
+      return false;
+    },
+    [domains, getDomainAncestors],
+  );
+
+  // Single-system third-party externals belong inside their owning system (e.g. banks under Finance, tax providers under Tax).
+  // Multi-system third-party externals whose callers all live within one domain (or sub-domain) belong inside that lowest common ancestor domain (e.g. Google Places under Learn, Shop & Retail).
+  // Truly cross-domain externals stay at the top-level external layer.
+  const exclusiveExternals = useMemo(() => {
+    const entityToSys = new Map<string, string>();
+    const sysDomainById = new Map<string, string>();
+    for (const sys of systems) {
+      entityToSys.set(sys.id, sys.id);
+      if (sys.system.domain) sysDomainById.set(sys.id, sys.system.domain);
+      for (const c of sys.components) entityToSys.set(c.id, sys.id);
+      for (const s of sys.stores) entityToSys.set(s.id, sys.id);
+      for (const t of sys.topics) entityToSys.set(t.id, sys.id);
+    }
+    const callersByExt = new Map<string, Set<string>>();
+    for (const e of edges) {
+      if (e.to.startsWith("external:")) {
+        const sysId = entityToSys.get(e.from);
+        if (sysId) {
+          let set = callersByExt.get(e.to);
+          if (!set) {
+            set = new Set();
+            callersByExt.set(e.to, set);
+          }
+          set.add(sysId);
+        }
+      }
+      if (e.from.startsWith("external:")) {
+        const sysId = entityToSys.get(e.to);
+        if (sysId) {
+          let set = callersByExt.get(e.from);
+          if (!set) {
+            set = new Set();
+            callersByExt.set(e.from, set);
+          }
+          set.add(sysId);
+        }
       }
     }
-    return neighbors;
-  }, [focusedSystemId, edges]);
+    const ownerByExternal = new Map<string, string>();
+    const bySystem = new Map<string, MapExternal[]>();
+    const ownerDomainByExternal = new Map<string, string>();
+    const byDomain = new Map<string, MapExternal[]>();
+    for (const ext of externals) {
+      if (ext.external.boundary !== "third_party") continue;
+      const callers = callersByExt.get(ext.id);
+      if (!callers || callers.size === 0) continue;
+      if (callers.size === 1) {
+        const [ownerSysId] = callers;
+        if (ownerSysId) {
+          ownerByExternal.set(ext.id, ownerSysId);
+          let list = bySystem.get(ownerSysId);
+          if (!list) {
+            list = [];
+            bySystem.set(ownerSysId, list);
+          }
+          list.push(ext);
+        }
+      } else {
+        const callerList = [...callers];
+        const chains: string[][] = [];
+        let allHaveExplicitDomain = true;
+        for (const sysId of callerList) {
+          const domId = sysDomainById.get(sysId);
+          if (!domId || domId === "domain:general") {
+            allHaveExplicitDomain = false;
+            break;
+          }
+          chains.push([...getDomainAncestors(domId)].reverse());
+        }
+        if (allHaveExplicitDomain && chains.length > 0) {
+          let lca: string | null = null;
+          for (let i = 0; ; i++) {
+            const candidate = chains[0]![i];
+            if (!candidate || !chains.every((c) => c[i] === candidate)) break;
+            lca = candidate;
+          }
+          if (lca) {
+            ownerDomainByExternal.set(ext.id, lca);
+            let list = byDomain.get(lca);
+            if (!list) {
+              list = [];
+              byDomain.set(lca, list);
+            }
+            list.push(ext);
+          }
+        }
+      }
+    }
+    return { ownerByExternal, bySystem, ownerDomainByExternal, byDomain };
+  }, [systems, externals, edges, getDomainAncestors]);
 
   const visibleModel = useMemo(() => {
     const metaById = new Map<string, GraphNodeMeta>();
@@ -618,17 +832,40 @@ export function SystemMapCanvas({
     const elkChildren: Array<Record<string, unknown>> = [];
     let hiddenSupportCount = 0;
 
-    const scopedSystems = focusedNeighborIds
-      ? systems.filter((s) => focusedNeighborIds.has(s.id))
+    const isDomainFocus = focusScope?.kind === "domain";
+    const isSystemFocus = focusScope?.kind === "system";
+    const isUnitFocus = focusScope?.kind === "unit";
+
+    const scopedSystems = focusScope
+      ? systems.filter((s) => focusScope.visibleSystemIds.has(s.id))
       : systems;
 
-    const hasExplicitDomain = scopedSystems.some((s) => Boolean(s.system.domain));
-    const distinctDirectDomains = new Set(scopedSystems.map((s) => s.system.domain ?? "domain:general"));
+    const domainContainerSystems = isDomainFocus
+      ? scopedSystems.filter((s) => focusScope.ownedSystemIds.has(s.id))
+      : scopedSystems;
+
+    const hasExplicitDomain = domainContainerSystems.some((s) => Boolean(s.system.domain));
+    const distinctDirectDomains = new Set(domainContainerSystems.map((s) => s.system.domain ?? "domain:general"));
     const activeDomainIds = new Set<string>();
-    for (const domId of distinctDirectDomains) {
-      for (const anc of getDomainAncestors(domId)) activeDomainIds.add(anc);
+    if (isDomainFocus) {
+      activeDomainIds.add(focusScope.id);
+      for (const domId of distinctDirectDomains) {
+        for (const anc of getDomainAncestors(domId)) {
+          if (focusScope.focusedDomainIds.has(anc)) activeDomainIds.add(anc);
+        }
+      }
+      // Also include declared sub-domains under the focused domain even if empty
+      for (const d of domains ?? []) {
+        if (focusScope.focusedDomainIds.has(d.id) && d.parent && focusScope.focusedDomainIds.has(d.parent)) {
+          activeDomainIds.add(d.id);
+        }
+      }
+    } else if (!focusScope) {
+      for (const domId of distinctDirectDomains) {
+        for (const anc of getDomainAncestors(domId)) activeDomainIds.add(anc);
+      }
     }
-    const useDomainContainers = !focusedSystemId && (activeDomainIds.size > 1 || (activeDomainIds.size === 1 && hasExplicitDomain));
+    const useDomainContainers = isDomainFocus || (!focusScope && (activeDomainIds.size > 1 || (activeDomainIds.size === 1 && hasExplicitDomain)));
     const canCollapseDomains = useDomainContainers && activeDomainIds.size > 1;
     const domainChildrenMap = new Map<string, Array<Record<string, unknown>>>();
     const systemsByDomain = new Map<string, CanvasSystem[]>();
@@ -653,7 +890,7 @@ export function SystemMapCanvas({
       }
       for (const domId of orderedActiveDomains) {
         const parent = getDomainParent(domId);
-        if (parent && activeDomainIds.has(parent)) {
+        if (parent && activeDomainIds.has(parent) && (!isDomainFocus || domId !== focusScope.id)) {
           let list = childDomainsByParent.get(parent);
           if (!list) {
             list = [];
@@ -664,7 +901,7 @@ export function SystemMapCanvas({
           rootDomainIds.push(domId);
         }
       }
-      for (const sys of scopedSystems) {
+      for (const sys of domainContainerSystems) {
         const domId = sys.system.domain ?? "domain:general";
         let list = systemsByDomain.get(domId);
         if (!list) {
@@ -678,32 +915,66 @@ export function SystemMapCanvas({
     const collapsedAncestorOf = (domId: string): string | null => {
       if (!canCollapseDomains) return null;
       const chain = getDomainAncestors(domId);
-      // Walk outermost -> innermost so the highest collapsed ancestor captures all descendants
+      // Walk outermost -> innermost so the highest collapsed ancestor captures all descendants.
+      // When focusing a domain, never collapse the focused domain itself (or anything above it).
       for (let i = chain.length - 1; i >= 0; i--) {
         const anc = chain[i]!;
+        if (isDomainFocus && !activeDomainIds.has(anc)) continue;
+        if (isDomainFocus && anc === focusScope.id) continue;
         if (!expandedDomains.has(anc)) return anc;
       }
       return null;
     };
 
+    const isExtVisible = (ext: MapExternal) => {
+      if (ext.external.boundary !== "third_party") return showInternalEdges;
+      return ext.external.role === "infrastructure" ? showInfraExternals : showBusinessExternals;
+    };
+
     for (const sys of scopedSystems) {
+      const isOwnedInDomainFocus = isDomainFocus && focusScope.ownedSystemIds.has(sys.id);
+      const isNeighborInFocus = Boolean(focusScope && !focusScope.ownedSystemIds.has(sys.id));
       const domId = sys.system.domain ?? "domain:general";
-      const collapsedDomId = collapsedAncestorOf(domId);
+
+      const sysExclusiveExts = (exclusiveExternals.bySystem.get(sys.id) ?? []).filter(isExtVisible);
+
+      // In domain focus, keep neighbor domains collapsed instead of exploding them into individual systems
+      if (isDomainFocus && isNeighborInFocus) {
+        const rolledNeighborDom = focusScope.neighborDomainBySystem?.get(sys.id);
+        if (rolledNeighborDom) {
+          compToVisible.set(sys.id, rolledNeighborDom);
+          for (const c of sys.components) compToVisible.set(c.id, rolledNeighborDom);
+          for (const s of sys.stores) compToVisible.set(s.id, rolledNeighborDom);
+          for (const t of sys.topics) compToVisible.set(t.id, rolledNeighborDom);
+          for (const ex of sysExclusiveExts) compToVisible.set(ex.id, rolledNeighborDom);
+          continue;
+        }
+      }
+
+      const inDomainContainer = useDomainContainers && (!isDomainFocus || isOwnedInDomainFocus);
+      const collapsedDomId = inDomainContainer ? collapsedAncestorOf(domId) : null;
       if (collapsedDomId) {
         // Domain (or an ancestor cluster domain) is collapsed: roll all systems & their internals up to it
         compToVisible.set(sys.id, collapsedDomId);
         for (const c of sys.components) compToVisible.set(c.id, collapsedDomId);
         for (const s of sys.stores) compToVisible.set(s.id, collapsedDomId);
         for (const t of sys.topics) compToVisible.set(t.id, collapsedDomId);
+        for (const ex of sysExclusiveExts) compToVisible.set(ex.id, collapsedDomId);
         continue;
       }
 
       const { components: componentCount, stores: storeCount, topics: topicCount } = systemCounts(sys);
-      const hasChildren = componentCount + storeCount + topicCount > 0;
-      const hasLoadedChildren = sys.components.length + sys.stores.length + sys.topics.length > 0;
-      const isExpanded = hasLoadedChildren && (focusedSystemId === sys.id || (!focusedSystemId && expandedSystems.has(sys.id)));
+      const hasChildren = componentCount + storeCount + topicCount + sysExclusiveExts.length > 0;
+      const hasLoadedChildren = sys.components.length + sys.stores.length + sys.topics.length + sysExclusiveExts.length > 0;
+      const isFocusedUnitOwner = isUnitFocus && focusScope.unitOwnerSystemId === sys.id;
+      const isExpanded =
+        hasLoadedChildren &&
+        (isFocusedUnitOwner ||
+          (isSystemFocus && focusScope.id === sys.id) ||
+          ((!focusScope || isOwnedInDomainFocus) && expandedSystems.has(sys.id)));
       const dataCount = storeCount + topicCount;
       const sysDiff = diffByEntity?.get(sys.id);
+      const otherOrgSys = isOtherOrgDomain(domId);
 
       metaById.set(sys.id, {
         id: sys.id,
@@ -711,12 +982,15 @@ export function SystemMapCanvas({
         title: sys.system.name,
         subtitle: sys.system.purpose,
         mapped: sys.system.mapped,
-        badge: sys.system.mapped ? sys.system.domain?.replace(/^domain:/, "") : "unmapped stub",
+        badge: sys.system.mapped ? sys.system.domain?.replace(/^domain:/, "") : "unscanned",
         countText: sys.system.mapped
-          ? `${plural(componentCount, "component")}${dataCount > 0 ? ` · ${dataCount} data` : ""}`
-          : "consumer-observed",
-        expandable: hasChildren,
+          ? `${plural(componentCount, "component")}${dataCount > 0 ? ` · ${dataCount} data` : ""}${sysExclusiveExts.length > 0 ? ` · ${sysExclusiveExts.length} ext` : ""}`
+          : otherOrgSys
+            ? "unscanned · other org"
+            : "unscanned · org system",
+        expandable: hasChildren && !isNeighborInFocus && !isFocusedUnitOwner,
         expanded: isExpanded,
+        focusable: hasChildren || isNeighborInFocus,
         diffKind: sysDiff,
       });
 
@@ -725,14 +999,14 @@ export function SystemMapCanvas({
         for (const c of sys.components) compToVisible.set(c.id, sys.id);
         for (const s of sys.stores) compToVisible.set(s.id, sys.id);
         for (const t of sys.topics) compToVisible.set(t.id, sys.id);
+        for (const ex of sysExclusiveExts) compToVisible.set(ex.id, sys.id);
         const sysNode = {
           id: sys.id,
           width: 252,
           height: 118,
-          layoutOptions: useDomainContainers ? undefined : { "elk.partitioning.partition": focusedSystemId ? "1" : "0" },
+          layoutOptions: useDomainContainers ? undefined : { "elk.partitioning.partition": focusScope ? "1" : "0" },
         };
-        if (useDomainContainers) {
-          const domId = sys.system.domain ?? "domain:general";
+        if (inDomainContainer) {
           let list = domainChildrenMap.get(domId);
           if (!list) {
             list = [];
@@ -804,13 +1078,17 @@ export function SystemMapCanvas({
           return { meta, width: docked.length > 0 ? 252 : 236, height };
         };
 
-        const grouping = compactInfra ? computeSystemGrouping(sys, edges, { hideLibraries }) : null;
+        const unitFilter = isFocusedUnitOwner ? focusScope.unitVisibleInternalIds : undefined;
+        const grouping = (compactInfra || isFocusedUnitOwner) ? computeSystemGrouping(sys, edges, { hideLibraries }) : null;
         const compById = new Map(sys.components.map((c) => [c.id, c]));
 
         if (grouping) {
           // 1. Conceptual service units (explicit `group` or deterministic listener+DB+reader)
           for (const unit of grouping.units) {
-            const isUnitExpanded = expandedUnits.has(unit.id);
+            if (unitFilter && !unitFilter.has(unit.id)) continue;
+            const isThisUnitFocused = isFocusedUnitOwner && focusScope.id === unit.id;
+            const isNeighborUnit = Boolean(unitFilter && !isThisUnitFocused);
+            const isUnitExpanded = isThisUnitFocused || (!isNeighborUnit && expandedUnits.has(unit.id));
             const members = unit.componentIds
               .map((cid) => compById.get(cid))
               .filter((c): c is NonNullable<typeof c> => Boolean(c));
@@ -849,8 +1127,9 @@ export function SystemMapCanvas({
                   unit.reason === "shared_store"
                     ? "grouped via shared store"
                     : "service group",
-                expandable: true,
+                expandable: !isNeighborUnit,
                 expanded: false,
+                focusable: true,
                 isUnit: true,
                 docked: allDocked.length > 0 ? allDocked : undefined,
               });
@@ -883,8 +1162,9 @@ export function SystemMapCanvas({
                 title: unit.name,
                 subtitle: memberNames,
                 badge: plural(members.length, "repo"),
-                expandable: true,
+                expandable: !isThisUnitFocused,
                 expanded: true,
+                focusable: true,
                 isUnit: true,
                 docked: unit.docked.length > 0 ? unit.docked : undefined,
               });
@@ -907,6 +1187,7 @@ export function SystemMapCanvas({
           for (const c of sys.components) {
             if (grouping.unitByComponent.has(c.id)) continue;
             if (grouping.dockedLibraryIds.has(c.id)) continue;
+            if (unitFilter && !unitFilter.has(c.id)) continue;
             const docked = grouping.dockedByComponent.get(c.id) ?? [];
             // Tuck away zero-edge supporting modules (GitOps, docs, templates, observability, SDKs) unless toggled on
             if (hideSupportModules && c.component.kind === "module" && docked.length === 0 && !connectedEntityIds.has(c.id)) {
@@ -950,6 +1231,7 @@ export function SystemMapCanvas({
 
         const visibleStores = grouping ? grouping.standaloneStores : sys.stores;
         for (const s of visibleStores) {
+          if (unitFilter && !unitFilter.has(s.id)) continue;
           compToVisible.set(s.id, s.id);
           const storeTableCount = "table_count" in s ? s.table_count : getStoreTables(spaceLikeForStores, s).length;
           metaById.set(s.id, {
@@ -970,6 +1252,7 @@ export function SystemMapCanvas({
 
         const visibleTopics = grouping ? grouping.standaloneTopics : sys.topics;
         for (const t of visibleTopics) {
+          if (unitFilter && !unitFilter.has(t.id)) continue;
           compToVisible.set(t.id, t.id);
           metaById.set(t.id, {
             id: t.id,
@@ -984,6 +1267,26 @@ export function SystemMapCanvas({
             width: 224,
             height: 108,
             layoutOptions: { "elk.partitioning.partition": "3" },
+          });
+        }
+
+        // Nest single-system third-party externals inside their owning system (e.g. banks under Finance, tax providers under Tax)
+        for (const ex of sysExclusiveExts) {
+          if (unitFilter && !focusScope?.visibleExternalIds.has(ex.id)) continue;
+          compToVisible.set(ex.id, ex.id);
+          metaById.set(ex.id, {
+            id: ex.id,
+            kind: "external",
+            externalBoundary: "third_party",
+            title: ex.external.name,
+            subtitle: ex.external.summary,
+            badge: ex.external.vendor || "3rd party",
+          });
+          innerChildren.push({
+            id: ex.id,
+            width: 220,
+            height: 104,
+            layoutOptions: { "elk.partitioning.partition": "4" },
           });
         }
         const expandedSysNode = {
@@ -1007,7 +1310,7 @@ export function SystemMapCanvas({
           },
           children: innerChildren,
         };
-        if (useDomainContainers) {
+        if (inDomainContainer) {
           let list = domainChildrenMap.get(domId);
           if (!list) {
             list = [];
@@ -1033,15 +1336,34 @@ export function SystemMapCanvas({
         return result;
       };
 
+      const descDomainExtsCache = new Map<string, MapExternal[]>();
+      const getDescendantDomainExts = (domId: string): MapExternal[] => {
+        const cached = descDomainExtsCache.get(domId);
+        if (cached) return cached;
+        const result: MapExternal[] = [
+          ...(exclusiveExternals.byDomain.get(domId) ?? []).filter(isExtVisible),
+        ];
+        for (const childDomId of childDomainsByParent.get(domId) ?? []) {
+          result.push(...getDescendantDomainExts(childDomId));
+        }
+        descDomainExtsCache.set(domId, result);
+        return result;
+      };
+
       const buildDomainNode = (domId: string, depth: number): Record<string, unknown> => {
         const childDomIds = childDomainsByParent.get(domId) ?? [];
         const directSysNodes = domainChildrenMap.get(domId) ?? [];
         const descSystems = getDescendantSystems(domId);
-        const isDomExpanded = !canCollapseDomains || expandedDomains.has(domId);
+        const domExclusiveExts = (exclusiveExternals.byDomain.get(domId) ?? []).filter(
+          (ex) => isExtVisible(ex) && (!isDomainFocus || focusScope.visibleExternalIds.has(ex.id)),
+        );
+        const isDomFocused = isDomainFocus && domId === focusScope.id;
+        const isDomExpanded = isDomFocused || !canCollapseDomains || expandedDomains.has(domId);
 
         if (!isDomExpanded) {
           compToVisible.set(domId, domId);
           for (const childDomId of childDomIds) compToVisible.set(childDomId, domId);
+          for (const ex of getDescendantDomainExts(domId)) compToVisible.set(ex.id, domId);
           const totalComps = descSystems.reduce((sum, s) => sum + systemCounts(s).components, 0);
           const previewItems = childDomIds.length > 0
             ? childDomIds.map((cid) => getDomainLabel(cid))
@@ -1053,16 +1375,27 @@ export function SystemMapCanvas({
           countParts.push(plural(descSystems.length, "system"));
           if (totalComps > 0) countParts.push(plural(totalComps, "component"));
 
+          const otherOrg = isOtherOrgDomain(domId);
           metaById.set(domId, {
             id: domId,
             kind: "domain",
             title: getDomainLabel(domId),
             subtitle: `${previewNames.join(" · ")}${more}`,
             countText: countParts.join(" · "),
-            badge: depth === 0 && childDomIds.length > 0 ? "domain" : depth > 0 ? "sub-domain" : undefined,
+            badge: otherOrg
+              ? depth > 0
+                ? "other org · sub-domain"
+                : "other org"
+              : depth === 0 && childDomIds.length > 0
+                ? "domain"
+                : depth > 0
+                  ? "sub-domain"
+                  : undefined,
             expandable: true,
             expanded: false,
+            focusable: true,
             isDomain: true,
+            isOtherOrg: otherOrg,
             domainDepth: depth,
           });
           return {
@@ -1073,22 +1406,44 @@ export function SystemMapCanvas({
         }
 
         compToVisible.set(domId, domId);
+        const domExtNodes: Array<Record<string, unknown>> = [];
+        for (const ex of domExclusiveExts) {
+          compToVisible.set(ex.id, ex.id);
+          metaById.set(ex.id, {
+            id: ex.id,
+            kind: "external",
+            externalBoundary: "third_party",
+            title: ex.external.name,
+            subtitle: ex.external.summary,
+            badge: ex.external.vendor || "3rd party",
+          });
+          domExtNodes.push({
+            id: ex.id,
+            width: 220,
+            height: 104,
+          });
+        }
         const nestedChildren: Array<Record<string, unknown>> = [
           ...childDomIds.map((cid) => buildDomainNode(cid, depth + 1)),
           ...directSysNodes,
+          ...domExtNodes,
         ];
         const subParts: string[] = [];
         if (childDomIds.length > 0) subParts.push(plural(childDomIds.length, "sub-domain"));
         subParts.push(plural(descSystems.length, "system"));
 
+        const otherOrg = isOtherOrgDomain(domId);
         metaById.set(domId, {
           id: domId,
           kind: "domain",
           title: getDomainLabel(domId),
           subtitle: subParts.join(" · "),
-          expandable: canCollapseDomains,
+          badge: otherOrg ? "other org" : undefined,
+          expandable: canCollapseDomains && !isDomFocused,
           expanded: true,
+          focusable: true,
           isDomain: true,
+          isOtherOrg: otherOrg,
           domainDepth: depth,
         });
         return {
@@ -1112,23 +1467,115 @@ export function SystemMapCanvas({
       for (const rootDomId of rootDomainIds) {
         elkChildren.push(buildDomainNode(rootDomId, 0));
       }
+
+      // In domain focus, render connected neighbor domains as collapsed domain cards
+      if (isDomainFocus && focusScope.neighborDomainIds && focusScope.neighborDomainIds.size > 0) {
+        const orderedNeighbors: string[] = [];
+        const seenNbr = new Set<string>();
+        for (const d of domains ?? []) {
+          if (focusScope.neighborDomainIds.has(d.id) && !seenNbr.has(d.id)) {
+            seenNbr.add(d.id);
+            orderedNeighbors.push(d.id);
+          }
+        }
+        for (const id of focusScope.neighborDomainIds) {
+          if (!seenNbr.has(id)) {
+            seenNbr.add(id);
+            orderedNeighbors.push(id);
+          }
+        }
+
+        for (const nbrDomId of orderedNeighbors) {
+          compToVisible.set(nbrDomId, nbrDomId);
+          for (const [extDomId, exts] of exclusiveExternals.byDomain.entries()) {
+            if (getDomainAncestors(extDomId).includes(nbrDomId)) {
+              for (const ex of exts) {
+                if (isExtVisible(ex)) compToVisible.set(ex.id, nbrDomId);
+              }
+            }
+          }
+          const nbrChildDoms = (domains ?? []).filter((d) => d.parent === nbrDomId).map((d) => d.id);
+          const nbrSystems = systems.filter((s) => {
+            const chain = getDomainAncestors(s.system.domain ?? "domain:general");
+            return chain.includes(nbrDomId);
+          });
+          const totalComps = nbrSystems.reduce((sum, s) => sum + systemCounts(s).components, 0);
+          const previewItems = nbrChildDoms.length > 0
+            ? nbrChildDoms.map((cid) => getDomainLabel(cid))
+            : nbrSystems.map((s) => s.system.name);
+          const previewNames = previewItems.slice(0, 3);
+          const more = previewItems.length > 3 ? ` +${previewItems.length - 3}` : "";
+          const countParts: string[] = [];
+          if (nbrChildDoms.length > 0) countParts.push(plural(nbrChildDoms.length, "sub-domain"));
+          countParts.push(plural(nbrSystems.length, "system"));
+          if (totalComps > 0) countParts.push(plural(totalComps, "component"));
+          const isSubDom = Boolean(getDomainParent(nbrDomId));
+          const otherOrg = isOtherOrgDomain(nbrDomId);
+
+          metaById.set(nbrDomId, {
+            id: nbrDomId,
+            kind: "domain",
+            title: getDomainLabel(nbrDomId),
+            subtitle: `${previewNames.join(" · ")}${more}`,
+            countText: countParts.join(" · "),
+            badge: otherOrg
+              ? isSubDom
+                ? "other org · sub-domain"
+                : "other org"
+              : isSubDom
+                ? "sub-domain"
+                : nbrChildDoms.length > 0
+                  ? "domain"
+                  : undefined,
+            expandable: false,
+            expanded: false,
+            focusable: true,
+            isDomain: true,
+            isOtherOrg: otherOrg,
+            domainDepth: isSubDom ? 1 : 0,
+          });
+          elkChildren.push({
+            id: nbrDomId,
+            width: !isSubDom && nbrChildDoms.length > 0 ? 292 : 268,
+            height: 126,
+          });
+        }
+      }
     }
 
-    // Externals: in Focus mode show only directly connected externals; in Landscape show only when toggled on
-    const visibleExternals = focusedNeighborIds
-      ? externals.filter((ext) => focusedNeighborIds.has(ext.id))
-      : showExternals
-        ? externals
-        : [];
+    // Top-level externals: exclude single-system externals already nested inside or rolled into their owning system.
+    // Infrastructure externals (feature flags, token providers, observability, cloud plumbing) are hidden unless showInfraExternals is on.
+    const isExtAllowed = (ext: MapExternal) => {
+      if (ext.external.boundary !== "third_party") return showInternalEdges;
+      return ext.external.role === "infrastructure" ? showInfraExternals : showBusinessExternals;
+    };
+    const topLevelExternals = externals.filter((ext) => !compToVisible.has(ext.id));
+    const visibleExternals = isDomainFocus
+      ? topLevelExternals.filter((ext) => focusScope.visibleExternalIds.has(ext.id) && isExtAllowed(ext))
+      : focusScope
+        ? topLevelExternals.filter((ext) => focusScope.visibleExternalIds.has(ext.id) && isExtAllowed(ext))
+        : topLevelExternals.filter(isExtAllowed);
 
     for (const ext of visibleExternals) {
+      const boundary = ext.external.boundary ?? "unclassified";
+      const badge =
+        boundary === "third_party"
+          ? ext.external.vendor || "3rd party"
+          : boundary === "internal_unmapped"
+            ? ext.external.access === "no_access"
+              ? "no access"
+              : ext.external.access === "out_of_scope"
+                ? "out of scope"
+                : "unscanned"
+            : "unclassified";
       compToVisible.set(ext.id, ext.id);
       metaById.set(ext.id, {
         id: ext.id,
         kind: "external",
+        externalBoundary: boundary,
         title: ext.external.name,
         subtitle: ext.external.summary,
-        badge: "3rd party",
+        badge,
       });
       elkChildren.push({
         id: ext.id,
@@ -1172,72 +1619,29 @@ export function SystemMapCanvas({
       });
     }
 
-    // Deduplicate visible edges and track rolled-up counts (for collapsed system edges)
-    const edgeByKey = new Map<string, { src: string; dst: string; kind: string; label?: string; count: number }>();
-    for (const e of edges) {
-      const layer = edgeLayerOf(e.kind);
-      if (layer && hiddenEdgeLayers.has(layer)) continue;
-      // When a module is docked as a library chip, don't fallback to system-level self-loops or dangling edges
-      if (e.kind === "depends" && !compToVisible.has(e.to)) continue;
-      const src = compToVisible.get(e.from) ?? compToVisible.get(e.from_system);
-      const dst = compToVisible.get(e.to) ?? (e.to_system ? compToVisible.get(e.to_system) : undefined);
-      if (!src || !dst || src === dst) continue;
-      const key = `${src}|${dst}|${e.kind}`;
-      const existing = edgeByKey.get(key);
-      if (existing) {
-        existing.count += e.count ?? 1;
-      } else {
-        edgeByKey.set(key, { src, dst, kind: e.kind, label: e.label ?? e.kind, count: e.count ?? 1 });
-      }
-    }
+    const { visibleEdges, layerCounts, bundledPairCount, selectivelyExpandedPairCount } = buildVisibleEdges({
+      edges,
+      compToVisible,
+      hiddenEdgeLayers,
+      directDepsOnly,
+      connectionMode,
+      expandedEdgePairs,
+    });
 
-    // Optional transitive reduction for `depends` edges to cut dependency spaghetti
-    let mergedEdges = [...edgeByKey.values()];
-    if (directDepsOnly) {
-      const depAdj = new Map<string, Set<string>>();
-      for (const e of mergedEdges) {
-        if (e.kind !== "depends") continue;
-        let s = depAdj.get(e.src);
-        if (!s) {
-          s = new Set();
-          depAdj.set(e.src, s);
-        }
-        s.add(e.dst);
-      }
-      const isReachableViaOther = (start: string, target: string): boolean => {
-        const direct = depAdj.get(start);
-        if (!direct) return false;
-        const queue: string[] = [];
-        const visited = new Set<string>([start]);
-        for (const next of direct) {
-          if (next === target) continue;
-          visited.add(next);
-          queue.push(next);
-        }
-        while (queue.length > 0) {
-          const cur = queue.shift()!;
-          const nbrs = depAdj.get(cur);
-          if (!nbrs) continue;
-          for (const n of nbrs) {
-            if (n === target) return true;
-            if (!visited.has(n)) {
-              visited.add(n);
-              queue.push(n);
-            }
-          }
-        }
-        return false;
-      };
-      mergedEdges = mergedEdges.filter((e) => e.kind !== "depends" || !isReachableViaOther(e.src, e.dst));
-    }
-
-    const elkEdges = mergedEdges.map((e, i) => ({
-      id: `e_${i}`,
+    const elkEdges = visibleEdges.map((e) => ({
+      id: e.id,
       sources: [e.src],
       targets: [e.dst],
       kind: e.kind,
       label: e.label,
       count: e.count,
+      pairKey: e.pairKey,
+      isBundle: e.isBundle,
+      bidirectional: e.bidirectional,
+      kinds: e.kinds,
+      subEdgeCount: e.subEdgeCount,
+      canExpand: e.canExpand,
+      canCollapse: e.canCollapse,
     }));
 
     for (const [nodeId, meta] of metaById) {
@@ -1250,8 +1654,19 @@ export function SystemMapCanvas({
       }
     }
 
-    return { metaById, compToVisible, dockedOwnerById, elkChildren, elkEdges, hiddenSupportCount, useDomainContainers };
-  }, [domains, systems, externals, unassignedStores, unassignedTopics, edges, expandedDomains, expandedSystems, expandedUnits, focusedSystemId, focusedNeighborIds, showExternals, hideSupportModules, connectedEntityIds, compactInfra, hideLibraries, hiddenEdgeLayers, diffByEntity, spaceLikeForStores, componentCodeInfo, incomingCountByComp, directDepsOnly, getDomainAncestors, getDomainParent, getDomainLabel]);
+    return {
+      metaById,
+      compToVisible,
+      dockedOwnerById,
+      elkChildren,
+      elkEdges,
+      hiddenSupportCount,
+      useDomainContainers,
+      layerCounts,
+      bundledPairCount,
+      selectivelyExpandedPairCount,
+    };
+  }, [domains, systems, externals, unassignedStores, unassignedTopics, edges, expandedDomains, expandedSystems, expandedUnits, focusScope, showInfraExternals, showBusinessExternals, showInternalEdges, hideSupportModules, connectedEntityIds, compactInfra, hideLibraries, hiddenEdgeLayers, connectionMode, expandedEdgePairs, diffByEntity, spaceLikeForStores, componentCodeInfo, incomingCountByComp, directDepsOnly, getDomainAncestors, getDomainParent, getDomainLabel, exclusiveExternals, isOtherOrgDomain]);
 
   useEffect(() => {
     let cancelled = false;
@@ -1334,6 +1749,13 @@ export function SystemMapCanvas({
             kind: em.kind,
             label: em.label,
             count: em.count,
+            pairKey: em.pairKey,
+            isBundle: em.isBundle,
+            bidirectional: em.bidirectional,
+            kinds: em.kinds,
+            subEdgeCount: em.subEdgeCount,
+            canExpand: em.canExpand,
+            canCollapse: em.canCollapse,
             points: pts,
           });
         }
@@ -1346,7 +1768,22 @@ export function SystemMapCanvas({
       const prevNodes = displayNodesRef.current;
       const prevById = new Map(prevNodes.map((n) => [n.id, n]));
       const anchorReq = pendingAnchorRef.current;
-      pendingAnchorRef.current = null;
+      const awaitingSystemFetch =
+        anchorReq?.mode === "expand" &&
+        expandedSystems.has(anchorReq.id) &&
+        (() => {
+          const s = systems.find((sys) => sys.id === anchorReq.id);
+          return Boolean(
+            s &&
+              systemChildCount(s) > 0 &&
+              s.components.length === 0 &&
+              s.stores.length === 0 &&
+              s.topics.length === 0,
+          );
+        })();
+      if (!awaitingSystemFetch) {
+        pendingAnchorRef.current = null;
+      }
 
       const prefersReduced =
         typeof window !== "undefined" &&
@@ -1400,7 +1837,7 @@ export function SystemMapCanvas({
       } else if (isInitialOrAutoFit && positioned.length > 0) {
         needsAutoFitRef.current = false;
         setFitSeq((s) => s + 1);
-      } else if (anchorReq) {
+      } else if (anchorReq && !awaitingSystemFetch) {
         const oldNode = prevById.get(anchorReq.id);
         const newNode = positioned.find((n) => n.id === anchorReq.id);
         if (oldNode && newNode) {
@@ -1528,8 +1965,12 @@ export function SystemMapCanvas({
   latestExpandedSystemsRef.current = expandedSystems;
   const latestExpandedUnitsRef = useRef(expandedUnits);
   latestExpandedUnitsRef.current = expandedUnits;
-  const latestShowExternalsRef = useRef(showExternals);
-  latestShowExternalsRef.current = showExternals;
+  const latestShowInfraExternalsRef = useRef(showInfraExternals);
+  latestShowInfraExternalsRef.current = showInfraExternals;
+  const latestShowBusinessExternalsRef = useRef(showBusinessExternals);
+  latestShowBusinessExternalsRef.current = showBusinessExternals;
+  const latestShowInternalEdgesRef = useRef(showInternalEdges);
+  latestShowInternalEdgesRef.current = showInternalEdges;
   const latestHideSupportRef = useRef(hideSupportModules);
   latestHideSupportRef.current = hideSupportModules;
 
@@ -1572,9 +2013,11 @@ export function SystemMapCanvas({
     );
     if (ownerSys) {
       const domId = ownerSys.system.domain ?? "domain:general";
-      if (!latestExpandedDomainsRef.current.has(domId)) {
+      const ancestors = getDomainAncestors(domId);
+      const toExpand = ancestors.filter((d) => !latestExpandedDomainsRef.current.has(d));
+      if (toExpand.length > 0) {
         needsReveal = true;
-        setExpandedDomains((curr) => (curr.has(domId) ? curr : new Set([...curr, domId])));
+        setExpandedDomains((curr) => new Set([...curr, ...toExpand]));
       }
       const isChildOfSystem = ownerSys.id !== selectedId;
       if (isChildOfSystem && !latestExpandedSystemsRef.current.has(ownerSys.id) && focusedSystemId !== ownerSys.id) {
@@ -1588,9 +2031,55 @@ export function SystemMapCanvas({
           setHideSupportModules(false);
         }
       }
-    } else if (externals.some((e) => e.id === selectedId) && !latestShowExternalsRef.current) {
-      needsReveal = true;
-      setShowExternals(true);
+    } else if (selectedId.startsWith("domain:")) {
+      const parentAncestors = getDomainAncestors(selectedId).filter((d) => d !== selectedId);
+      const toExpand = parentAncestors.filter((d) => !latestExpandedDomainsRef.current.has(d));
+      if (toExpand.length > 0) {
+        needsReveal = true;
+        setExpandedDomains((curr) => new Set([...curr, ...toExpand]));
+      }
+    } else {
+      const matchedExt = externals.find((e) => e.id === selectedId);
+      if (matchedExt) {
+        if (matchedExt.external.boundary === "third_party") {
+          if (matchedExt.external.role === "infrastructure" && !latestShowInfraExternalsRef.current) {
+            needsReveal = true;
+            setShowInfraExternals(true);
+          } else if (matchedExt.external.role !== "infrastructure" && !latestShowBusinessExternalsRef.current) {
+            needsReveal = true;
+            setShowBusinessExternals(true);
+          }
+        } else if (!latestShowInternalEdgesRef.current) {
+          needsReveal = true;
+          setShowInternalEdges(true);
+        }
+        const ownerSysId = exclusiveExternals.ownerByExternal.get(selectedId);
+        if (ownerSysId) {
+          const ownerSys = systems.find((s) => s.id === ownerSysId);
+          if (ownerSys) {
+            const ancestors = getDomainAncestors(ownerSys.system.domain ?? "domain:general");
+            const missingDomains = ancestors.filter((d) => !latestExpandedDomainsRef.current.has(d));
+            if (missingDomains.length > 0) {
+              needsReveal = true;
+              setExpandedDomains((curr) => new Set([...curr, ...missingDomains]));
+            }
+            if (!latestExpandedSystemsRef.current.has(ownerSysId) && onToggleExpand) {
+              needsReveal = true;
+              onToggleExpand(ownerSysId);
+            }
+          }
+        } else {
+          const ownerDomId = exclusiveExternals.ownerDomainByExternal.get(selectedId);
+          if (ownerDomId) {
+            const ancestors = getDomainAncestors(ownerDomId);
+            const missingDomains = ancestors.filter((d) => !latestExpandedDomainsRef.current.has(d));
+            if (missingDomains.length > 0) {
+              needsReveal = true;
+              setExpandedDomains((curr) => new Set([...curr, ...missingDomains]));
+            }
+          }
+        }
+      }
     }
 
     const resolvedId = visibleModel.dockedOwnerById.get(selectedId) ?? visibleModel.compToVisible.get(selectedId) ?? selectedId;
@@ -1618,7 +2107,7 @@ export function SystemMapCanvas({
     } else {
       pendingFocusIdRef.current = selectedId;
     }
-  }, [selectedId, systems, externals, focusedSystemId, nextFocusSeq, onToggleExpand, triggerHighlight]);
+  }, [selectedId, systems, externals, focusedSystemId, nextFocusSeq, onToggleExpand, triggerHighlight, getDomainAncestors]);
 
   const egoSet = useMemo(() => {
     if (!isolateEgo || !effectiveSelectedId || effectiveSelectedId.startsWith("edge:")) return null;
@@ -1650,9 +2139,11 @@ export function SystemMapCanvas({
     const countObstacles = [...nodeObstacles];
     return routedEdges.map((edge) => {
       const count = edge.count ?? 1;
+      const dotColors = edge.isBundle && edge.kinds.length > 1 ? uniqueKindDotColors(edge.kinds) : undefined;
+      const dotsExtraW = dotColors ? Math.min(4, dotColors.length) * 7 + 6 : 0;
       const countText = String(count);
-      const countSize = { width: Math.max(28, countText.length * 7 + 12), height: 18 };
-      const countPoint = count > 1 ? placeEdgeLabel(edge.points, countSize, countObstacles) : undefined;
+      const countSize = { width: Math.max(28, countText.length * 7 + 12 + dotsExtraW), height: 18 };
+      const countPoint = count > 1 || edge.isBundle ? placeEdgeLabel(edge.points, countSize, countObstacles) : undefined;
       const countLabel = countPoint && { ...countPoint, ...countSize, text: countText };
       if (countLabel) {
         countObstacles.push({
@@ -1664,11 +2155,23 @@ export function SystemMapCanvas({
       }
 
       // Hover spotlights a single edge, so its wider label only needs to avoid the nodes.
-      const inspectText = count > 1 ? `${count} · Inspect` : "Inspect";
-      const inspectSize = { width: Math.max(58, inspectText.length * 6.5 + 16), height: 20 };
+      const inspectText = edge.isBundle
+        ? `${edge.kinds.length > 1 ? `${edge.kinds.length} types` : `${count}×`} · 2× expand`
+        : count > 1
+          ? `${count} · Inspect`
+          : "Inspect";
+      const inspectSize = { width: Math.max(62, inspectText.length * 6.3 + 16), height: 20 };
       const inspectPoint = placeEdgeLabel(edge.points, inspectSize, nodeObstacles);
       const inspectLabel = inspectPoint && { ...inspectPoint, ...inspectSize, text: inspectText };
-      return { edge, edgeSelId: edgeSelectionId(edge), style: edgeColor(edge.kind), d: roundedPolylinePath(edge.points), countLabel, inspectLabel };
+      return {
+        edge,
+        edgeSelId: edgeSelectionId(edge),
+        style: edgeColor(edge.kind, edge.kinds),
+        dotColors,
+        d: roundedPolylinePath(edge.points),
+        countLabel,
+        inspectLabel,
+      };
     });
   }, [nodes, routedEdges]);
 
@@ -1714,101 +2217,6 @@ export function SystemMapCanvas({
     [selectedId, onSelect, onClearSelection],
   );
 
-  // Quick search across ALL entities (including inside collapsed domains & systems)
-  const normalizedQuery = searchQuery.trim().toLowerCase();
-  const allSearchMatches = useMemo(() => {
-    if (!normalizedQuery) return null;
-    const hits: Array<{ id: string; visibleId: string; domainId?: string; systemId?: string }> = [];
-    const seen = new Set<string>();
-    const matchesText = (...vals: Array<string | undefined>) =>
-      vals.some((v) => v && v.toLowerCase().includes(normalizedQuery));
-
-    const pushHit = (id: string, domainId?: string, systemId?: string) => {
-      if (seen.has(id)) return;
-      seen.add(id);
-      const visibleId = visibleModel.dockedOwnerById.get(id) ?? visibleModel.compToVisible.get(id) ?? id;
-      hits.push({ id, visibleId, domainId, systemId });
-    };
-
-    for (const domId of allDomainIds) {
-      const domMeta = domainMetaById.get(domId);
-      if (matchesText(getDomainLabel(domId), domId, domMeta?.purpose)) {
-        pushHit(domId, domMeta?.parent);
-      }
-    }
-    for (const sys of systems) {
-      const domId = sys.system.domain ?? "domain:general";
-      if (matchesText(sys.system.name, sys.id, sys.system.purpose)) {
-        pushHit(sys.id, domId);
-      }
-      for (const c of sys.components) {
-        if (matchesText(c.component.name, c.id, c.component.does, c.component.tech)) {
-          pushHit(c.id, domId, sys.id);
-        }
-      }
-      for (const s of sys.stores) {
-        if (matchesText(s.name, s.id, s.tech, s.notes)) {
-          pushHit(s.id, domId, sys.id);
-        }
-      }
-      for (const t of sys.topics) {
-        if (matchesText(t.name, t.id, t.tech)) {
-          pushHit(t.id, domId, sys.id);
-        }
-      }
-    }
-    for (const ext of externals) {
-      if (matchesText(ext.external.name, ext.id, ext.external.summary)) {
-        pushHit(ext.id);
-      }
-    }
-    for (const st of unassignedStores) {
-      if (matchesText(st.name, st.id, st.notes)) pushHit(st.id);
-    }
-    for (const top of unassignedTopics) {
-      if (matchesText(top.name, top.id, top.tech)) pushHit(top.id);
-    }
-    return hits;
-  }, [normalizedQuery, allDomainIds, domainMetaById, getDomainLabel, systems, externals, unassignedStores, unassignedTopics, visibleModel.compToVisible, visibleModel.dockedOwnerById]);
-
-  useEffect(() => {
-    setSearchMatchIdx(-1);
-  }, [normalizedQuery]);
-
-  const searchMatchIds = useMemo(() => {
-    if (!allSearchMatches) return null;
-    const visibleMatches = new Set<string>();
-    for (const h of allSearchMatches) {
-      visibleMatches.add(h.visibleId);
-    }
-    return visibleMatches;
-  }, [allSearchMatches]);
-
-  const jumpToSearchMatch = (delta = 1) => {
-    if (!allSearchMatches || allSearchMatches.length === 0) return;
-    const base = searchMatchIdx < 0 ? (delta >= 0 ? -1 : 0) : searchMatchIdx;
-    const idx = (base + delta + allSearchMatches.length) % allSearchMatches.length;
-    setSearchMatchIdx(idx);
-    const hit = allSearchMatches[idx]!;
-    if (hit.domainId) {
-      const toExpand = getDomainAncestors(hit.domainId);
-      if (toExpand.some((d) => !expandedDomains.has(d))) {
-        setExpandedDomains((prev) => new Set([...prev, ...toExpand]));
-      }
-    }
-    if (hit.systemId && !expandedSystems.has(hit.systemId) && focusedSystemId !== hit.systemId) {
-      onToggleExpand(hit.systemId);
-    }
-    onSelect(hit.id);
-    const existing = nodes.find((n) => n.id === hit.visibleId && (!hit.systemId || n.id === hit.id || visibleModel.dockedOwnerById.get(hit.id) === n.id));
-    if (existing) {
-      setFocusTarget({ x: existing.x, y: existing.y, width: existing.width, height: existing.height, animate: true, seq: nextFocusSeq() });
-      triggerHighlight(existing.id);
-    } else {
-      pendingFocusIdRef.current = hit.id;
-    }
-  };
-
   const minimapItems = useMemo<MinimapItem[]>(
     () =>
       nodes.map((n) => ({
@@ -1835,16 +2243,95 @@ export function SystemMapCanvas({
     [nodes],
   );
 
-  const hasCollapsibleDomains = !focusedSystemId && allDomainIds.length > 1;
-  const allDomainsExpanded = !hasCollapsibleDomains || expandedDomains.size >= allDomainIds.length;
-  const anyDomainExpanded = hasCollapsibleDomains && expandedDomains.size > 0;
+  const focusedSubDomainIds = useMemo(() => {
+    if (focusScope?.kind !== "domain") return [];
+    return [...focusScope.focusedDomainIds].filter((id) => id !== focusScope.id);
+  }, [focusScope]);
+
+  const orderedDomainOptions = useMemo(() => {
+    const hasExplicit = systems.some((s) => Boolean(s.system.domain)) || allDomainIds.length > 1;
+    if (!hasExplicit) return [];
+    const activeSet = new Set(allDomainIds);
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+    for (const d of domains ?? []) {
+      if (activeSet.has(d.id) && !seen.has(d.id)) {
+        seen.add(d.id);
+        ordered.push(d.id);
+      }
+    }
+    for (const id of allDomainIds) {
+      if (!seen.has(id)) {
+        seen.add(id);
+        ordered.push(id);
+      }
+    }
+    const childrenByParent = new Map<string, string[]>();
+    const roots: string[] = [];
+    for (const id of ordered) {
+      const parent = getDomainParent(id);
+      if (parent && activeSet.has(parent)) {
+        const list = childrenByParent.get(parent) ?? [];
+        list.push(id);
+        childrenByParent.set(parent, list);
+      } else {
+        roots.push(id);
+      }
+    }
+    const flat: Array<{ id: string; label: string; depth: number }> = [];
+    const visit = (id: string, depth: number) => {
+      flat.push({ id, label: getDomainLabel(id), depth });
+      for (const child of childrenByParent.get(id) ?? []) visit(child, depth + 1);
+    };
+    for (const r of roots) visit(r, 0);
+    return flat;
+  }, [allDomainIds, domains, systems, getDomainParent, getDomainLabel]);
+
+  const focusTrail = useMemo(() => {
+    if (!focusScope) return null;
+    const parents: Array<{ id: string; label: string }> = [];
+    const hasDomainCrumbs = orderedDomainOptions.length > 0;
+
+    if (focusScope.kind === "domain") {
+      const ancestors = getDomainAncestors(focusScope.id).slice(1).reverse();
+      for (const anc of ancestors) parents.push({ id: anc, label: getDomainLabel(anc) });
+      return { parents, current: getDomainLabel(focusScope.id) };
+    }
+
+    if (focusScope.kind === "system") {
+      const sys = systems.find((s) => s.id === focusScope.id);
+      if (sys && hasDomainCrumbs) {
+        const ancestors = getDomainAncestors(sys.system.domain ?? "domain:general").reverse();
+        for (const anc of ancestors) parents.push({ id: anc, label: getDomainLabel(anc) });
+      }
+      return { parents, current: sys?.system.name ?? focusScope.id };
+    }
+
+    // unit focus
+    const ownerSys = systems.find((s) => s.id === focusScope.unitOwnerSystemId);
+    if (ownerSys) {
+      if (hasDomainCrumbs) {
+        const ancestors = getDomainAncestors(ownerSys.system.domain ?? "domain:general").reverse();
+        for (const anc of ancestors) parents.push({ id: anc, label: getDomainLabel(anc) });
+      }
+      parents.push({ id: ownerSys.id, label: ownerSys.system.name });
+    }
+    const unitTitle = visibleModel.metaById.get(focusScope.id)?.title ?? focusScope.id.split(":").at(-1) ?? focusScope.id;
+    return { parents, current: unitTitle };
+  }, [focusScope, orderedDomainOptions, systems, getDomainAncestors, getDomainLabel, visibleModel.metaById]);
+
+  const hasCollapsibleDomains = !focusScope
+    ? allDomainIds.length > 1
+    : focusScope.kind === "domain" && focusedSubDomainIds.length > 0;
+  const collapsibleDomainIds = !focusScope ? allDomainIds : focusedSubDomainIds;
+  const allDomainsExpanded = !hasCollapsibleDomains || collapsibleDomainIds.every((id) => expandedDomains.has(id));
+  const anyDomainExpanded = hasCollapsibleDomains && collapsibleDomainIds.some((id) => expandedDomains.has(id));
   const expandableSystemsCount = systems.filter(s => systemChildCount(s) > 0).length;
   const allExpanded = allDomainsExpanded && expandableSystemsCount > 0 && expandedSystems.size >= expandableSystemsCount;
-  const anyExpandedNow = focusedSystemId !== null || expandedSystems.size > 0;
+  const anyExpandedNow = focusScope?.kind === "system" || focusScope?.kind === "unit" || expandedSystems.size > 0;
   const hasLibraries = systems.some((s) => s.components.some((c) => c.component.kind === "module"));
   const hasDependsEdges = edges.some((e) => e.kind === "depends");
   const hasUnresolvedEdges = edges.some((e) => e.kind === "unresolved_call");
-  const focusedSystem = focusedSystemId ? systems.find((s) => s.id === focusedSystemId) : null;
 
   return (
     <InteractiveViewport
@@ -1860,148 +2347,608 @@ export function SystemMapCanvas({
       onMouseLeave={handleCanvasMouseLeave}
       onPanOrZoom={handleCanvasMouseLeave}
       onZoomChange={handleZoomChange}
-      hint="Click any card to select & highlight relationships · Double-click containers to expand, leaves for full view · Two-finger pan · Pinch to zoom · Esc to deselect"
-      breadcrumb={
-        <div className="canvas-breadcrumb">
-          <button
-            type="button"
-            className={`crumb-btn ${!focusedSystem ? "current" : ""}`}
-            onClick={() => setFocusedSystemId(null)}
-            title="Show all systems"
-          >
-            <Layers size={12} /> All Systems ({systems.length})
-          </button>
-          {focusedSystem ? (
-            <>
-              <ChevronRight size={13} className="crumb-sep" />
-              <span className="crumb-current">{focusedSystem.system.name}</span>
-              <button
-                type="button"
-                className="crumb-exit"
-                onClick={() => setFocusedSystemId(null)}
-                title="Exit focus mode (Esc)"
-              >
-                <X size={11} /> Esc
-              </button>
-            </>
-          ) : (
-            systems.length > 1 && (
-              <>
-                <ChevronRight size={13} className="crumb-sep" />
-                <select
-                  className="crumb-select"
-                  value=""
-                  onChange={(e) => {
-                    if (e.target.value) setFocusedSystemId(e.target.value);
-                  }}
-                  aria-label="Focus a system"
-                >
-                  <option value="">Focus a system…</option>
-                  {systems.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.system.name} ({systemCounts(s).components})
-                    </option>
-                  ))}
-                </select>
-              </>
-            )
-          )}
-        </div>
-      }
-      toolbarExtra={
-        <>
-          <div className="canvas-search" data-no-pan>
-            <Search size={12} className="canvas-search-icon" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") jumpToSearchMatch(e.shiftKey ? -1 : 1);
-                if (e.key === "Escape") setSearchQuery("");
-              }}
-              placeholder="Find node…"
-              aria-label="Find node on canvas"
-            />
-            {searchQuery && (
-              <>
-                <span className="canvas-search-count" title="Press Enter for next match, Shift+Enter for previous">
-                  {allSearchMatches?.length ?? 0}
-                </span>
-                <button type="button" className="canvas-search-clear" onClick={() => setSearchQuery("")} title="Clear filter">
-                  <X size={11} />
-                </button>
-              </>
-            )}
-          </div>
+      hint="Click any card or line to inspect · Double-click containers or bundled lines to expand · Two-finger pan · Pinch to zoom · Esc to deselect"
+      breadcrumb={(() => {
+        const canSwitchScope = systems.length > 1 || orderedDomainOptions.length > 0;
+        const q = scopeQuery.trim().toLowerCase();
+        const qTokens = q ? q.split(/\s+/).filter(Boolean) : [];
 
-          {!focusedSystemId && (hasCollapsibleDomains || (expandableSystemsCount > 0 && (onExpandAll || anyExpandedNow) && onCollapseAll)) && (
-            <div className="pill-group">
-              {hasCollapsibleDomains && !allDomainsExpanded ? (
+        type ScopeRow = {
+          id: string;
+          kind: "domain" | "system" | "unit" | "component";
+          label: string;
+          depth: number;
+          subtitle?: string;
+          count?: number;
+          kindTag?: string;
+          hasChildren?: boolean;
+          isExpanded?: boolean;
+          ownerSystemId?: string;
+        };
+
+        const domainIdsInOrder = new Set(orderedDomainOptions.map((d) => d.id));
+        const systemsByDomain = new Map<string, CanvasSystem[]>();
+        const unassignedSystems: CanvasSystem[] = [];
+        for (const s of systems) {
+          const domId = s.system.domain ?? "domain:general";
+          if (domainIdsInOrder.has(domId)) {
+            const list = systemsByDomain.get(domId) ?? [];
+            list.push(s);
+            systemsByDomain.set(domId, list);
+          } else {
+            unassignedSystems.push(s);
+          }
+        }
+        for (const list of systemsByDomain.values()) {
+          list.sort((a, b) => a.system.name.localeCompare(b.system.name));
+        }
+        unassignedSystems.sort((a, b) => a.system.name.localeCompare(b.system.name));
+
+        const childDomainsByParent = new Map<string, string[]>();
+        const rootDomainIds: string[] = [];
+        for (const d of orderedDomainOptions) {
+          const parent = getDomainParent(d.id);
+          if (parent && domainIdsInOrder.has(parent)) {
+            const list = childDomainsByParent.get(parent) ?? [];
+            list.push(d.id);
+            childDomainsByParent.set(parent, list);
+          } else {
+            rootDomainIds.push(d.id);
+          }
+        }
+
+        const domainSystemCount = (domId: string): number => {
+          let total = systemsByDomain.get(domId)?.length ?? 0;
+          for (const child of childDomainsByParent.get(domId) ?? []) {
+            total += domainSystemCount(child);
+          }
+          return total;
+        };
+
+        const domainPathLabel = (domId: string): string =>
+          getDomainAncestors(domId)
+            .reverse()
+            .map((id) => getDomainLabel(id))
+            .join(" › ");
+
+        const getSystemChildren = (s: CanvasSystem, depth: number, pathPrefix: string): ScopeRow[] => {
+          if (s.components.length === 0) return [];
+          const grouping = computeSystemGrouping(s, edges, { hideLibraries });
+          const rows: ScopeRow[] = [];
+          const unitMemberIds = new Set<string>();
+          for (const u of grouping.units) {
+            for (const cid of u.componentIds) unitMemberIds.add(cid);
+            rows.push({
+              id: u.id,
+              kind: "unit",
+              label: u.name,
+              depth,
+              subtitle: pathPrefix,
+              count: u.componentIds.length,
+              ownerSystemId: s.id,
+            });
+          }
+          const standalone = s.components
+            .filter((c) => !unitMemberIds.has(c.id))
+            .slice()
+            .sort((a, b) => a.component.name.localeCompare(b.component.name));
+          for (const c of standalone) {
+            rows.push({
+              id: c.id,
+              kind: "component",
+              label: c.component.name,
+              depth,
+              subtitle: pathPrefix,
+              kindTag: c.component.kind,
+              ownerSystemId: s.id,
+            });
+          }
+          return rows;
+        };
+
+        const isSystemExpandedInScope = (sysId: string): boolean => {
+          const defaultOpen = focusedSystemId === sysId || focusScope?.unitOwnerSystemId === sysId;
+          return scopeExpandedSystemIds.has(sysId) ? !defaultOpen : defaultOpen;
+        };
+
+        const toggleDomainBranch = (domId: string) => {
+          setScopeCollapsedIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(domId)) next.delete(domId);
+            else next.add(domId);
+            return next;
+          });
+        };
+
+        const toggleSystemBranch = (sysId: string) => {
+          setScopeExpandedSystemIds((prev) => {
+            const next = new Set(prev);
+            if (next.has(sysId)) next.delete(sysId);
+            else next.add(sysId);
+            return next;
+          });
+        };
+
+        const flatScopeItems: ScopeRow[] = [];
+
+        if (!q) {
+          const visitDomain = (domId: string, depth: number) => {
+            const subDomains = childDomainsByParent.get(domId) ?? [];
+            const domSystems = systemsByDomain.get(domId) ?? [];
+            const hasChildren = subDomains.length > 0 || domSystems.length > 0;
+            const isExpanded = !scopeCollapsedIds.has(domId);
+            flatScopeItems.push({
+              id: domId,
+              kind: "domain",
+              label: getDomainLabel(domId),
+              depth,
+              count: domainSystemCount(domId),
+              hasChildren,
+              isExpanded,
+            });
+            if (!isExpanded) return;
+            for (const subId of subDomains) visitDomain(subId, depth + 1);
+            for (const s of domSystems) {
+              const hasLoadedChildren = s.components.length > 0;
+              const sysExpanded = hasLoadedChildren && isSystemExpandedInScope(s.id);
+              flatScopeItems.push({
+                id: s.id,
+                kind: "system",
+                label: s.system.name,
+                depth: depth + 1,
+                count: systemCounts(s).components,
+                hasChildren: hasLoadedChildren,
+                isExpanded: sysExpanded,
+              });
+              if (sysExpanded) {
+                const prefix = `${domainPathLabel(domId)} › ${s.system.name}`;
+                flatScopeItems.push(...getSystemChildren(s, depth + 2, prefix));
+              }
+            }
+          };
+
+          for (const rootId of rootDomainIds) visitDomain(rootId, 0);
+          for (const s of unassignedSystems) {
+            const hasLoadedChildren = s.components.length > 0;
+            const sysExpanded = hasLoadedChildren && isSystemExpandedInScope(s.id);
+            flatScopeItems.push({
+              id: s.id,
+              kind: "system",
+              label: s.system.name,
+              depth: 0,
+              count: systemCounts(s).components,
+              hasChildren: hasLoadedChildren,
+              isExpanded: sysExpanded,
+            });
+            if (sysExpanded) {
+              flatScopeItems.push(...getSystemChildren(s, 1, s.system.name));
+            }
+          }
+        } else {
+          const matchesQuery = (text: string) => {
+            const lower = text.toLowerCase();
+            return qTokens.every((t) => lower.includes(t));
+          };
+          for (const d of orderedDomainOptions) {
+            const parent = getDomainParent(d.id);
+            const sub = parent ? domainPathLabel(parent) : undefined;
+            if (matchesQuery(`${d.label} ${d.id} ${sub ?? ""}`)) {
+              flatScopeItems.push({
+                id: d.id,
+                kind: "domain",
+                label: d.label,
+                depth: 0,
+                subtitle: sub,
+                count: domainSystemCount(d.id),
+              });
+            }
+          }
+          for (const s of systems) {
+            const domPath = s.system.domain && domainIdsInOrder.has(s.system.domain)
+              ? domainPathLabel(s.system.domain)
+              : undefined;
+            if (matchesQuery(`${s.system.name} ${s.id} ${domPath ?? ""}`)) {
+              flatScopeItems.push({
+                id: s.id,
+                kind: "system",
+                label: s.system.name,
+                depth: 0,
+                subtitle: domPath,
+                count: systemCounts(s).components,
+              });
+            }
+            if (s.components.length > 0) {
+              const prefix = domPath ? `${domPath} › ${s.system.name}` : s.system.name;
+              for (const child of getSystemChildren(s, 0, prefix)) {
+                if (matchesQuery(`${child.label} ${child.id} ${prefix}`)) {
+                  flatScopeItems.push(child);
+                }
+              }
+            }
+          }
+        }
+
+        const safeActiveIdx = flatScopeItems.length > 0 ? Math.min(scopeActiveIdx, flatScopeItems.length - 1) : 0;
+
+        const pickScope = (id: string | null) => {
+          setFocusedSystemId(id);
+          setScopeMenuOpen(false);
+        };
+
+        const pickRow = (row: ScopeRow) => {
+          if (row.kind === "component") {
+            if (row.ownerSystemId && focusedSystemId !== row.ownerSystemId) {
+              setFocusedSystemId(row.ownerSystemId);
+            }
+            onSelect(row.id);
+            setScopeMenuOpen(false);
+            return;
+          }
+          pickScope(row.id);
+        };
+
+        return (
+          <div ref={scopeMenuRef} style={{ position: "relative" }} data-no-pan>
+            <div className="canvas-breadcrumb">
+              {focusTrail ? (
+                <>
+                  <button
+                    type="button"
+                    className="crumb-btn"
+                    onClick={() => pickScope(null)}
+                    title="Reset to all systems"
+                  >
+                    <Layers size={12} /> All
+                  </button>
+                  {focusTrail.parents.map((p) => (
+                    <span key={p.id} style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+                      <ChevronRight size={12} className="crumb-sep" />
+                      <button
+                        type="button"
+                        className="crumb-btn"
+                        onClick={() => pickScope(p.id)}
+                        title={`Focus ${p.label}`}
+                      >
+                        {p.label}
+                      </button>
+                    </span>
+                  ))}
+                  <ChevronRight size={12} className="crumb-sep" />
+                  <button
+                    type="button"
+                    className={`crumb-btn current ${scopeMenuOpen ? "active" : ""}`}
+                    aria-haspopup="listbox"
+                    aria-expanded={scopeMenuOpen}
+                    onClick={() => {
+                      setDisplayMenuOpen(false);
+                      setLegendMenuOpen(false);
+                      setScopeMenuOpen((o) => !o);
+                    }}
+                    title="Switch focused domain, system, or component"
+                  >
+                    <span className="crumb-current">{focusTrail.current}</span>
+                    {canSwitchScope && <ChevronDown size={11} style={{ opacity: 0.7 }} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="crumb-exit"
+                    onClick={() => pickScope(null)}
+                    title="Exit focus mode (Esc)"
+                    aria-label="Exit focus mode"
+                  >
+                    <X size={11} />
+                  </button>
+                </>
+              ) : (
                 <button
-                  className="icon-btn"
+                  type="button"
+                  className={`crumb-btn current ${scopeMenuOpen ? "active" : ""}`}
+                  aria-haspopup="listbox"
+                  aria-expanded={scopeMenuOpen}
+                  disabled={!canSwitchScope}
                   onClick={() => {
-                    pendingAnchorRef.current = null;
-                    needsAutoFitRef.current = true;
-                    setExpandedDomains(new Set(allDomainIds));
+                    if (!canSwitchScope) return;
+                    setDisplayMenuOpen(false);
+                    setLegendMenuOpen(false);
+                    setScopeMenuOpen((o) => !o);
                   }}
-                  title="Expand all domains to show systems"
+                  title={canSwitchScope ? "Browse or focus a domain, system, or component" : undefined}
                 >
-                  <ChevronsUpDown size={13} />
-                  Expand Domains
-                </button>
-              ) : expandableSystemsCount > 0 && onExpandAll && !allExpanded ? (
-                <button
-                  className="icon-btn"
-                  onClick={() => {
-                    pendingAnchorRef.current = null;
-                    needsAutoFitRef.current = true;
-                    if (hasCollapsibleDomains) setExpandedDomains(new Set(allDomainIds));
-                    onExpandAll();
-                  }}
-                  title="Expand all systems to show components"
-                >
-                  <ChevronsUpDown size={13} />
-                  Expand Systems
-                </button>
-              ) : null}
-              {(anyDomainExpanded || expandedSystems.size > 0) && (
-                <button
-                  className="icon-btn"
-                  onClick={() => {
-                    pendingAnchorRef.current = null;
-                    needsAutoFitRef.current = true;
-                    setExpandedDomains(new Set());
-                    onCollapseAll?.();
-                  }}
-                  title={hasCollapsibleDomains ? "Collapse all domains and systems" : "Collapse all systems"}
-                >
-                  <ChevronsDownUp size={13} />
-                  Collapse All
+                  <Layers size={12} />
+                  <span>All Systems</span>
+                  <span className="canvas-row-count">{systems.length}</span>
+                  {canSwitchScope && <ChevronDown size={11} style={{ opacity: 0.7 }} />}
                 </button>
               )}
             </div>
-          )}
 
-          {selectedId && (
-            <div className="pill-group">
-              <button
-                className={`icon-btn ${isolateEgo ? "active" : ""}`}
-                onClick={() => setIsolateEgo((v) => !v)}
-                title="Show only 1-hop neighbors of selected node"
-              >
-                <Eye size={13} /> {isolateEgo ? "1-Hop On" : "1-Hop"}
-              </button>
-            </div>
-          )}
+            {scopeMenuOpen && canSwitchScope && (
+              <div className="gw-popover canvas-control-panel canvas-scope-panel" role="dialog" aria-label="Focus scope">
+                <div className="canvas-scope-search">
+                  <Crosshair size={12} style={{ color: "var(--text-faint)", flexShrink: 0 }} />
+                  <input
+                    ref={scopeInputRef}
+                    type="text"
+                    value={scopeQuery}
+                    onChange={(e) => {
+                      setScopeQuery(e.target.value);
+                      setScopeActiveIdx(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") {
+                        e.preventDefault();
+                        setScopeMenuOpen(false);
+                      } else if (e.key === "ArrowDown") {
+                        e.preventDefault();
+                        if (flatScopeItems.length) {
+                          const next = (safeActiveIdx + 1) % flatScopeItems.length;
+                          setScopeActiveIdx(next);
+                          const el = scopeListRef.current?.querySelector(`[data-scope-idx="${next}"]`) as HTMLElement | null;
+                          el?.scrollIntoView({ block: "nearest" });
+                        }
+                      } else if (e.key === "ArrowUp") {
+                        e.preventDefault();
+                        if (flatScopeItems.length) {
+                          const next = (safeActiveIdx - 1 + flatScopeItems.length) % flatScopeItems.length;
+                          setScopeActiveIdx(next);
+                          const el = scopeListRef.current?.querySelector(`[data-scope-idx="${next}"]`) as HTMLElement | null;
+                          el?.scrollIntoView({ block: "nearest" });
+                        }
+                      } else if (e.key === "Enter" && flatScopeItems[safeActiveIdx]) {
+                        e.preventDefault();
+                        pickRow(flatScopeItems[safeActiveIdx]!);
+                      }
+                    }}
+                    placeholder="Filter domains, systems, components…"
+                    aria-label="Filter domains, systems, and components"
+                  />
+                  {scopeQuery && (
+                    <button
+                      type="button"
+                      className="canvas-search-clear"
+                      onClick={() => {
+                        setScopeQuery("");
+                        scopeInputRef.current?.focus();
+                      }}
+                      aria-label="Clear filter"
+                    >
+                      <X size={11} />
+                    </button>
+                  )}
+                </div>
+                <div ref={scopeListRef} className="canvas-scope-list" role="listbox">
+                  {focusTrail && !q && (
+                    <button
+                      type="button"
+                      className="canvas-scope-item reset"
+                      onClick={() => pickScope(null)}
+                    >
+                      <span className="canvas-scope-item-main">
+                        <Layers size={12} />
+                        <span>All Systems</span>
+                      </span>
+                      <span className="canvas-row-count">{systems.length}</span>
+                    </button>
+                  )}
+                  {flatScopeItems.map((item, idx) => {
+                    const isActive = idx === safeActiveIdx;
+                    const isCurrent =
+                      focusedSystemId === item.id ||
+                      (item.kind === "component" && selectedId === item.id);
+                    return (
+                      <div
+                        key={`${item.kind}:${item.id}`}
+                        data-scope-idx={idx}
+                        className={`canvas-scope-row ${isActive ? "active" : ""} ${isCurrent ? "current" : ""}`}
+                        style={{ paddingLeft: q ? 4 : 4 + Math.min(item.depth, 4) * 14 }}
+                        onMouseEnter={() => setScopeActiveIdx(idx)}
+                      >
+                        {!q && (
+                          item.hasChildren ? (
+                            <button
+                              type="button"
+                              className="canvas-scope-toggle"
+                              aria-label={item.isExpanded ? `Collapse ${item.label}` : `Expand ${item.label}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (item.kind === "domain") toggleDomainBranch(item.id);
+                                else if (item.kind === "system") toggleSystemBranch(item.id);
+                              }}
+                            >
+                              {item.isExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                            </button>
+                          ) : (
+                            <span className="canvas-scope-spacer" aria-hidden="true" />
+                          )
+                        )}
+                        <button
+                          type="button"
+                          role="option"
+                          aria-selected={isCurrent}
+                          className={`canvas-scope-item ${isCurrent ? "current" : ""}`}
+                          title={item.subtitle ? `${item.label} — ${item.subtitle}` : item.label}
+                          onClick={() => pickRow(item)}
+                        >
+                          <span className="canvas-scope-item-main">
+                            {item.kind === "domain" && (
+                              <LayoutGrid size={12} style={{ color: "var(--accent)", flexShrink: 0 }} />
+                            )}
+                            {item.kind === "system" && (
+                              <Layers size={12} style={{ color: "var(--text-muted)", flexShrink: 0 }} />
+                            )}
+                            {item.kind === "unit" && (
+                              <Box size={12} style={{ color: "var(--accent)", flexShrink: 0 }} />
+                            )}
+                            {item.kind === "component" && (
+                              <Server size={11} style={{ color: "var(--text-faint)", flexShrink: 0 }} />
+                            )}
+                            <span className="canvas-scope-item-text">
+                              <span
+                                className={`canvas-scope-item-name ${
+                                  item.kind === "domain"
+                                    ? "is-domain"
+                                    : item.kind === "component"
+                                      ? "is-component"
+                                      : ""
+                                }`}
+                              >
+                                {item.label}
+                              </span>
+                              {q && item.subtitle && (
+                                <span className="canvas-scope-item-sub">{item.subtitle}</span>
+                              )}
+                            </span>
+                          </span>
+                          {typeof item.count === "number" && (
+                            <span className="canvas-row-count">{item.count}</span>
+                          )}
+                          {item.kindTag && (
+                            <span className="canvas-scope-kind-tag">{item.kindTag}</span>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {flatScopeItems.length === 0 && (
+                    <div className="canvas-scope-empty">No matching domains, systems, or components</div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
+      toolbarExtra={
+        <>
+          {(() => {
+            const rootDomainIds = orderedDomainOptions.filter((d) => d.depth === 0).map((d) => d.id);
+            const subDomainIds = orderedDomainOptions.filter((d) => d.depth > 0).map((d) => d.id);
+            const hasNestedSubDomains = !focusScope && subDomainIds.length > 0;
+            const inScopeExpandableIds =
+              focusScope?.kind === "domain"
+                ? systems
+                    .filter((s) => focusScope.ownedSystemIds.has(s.id) && systemChildCount(s) > 0)
+                    .map((s) => s.id)
+                : !focusScope
+                  ? systems.filter((s) => systemChildCount(s) > 0).map((s) => s.id)
+                  : [];
 
-          {((!focusedSystemId && externals.length > 0) || anyExpandedNow) && (() => {
+            const inScopeUnitIds: string[] = [];
+            for (const s of systems) {
+              const inScope =
+                focusScope?.kind === "system"
+                  ? s.id === focusScope.id
+                  : focusScope?.kind === "domain"
+                    ? focusScope.ownedSystemIds.has(s.id) && expandedSystems.has(s.id)
+                    : !focusScope && expandedSystems.has(s.id);
+              if (inScope && s.components.length > 0) {
+                const g = computeSystemGrouping(s, edges, { hideLibraries });
+                for (const u of g.units) inScopeUnitIds.push(u.id);
+              }
+            }
+
+            const isSystemUnitControls = focusScope?.kind === "system" && inScopeUnitIds.length > 0;
+            const showHierarchyControls =
+              isSystemUnitControls ||
+              ((!focusScope || focusScope.kind === "domain") &&
+                (hasCollapsibleDomains || (inScopeExpandableIds.length > 0 && Boolean(onExpandAll || anyExpandedNow) && Boolean(onCollapseAll))));
+            const scopedAllExternals = focusScope
+              ? externals.filter((ext) => focusScope.visibleExternalIds.has(ext.id))
+              : externals;
+            const infraExternalCount = scopedAllExternals.filter(
+              (e) => e.external.boundary === "third_party" && e.external.role === "infrastructure",
+            ).length;
+            const businessExternalCount = scopedAllExternals.filter(
+              (e) => e.external.boundary === "third_party" && e.external.role !== "infrastructure",
+            ).length;
+            const internalEdgeCount = scopedAllExternals.filter((e) => e.external.boundary !== "third_party").length;
+            const showDisplayControls = scopedAllExternals.length > 0 || anyExpandedNow;
+            if (!showHierarchyControls && !showDisplayControls) return null;
+
+            const defaultShowInternalEdges = externals.filter((e) => e.external.boundary !== "third_party").length <= 6;
             const nonDefaultCount =
-              (!focusedSystemId && externals.length > 0 && showExternals !== (externals.length <= 4) ? 1 : 0) +
+              (infraExternalCount > 0 && showInfraExternals ? 1 : 0) +
+              (businessExternalCount > 0 && !showBusinessExternals ? 1 : 0) +
+              (internalEdgeCount > 0 && showInternalEdges !== defaultShowInternalEdges ? 1 : 0) +
               (anyExpandedNow && !hideSupportModules ? 1 : 0) +
               (anyExpandedNow && !compactInfra ? 1 : 0) +
               (anyExpandedNow && compactInfra && hasLibraries && !hideLibraries ? 1 : 0) +
               (anyExpandedNow && directDepsOnly ? 1 : 0);
+
+            const allInScopeSystemsExpanded =
+              inScopeExpandableIds.length > 0 && inScopeExpandableIds.every((id) => expandedSystems.has(id));
+            const allInScopeUnitsExpanded =
+              inScopeUnitIds.length > 0 && inScopeUnitIds.every((id) => expandedUnits.has(id));
+            const onlyRootsExpanded =
+              hasNestedSubDomains &&
+              rootDomainIds.every((id) => expandedDomains.has(id)) &&
+              subDomainIds.every((id) => !expandedDomains.has(id)) &&
+              expandedSystems.size === 0;
+
+            // Derive active hierarchy level for the segmented control
+            const hierarchyLevel: "domains" | "subdomains" | "systems" | "full" =
+              allInScopeSystemsExpanded
+                ? "full"
+                : !hasCollapsibleDomains
+                  ? (expandedSystems.size > 0 ? "full" : "systems")
+                  : allDomainsExpanded
+                    ? "systems"
+                    : onlyRootsExpanded
+                      ? "subdomains"
+                      : "domains";
+
+            const setHierarchyLevel = (level: "domains" | "subdomains" | "systems" | "full") => {
+              pendingAnchorRef.current = null;
+              needsAutoFitRef.current = true;
+              if (level === "domains") {
+                pendingExpandAllUnitsRef.current = false;
+                setExpandedUnits(new Set());
+                if (focusScope?.kind === "domain") {
+                  setExpandedDomains((prev) => {
+                    const next = new Set(prev);
+                    for (const id of collapsibleDomainIds) next.delete(id);
+                    return next;
+                  });
+                } else {
+                  setExpandedDomains(new Set());
+                }
+                onCollapseAll?.();
+              } else if (level === "subdomains") {
+                pendingExpandAllUnitsRef.current = false;
+                setExpandedUnits(new Set());
+                setExpandedDomains(new Set(rootDomainIds));
+                onCollapseAll?.();
+              } else if (level === "systems") {
+                pendingExpandAllUnitsRef.current = false;
+                setExpandedUnits(new Set());
+                if (hasCollapsibleDomains) {
+                  setExpandedDomains((prev) => new Set([...prev, ...collapsibleDomainIds]));
+                }
+                onCollapseAll?.();
+              } else {
+                pendingExpandAllUnitsRef.current = true;
+                if (hasCollapsibleDomains) {
+                  setExpandedDomains((prev) => new Set([...prev, ...collapsibleDomainIds]));
+                }
+                if (inScopeExpandableIds.length > 0) {
+                  onExpandAll?.(inScopeExpandableIds);
+                }
+                if (inScopeUnitIds.length > 0) {
+                  setExpandedUnits((prev) => new Set([...prev, ...inScopeUnitIds]));
+                }
+              }
+            };
+
+            const resetDisplayDefaults = () => {
+              setShowInfraExternals(false);
+              setShowBusinessExternals(true);
+              setShowInternalEdges(defaultShowInternalEdges);
+              setHideSupportModules(true);
+              setCompactInfra(true);
+              setHideLibraries(true);
+              setDirectDepsOnly(false);
+            };
+
             return (
               <div ref={displayMenuRef} className="pill-group" style={{ position: "relative" }} data-no-pan>
                 <button
@@ -2009,94 +2956,227 @@ export function SystemMapCanvas({
                   className={`icon-btn ${displayMenuOpen || nonDefaultCount > 0 ? "active" : ""}`}
                   aria-haspopup="menu"
                   aria-expanded={displayMenuOpen}
-                  onClick={() => setDisplayMenuOpen((o) => !o)}
-                  title="Canvas display options"
+                  onClick={() => {
+                    setLegendMenuOpen(false);
+                    setScopeMenuOpen(false);
+                    setDisplayMenuOpen((o) => !o);
+                  }}
+                  title="Canvas view & detail controls"
                 >
                   <SlidersHorizontal size={12} />
-                  Display
-                  {nonDefaultCount > 0 && (
-                    <span
-                      style={{
-                        fontSize: 10,
-                        fontWeight: 700,
-                        padding: "0 4px",
-                        borderRadius: 99,
-                        background: "var(--accent)",
-                        color: "#fff",
-                        lineHeight: "14px",
-                      }}
-                    >
-                      {nonDefaultCount}
-                    </span>
-                  )}
+                  View
+                  {nonDefaultCount > 0 && <span className="canvas-badge-count">{nonDefaultCount}</span>}
                   <ChevronDown size={11} />
                 </button>
                 {displayMenuOpen && (
-                  <div className="gw-popover" role="menu" style={{ right: 0, left: "auto", minWidth: 230 }}>
-                    {!focusedSystemId && externals.length > 0 && (
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={showExternals}
-                        className={`gw-popover-item ${showExternals ? "active" : ""}`}
-                        onClick={() => setShowExternals((v) => !v)}
-                      >
-                        <Globe size={13} />
-                        <span>Externals ({externals.length})</span>
-                        {showExternals && <Check size={12} className="gw-popover-check" />}
-                      </button>
+                  <div className="gw-popover canvas-control-panel" role="menu" style={{ right: 0, left: "auto", width: 316 }}>
+                    {showHierarchyControls && (
+                      <div className="canvas-panel-section">
+                        <div className="canvas-panel-heading">
+                          <span>Detail Level</span>
+                          {!isSystemUnitControls && (anyDomainExpanded || expandedSystems.size > 0) && (
+                            <button
+                              type="button"
+                              className="canvas-panel-link"
+                              onClick={() => setHierarchyLevel(hasCollapsibleDomains ? "domains" : "systems")}
+                            >
+                              Collapse all
+                            </button>
+                          )}
+                        </div>
+                        {isSystemUnitControls ? (
+                          <div className="canvas-segmented" role="group" aria-label="System detail level">
+                            <button
+                              type="button"
+                              className={`canvas-seg-btn ${!allInScopeUnitsExpanded ? "active" : ""}`}
+                              onClick={() => {
+                                pendingAnchorRef.current = null;
+                                setExpandedUnits((prev) => {
+                                  const next = new Set(prev);
+                                  for (const id of inScopeUnitIds) next.delete(id);
+                                  return next;
+                                });
+                              }}
+                            >
+                              Groups
+                            </button>
+                            <button
+                              type="button"
+                              className={`canvas-seg-btn ${allInScopeUnitsExpanded ? "active" : ""}`}
+                              onClick={() => {
+                                pendingAnchorRef.current = null;
+                                setExpandedUnits((prev) => new Set([...prev, ...inScopeUnitIds]));
+                              }}
+                            >
+                              Full
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="canvas-segmented" role="group" aria-label="Hierarchy detail level">
+                            {hasCollapsibleDomains && (
+                              <button
+                                type="button"
+                                className={`canvas-seg-btn ${hierarchyLevel === "domains" ? "active" : ""}`}
+                                onClick={() => setHierarchyLevel("domains")}
+                              >
+                                {focusScope?.kind === "domain" ? "Sub-domains" : "Domains"}
+                              </button>
+                            )}
+                            {hasNestedSubDomains && (
+                              <button
+                                type="button"
+                                className={`canvas-seg-btn ${hierarchyLevel === "subdomains" ? "active" : ""}`}
+                                onClick={() => setHierarchyLevel("subdomains")}
+                              >
+                                Sub-domains
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className={`canvas-seg-btn ${hierarchyLevel === "systems" ? "active" : ""}`}
+                              onClick={() => setHierarchyLevel("systems")}
+                            >
+                              Systems
+                            </button>
+                            {inScopeExpandableIds.length > 0 && onExpandAll && (
+                              <button
+                                type="button"
+                                className={`canvas-seg-btn ${hierarchyLevel === "full" ? "active" : ""}`}
+                                title={`Expand all ${inScopeExpandableIds.length} systems and service groups in view`}
+                                onClick={() => setHierarchyLevel("full")}
+                              >
+                                Full
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
                     )}
-                    {anyExpandedNow && (visibleModel.hiddenSupportCount > 0 || !hideSupportModules) && (
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={!hideSupportModules}
-                        className={`gw-popover-item ${!hideSupportModules ? "active" : ""}`}
-                        onClick={() => setHideSupportModules((v) => !v)}
-                      >
-                        <FolderGit2 size={13} />
-                        <span>Support modules ({visibleModel.hiddenSupportCount})</span>
-                        {!hideSupportModules && <Check size={12} className="gw-popover-check" />}
-                      </button>
-                    )}
-                    {anyExpandedNow && (
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={compactInfra}
-                        className={`gw-popover-item ${compactInfra ? "active" : ""}`}
-                        onClick={() => setCompactInfra((v) => !v)}
-                      >
-                        <Package size={13} />
-                        <span>Group captive infra</span>
-                        {compactInfra && <Check size={12} className="gw-popover-check" />}
-                      </button>
-                    )}
-                    {anyExpandedNow && compactInfra && hasLibraries && (
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={hideLibraries}
-                        className={`gw-popover-item ${hideLibraries ? "active" : ""}`}
-                        onClick={() => setHideLibraries((v) => !v)}
-                      >
-                        <Box size={13} />
-                        <span>Dock shared libraries</span>
-                        {hideLibraries && <Check size={12} className="gw-popover-check" />}
-                      </button>
-                    )}
-                    {anyExpandedNow && (hasDependsEdges || directDepsOnly) && (
-                      <button
-                        type="button"
-                        role="menuitemcheckbox"
-                        aria-checked={directDepsOnly}
-                        className={`gw-popover-item ${directDepsOnly ? "active" : ""}`}
-                        onClick={() => setDirectDepsOnly((v) => !v)}
-                      >
-                        <Layers size={13} />
-                        <span>Direct deps only</span>
-                        {directDepsOnly && <Check size={12} className="gw-popover-check" />}
-                      </button>
+
+                    {showDisplayControls && (
+                      <div className="canvas-panel-section">
+                        <div className="canvas-panel-heading">
+                          <span>Canvas Elements</span>
+                          {nonDefaultCount > 0 && (
+                            <button type="button" className="canvas-panel-link" onClick={resetDisplayDefaults}>
+                              <RotateCcw size={10} /> Reset
+                            </button>
+                          )}
+                        </div>
+                        <div className="canvas-switch-list">
+                          {internalEdgeCount > 0 && (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={showInternalEdges}
+                              className="canvas-switch-row"
+                              onClick={() => setShowInternalEdges((v) => !v)}
+                            >
+                              <span className="canvas-switch-label">
+                                <Boxes size={13} />
+                                <span>Internal unscanned edges</span>
+                                <span className="canvas-row-count">{internalEdgeCount}</span>
+                              </span>
+                              <span className={`canvas-switch ${showInternalEdges ? "on" : ""}`} aria-hidden="true" />
+                            </button>
+                          )}
+                          {businessExternalCount > 0 && (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={showBusinessExternals}
+                              className="canvas-switch-row"
+                              onClick={() => setShowBusinessExternals((v) => !v)}
+                            >
+                              <span className="canvas-switch-label">
+                                <Globe size={13} />
+                                <span>External partners</span>
+                                <span className="canvas-row-count">{businessExternalCount}</span>
+                              </span>
+                              <span className={`canvas-switch ${showBusinessExternals ? "on" : ""}`} aria-hidden="true" />
+                            </button>
+                          )}
+                          {infraExternalCount > 0 && (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={showInfraExternals}
+                              className="canvas-switch-row"
+                              onClick={() => setShowInfraExternals((v) => !v)}
+                            >
+                              <span className="canvas-switch-label">
+                                <Wrench size={13} />
+                                <span>Infrastructure &amp; tooling</span>
+                                <span className="canvas-row-count">{infraExternalCount}</span>
+                              </span>
+                              <span className={`canvas-switch ${showInfraExternals ? "on" : ""}`} aria-hidden="true" />
+                            </button>
+                          )}
+                          {anyExpandedNow && (visibleModel.hiddenSupportCount > 0 || !hideSupportModules) && (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={!hideSupportModules}
+                              className="canvas-switch-row"
+                              onClick={() => setHideSupportModules((v) => !v)}
+                            >
+                              <span className="canvas-switch-label">
+                                <FolderGit2 size={13} />
+                                <span>Support modules</span>
+                                {visibleModel.hiddenSupportCount > 0 && (
+                                  <span className="canvas-row-count">{visibleModel.hiddenSupportCount}</span>
+                                )}
+                              </span>
+                              <span className={`canvas-switch ${!hideSupportModules ? "on" : ""}`} aria-hidden="true" />
+                            </button>
+                          )}
+                          {anyExpandedNow && (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={compactInfra}
+                              className="canvas-switch-row"
+                              onClick={() => setCompactInfra((v) => !v)}
+                            >
+                              <span className="canvas-switch-label">
+                                <Package size={13} />
+                                <span>Group captive infra</span>
+                              </span>
+                              <span className={`canvas-switch ${compactInfra ? "on" : ""}`} aria-hidden="true" />
+                            </button>
+                          )}
+                          {anyExpandedNow && compactInfra && hasLibraries && (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={hideLibraries}
+                              className="canvas-switch-row"
+                              onClick={() => setHideLibraries((v) => !v)}
+                            >
+                              <span className="canvas-switch-label">
+                                <Box size={13} />
+                                <span>Dock shared libraries</span>
+                              </span>
+                              <span className={`canvas-switch ${hideLibraries ? "on" : ""}`} aria-hidden="true" />
+                            </button>
+                          )}
+                          {anyExpandedNow && (hasDependsEdges || directDepsOnly) && (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={directDepsOnly}
+                              className="canvas-switch-row"
+                              onClick={() => setDirectDepsOnly((v) => !v)}
+                            >
+                              <span className="canvas-switch-label">
+                                <Layers size={13} />
+                                <span>Direct deps only</span>
+                              </span>
+                              <span className={`canvas-switch ${directDepsOnly ? "on" : ""}`} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
                     )}
                   </div>
                 )}
@@ -2109,6 +3189,12 @@ export function SystemMapCanvas({
       }
       svgDefs={
         <defs>
+          <marker id="arrow-bundle" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9.5 5 L 0 8.5 z" fill="#64748b" />
+          </marker>
+          <marker id="arrow-bundle-hover" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+            <path d="M 0 1.5 L 9.5 5 L 0 8.5 z" fill="#4f46e5" />
+          </marker>
           <marker id="arrow-call" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
             <path d="M 0 1.5 L 9.5 5 L 0 8.5 z" fill="#4f46e5" />
           </marker>
@@ -2142,115 +3228,262 @@ export function SystemMapCanvas({
         </defs>
       }
       legend={
-        <div ref={legendMenuRef} style={{ position: "relative", display: "inline-flex" }} data-no-pan>
+        <div ref={legendMenuRef} className="pill-group canvas-conn-dock" style={{ position: "relative" }} data-no-pan>
+          <div className="canvas-segmented compact" role="group" aria-label="Connection grouping mode">
+            <button
+              type="button"
+              className={`canvas-seg-btn ${connectionMode === "grouped" ? "active" : ""}`}
+              onClick={() => setConnectionMode("grouped")}
+              title="Group multi-type & bidirectional links into one line per pair"
+            >
+              <GitMerge size={11} /> Grouped
+            </button>
+            <button
+              type="button"
+              className={`canvas-seg-btn ${connectionMode === "detailed" ? "active" : ""}`}
+              onClick={() => setConnectionMode("detailed")}
+              title="Expand all connections into one line per type and direction"
+            >
+              <Split size={11} /> By Type
+            </button>
+          </div>
+          <span className="dock-sep" aria-hidden="true" />
           <button
             type="button"
             className={`icon-btn ${legendMenuOpen || hiddenEdgeLayers.size > 0 ? "active" : ""}`}
             aria-haspopup="menu"
             aria-expanded={legendMenuOpen}
-            onClick={() => setLegendMenuOpen((o) => !o)}
-            title="Edge legend & layer filter"
+            onClick={() => {
+              setDisplayMenuOpen(false);
+              setScopeMenuOpen(false);
+              setLegendMenuOpen((o) => !o);
+            }}
+            title="Connection legend & type filters"
           >
-            <Info size={12} />
+            <span className="canvas-dot-cluster" aria-hidden="true">
+              <span style={{ background: "#4f46e5", opacity: hiddenEdgeLayers.has("sync") ? 0.25 : 1 }} />
+              <span style={{ background: "#7c3aed", opacity: hiddenEdgeLayers.has("async") ? 0.25 : 1 }} />
+              <span style={{ background: "#0d9488", opacity: hiddenEdgeLayers.has("data") ? 0.25 : 1 }} />
+            </span>
             Legend
             {hiddenEdgeLayers.size > 0 && (
-              <span
-                style={{
-                  fontSize: 10,
-                  fontWeight: 700,
-                  padding: "0 4px",
-                  borderRadius: 99,
-                  background: "var(--amber)",
-                  color: "#fff",
-                  lineHeight: "14px",
-                }}
-              >
-                {hiddenEdgeLayers.size} off
-              </span>
+              <span className="canvas-badge-count warn">{hiddenEdgeLayers.size} off</span>
             )}
             <ChevronDown size={11} />
           </button>
           {legendMenuOpen && (
             <div
-              className="gw-popover"
+              className="gw-popover canvas-control-panel"
               role="menu"
               style={{
                 top: "auto",
                 bottom: "calc(100% + 8px)",
                 left: 0,
                 right: "auto",
-                minWidth: 204,
+                width: 268,
               }}
             >
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={!hiddenEdgeLayers.has("sync")}
-                className={`gw-popover-item ${!hiddenEdgeLayers.has("sync") ? "active" : ""}`}
-                onClick={() => toggleEdgeLayer("sync")}
-              >
-                <span className="legend-line" style={{ background: "#4f46e5" }} />
-                <span>Sync Call</span>
-                {!hiddenEdgeLayers.has("sync") && <Check size={12} className="gw-popover-check" />}
-              </button>
-              {hasDependsEdges && (
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={!hiddenEdgeLayers.has("depends")}
-                  className={`gw-popover-item ${!hiddenEdgeLayers.has("depends") ? "active" : ""}`}
-                  onClick={() => toggleEdgeLayer("depends")}
-                >
-                  <span className="legend-line" style={{ background: "#0284c7" }} />
-                  <span>Module Dep</span>
-                  {!hiddenEdgeLayers.has("depends") && <Check size={12} className="gw-popover-check" />}
-                </button>
-              )}
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={!hiddenEdgeLayers.has("async")}
-                className={`gw-popover-item ${!hiddenEdgeLayers.has("async") ? "active" : ""}`}
-                onClick={() => toggleEdgeLayer("async")}
-              >
-                <span className="legend-line" style={{ borderTop: "2px dashed #7c3aed" }} />
-                <span>Async Event</span>
-                {!hiddenEdgeLayers.has("async") && <Check size={12} className="gw-popover-check" />}
-              </button>
-              <button
-                type="button"
-                role="menuitemcheckbox"
-                aria-checked={!hiddenEdgeLayers.has("data")}
-                className={`gw-popover-item ${!hiddenEdgeLayers.has("data") ? "active" : ""}`}
-                onClick={() => toggleEdgeLayer("data")}
-              >
-                <span className="legend-line" style={{ background: "#0d9488" }} />
-                <span>Data Access</span>
-                {!hiddenEdgeLayers.has("data") && <Check size={12} className="gw-popover-check" />}
-              </button>
-              {hasUnresolvedEdges && (
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={!hiddenEdgeLayers.has("unresolved")}
-                  className={`gw-popover-item ${!hiddenEdgeLayers.has("unresolved") ? "active" : ""}`}
-                  onClick={() => toggleEdgeLayer("unresolved")}
-                >
-                  <span className="legend-line" style={{ borderTop: "2px dotted #d97706" }} />
-                  <span>Unresolved</span>
-                  {!hiddenEdgeLayers.has("unresolved") && <Check size={12} className="gw-popover-check" />}
-                </button>
+              <div className="canvas-panel-section">
+                <div className="canvas-panel-heading">
+                  <span>Connection Types</span>
+                  {hiddenEdgeLayers.size > 0 && (
+                    <button
+                      type="button"
+                      className="canvas-panel-link"
+                      onClick={() => setHiddenEdgeLayers(new Set())}
+                    >
+                      Show all
+                    </button>
+                  )}
+                </div>
+                <div className="canvas-switch-list">
+                  {([
+                    { layer: "sync" as EdgeLayer, label: "Sync Call", color: "#4f46e5", dash: undefined, show: true },
+                    { layer: "depends" as EdgeLayer, label: "Module Dep", color: "#0284c7", dash: undefined, show: hasDependsEdges },
+                    { layer: "async" as EdgeLayer, label: "Async Event", color: "#7c3aed", dash: "4 2.5", show: true },
+                    { layer: "data" as EdgeLayer, label: "Data Access", color: "#0d9488", dash: undefined, show: true },
+                    { layer: "unresolved" as EdgeLayer, label: "Unresolved", color: "#d97706", dash: "2 2.5", show: hasUnresolvedEdges },
+                  ]).filter((row) => row.show).map((row) => {
+                    const checked = !hiddenEdgeLayers.has(row.layer);
+                    const count = visibleModel.layerCounts[row.layer];
+                    return (
+                      <button
+                        key={row.layer}
+                        type="button"
+                        role="switch"
+                        aria-checked={checked}
+                        className={`canvas-switch-row ${checked ? "" : "muted"}`}
+                        onClick={() => toggleEdgeLayer(row.layer)}
+                      >
+                        <span className="canvas-switch-label">
+                          <svg width="24" height="10" viewBox="0 0 24 10" aria-hidden="true" style={{ flexShrink: 0 }}>
+                            <line
+                              x1="1" y1="5" x2="18" y2="5"
+                              stroke={row.color}
+                              strokeWidth="2"
+                              strokeDasharray={row.dash}
+                              strokeLinecap="round"
+                            />
+                            <path d="M 16 2 L 22 5 L 16 8 Z" fill={row.color} />
+                          </svg>
+                          <span>{row.label}</span>
+                          {count > 0 && <span className="canvas-row-count">{count}</span>}
+                        </span>
+                        <span className={`canvas-switch ${checked ? "on" : ""}`} aria-hidden="true" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              {connectionMode === "grouped" && (
+                <div className="canvas-panel-footer">
+                  <span className="canvas-panel-tip">
+                    <ArrowLeftRight size={11} style={{ flexShrink: 0 }} />
+                    <span>Grouped lines combine types &amp; directions. Double-click any line to expand.</span>
+                  </span>
+                </div>
               )}
             </div>
           )}
         </div>
       }
+      bottomCenter={(() => {
+        // Contextual floating action bar (Figma UI3 style)
+        if (selectedId?.startsWith("edge:")) {
+          const matchedEdge = routedEdges.find((e) => edgeSelectionId(e) === selectedId);
+          if (!matchedEdge || (!matchedEdge.canExpand && !matchedEdge.canCollapse)) return null;
+          const fromTitle = visibleModel.metaById.get(matchedEdge.from)?.title ?? matchedEdge.from;
+          const toTitle = visibleModel.metaById.get(matchedEdge.to)?.title ?? matchedEdge.to;
+          return (
+            <div className="canvas-context-bar">
+              <span className="canvas-context-label">
+                {fromTitle} {matchedEdge.bidirectional ? "↔" : "→"} {toTitle}
+              </span>
+              <span className="dock-sep" aria-hidden="true" />
+              {matchedEdge.canExpand ? (
+                <button
+                  type="button"
+                  className="icon-btn active"
+                  onClick={() => {
+                    toggleExpandEdgePair(matchedEdge.pairKey);
+                    onClearSelection?.();
+                  }}
+                >
+                  <Split size={12} /> Expand {matchedEdge.subEdgeCount} {matchedEdge.subEdgeCount === 1 ? "line" : "lines"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => {
+                    toggleExpandEdgePair(matchedEdge.pairKey);
+                    onClearSelection?.();
+                  }}
+                >
+                  <GitMerge size={12} /> Group to 1 line
+                </button>
+              )}
+            </div>
+          );
+        }
+
+        if (effectiveSelectedId && !effectiveSelectedId.startsWith("edge:")) {
+          const nodeMeta = visibleModel.metaById.get(effectiveSelectedId);
+          const incidentBundledPairs = connectionMode === "grouped"
+            ? [...new Set(routedEdges.filter((e) => e.canExpand && (e.from === effectiveSelectedId || e.to === effectiveSelectedId)).map((e) => e.pairKey))]
+            : [];
+          const incidentExpandedPairs = connectionMode === "grouped"
+            ? [...new Set(routedEdges.filter((e) => e.canCollapse && (e.from === effectiveSelectedId || e.to === effectiveSelectedId)).map((e) => e.pairKey))]
+            : [];
+          return (
+            <div className="canvas-context-bar">
+              <button
+                type="button"
+                className={`icon-btn ${isolateEgo ? "active" : ""}`}
+                onClick={() => setIsolateEgo((v) => !v)}
+                title="Isolate 1-hop neighbors of selected node"
+              >
+                <Eye size={12} /> {isolateEgo ? "1-Hop On" : "1-Hop"}
+              </button>
+              {incidentBundledPairs.length > 0 && (
+                <>
+                  <span className="dock-sep" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => {
+                      setExpandedEdgePairs((prev) => new Set([...prev, ...incidentBundledPairs]));
+                    }}
+                    title="Expand bundled connections touching this node"
+                  >
+                    <Split size={12} /> Expand links ({incidentBundledPairs.length})
+                  </button>
+                </>
+              )}
+              {incidentBundledPairs.length === 0 && incidentExpandedPairs.length > 0 && (
+                <>
+                  <span className="dock-sep" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => {
+                      setExpandedEdgePairs((prev) => {
+                        const next = new Set(prev);
+                        for (const p of incidentExpandedPairs) next.delete(p);
+                        return next;
+                      });
+                    }}
+                    title="Group expanded connections touching this node back to 1 line"
+                  >
+                    <GitMerge size={12} /> Group links
+                  </button>
+                </>
+              )}
+              {nodeMeta?.focusable && focusedSystemId !== effectiveSelectedId && (
+                <>
+                  <span className="dock-sep" aria-hidden="true" />
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    onClick={() => setFocusedSystemId(effectiveSelectedId)}
+                    title="Focus this node and its direct neighbors"
+                  >
+                    <Crosshair size={12} /> Focus
+                  </button>
+                </>
+              )}
+            </div>
+          );
+        }
+
+        if (connectionMode === "grouped" && visibleModel.selectivelyExpandedPairCount > 0) {
+          return (
+            <div className="canvas-context-bar">
+              <span className="canvas-context-label">
+                {plural(visibleModel.selectivelyExpandedPairCount, "connection")} expanded
+              </span>
+              <span className="dock-sep" aria-hidden="true" />
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setExpandedEdgePairs(() => new Set())}
+                title="Collapse all selectively expanded connections back to grouped"
+              >
+                <GitMerge size={12} /> Group all
+              </button>
+            </div>
+          );
+        }
+
+        return null;
+      })()}
     >
       {
           <>
             {/* Domain, System & Conceptual Unit Containers first */}
             {containerNodes.map((n) => {
                 const isDomain = Boolean(n.meta.isDomain);
+                const isOtherOrg = Boolean(n.meta.isOtherOrg);
                 const isSubDomain = isDomain && (n.meta.domainDepth ?? 0) > 0;
                 const isUnit = Boolean(n.meta.isUnit);
                 const isRecentToggle = recentToggledId === n.id;
@@ -2265,29 +3498,35 @@ export function SystemMapCanvas({
                       height={n.height}
                       rx={isSubDomain ? 14 : isDomain ? 20 : isUnit ? 12 : 14}
                       fill={
-                        isSubDomain
-                          ? "var(--canvas-subdomain-bg, rgba(99, 102, 241, 0.055))"
-                          : isDomain
-                            ? "var(--canvas-domain-bg, rgba(99, 102, 241, 0.032))"
-                            : isUnit
-                              ? "var(--surface)"
-                              : "var(--canvas-container)"
+                        isOtherOrg
+                          ? isSubDomain
+                            ? "rgba(217, 119, 6, 0.05)"
+                            : "rgba(217, 119, 6, 0.028)"
+                          : isSubDomain
+                            ? "var(--canvas-subdomain-bg, rgba(99, 102, 241, 0.055))"
+                            : isDomain
+                              ? "var(--canvas-domain-bg, rgba(99, 102, 241, 0.032))"
+                              : isUnit
+                                ? "var(--surface)"
+                                : "var(--canvas-container)"
                       }
                       fillOpacity={isUnit ? 0.55 : 1}
                       stroke={
                         selectedId === n.id || isRecentToggle
                           ? "var(--accent)"
-                          : isSubDomain
-                            ? "var(--accent)"
-                            : isDomain
-                              ? "var(--border-strong)"
-                              : isUnit
-                                ? "var(--accent)"
-                                : "var(--border-strong)"
+                          : isOtherOrg
+                            ? "var(--amber)"
+                            : isSubDomain
+                              ? "var(--accent)"
+                              : isDomain
+                                ? "var(--border-strong)"
+                                : isUnit
+                                  ? "var(--accent)"
+                                  : "var(--border-strong)"
                       }
-                      strokeOpacity={isRecentToggle ? 0.95 : isSubDomain ? 0.32 : isDomain ? 0.65 : isUnit && selectedId !== n.id ? 0.5 : 1}
+                      strokeOpacity={isRecentToggle ? 0.95 : isOtherOrg ? 0.45 : isSubDomain ? 0.32 : isDomain ? 0.65 : isUnit && selectedId !== n.id ? 0.5 : 1}
                       strokeWidth={selectedId === n.id || isRecentToggle ? 2.25 : isSubDomain ? 1.15 : isDomain ? 1.35 : 1.5}
-                      strokeDasharray={isDomain ? "none" : isUnit ? "4 3" : "6 4"}
+                      strokeDasharray={isOtherOrg ? "6 4" : isDomain ? "none" : isUnit ? "4 3" : "6 4"}
                       style={isRecentToggle ? { filter: "drop-shadow(0 0 10px rgba(99, 102, 241, 0.28))" } : undefined}
                     />
                     <foreignObject x={n.x} y={n.y} width={n.width} height={headerH}>
@@ -2304,22 +3543,48 @@ export function SystemMapCanvas({
                           title={`${n.meta.title} — Click to select & highlight relationships${n.meta.expandable ? " · Double-click to collapse" : ""}`}
                         >
                           <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-                            <LayoutGrid size={12} color="var(--accent)" style={{ flexShrink: 0 }} />
+                            <LayoutGrid size={12} color={isOtherOrg ? "var(--amber)" : "var(--accent)"} style={{ flexShrink: 0 }} />
                             <span className="domain-container-title">{n.meta.title}</span>
+                            {isOtherOrg && <span className="domain-other-org-pill">other org</span>}
                             {n.meta.subtitle && <span className="domain-container-sub">{n.meta.subtitle}</span>}
                           </div>
-                          {n.meta.expandable && (
-                            <button
-                              className="expand-btn"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                toggleDomain(n.id);
-                              }}
-                              title="Collapse domain"
-                            >
-                              Collapse
-                            </button>
-                          )}
+                          <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                            {focusedSystemId !== n.id && n.meta.focusable && (
+                              <button
+                                className="expand-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setFocusedSystemId(n.id);
+                                }}
+                                title={isSubDomain ? "Focus only this sub-domain and its direct neighbors" : "Focus only this domain and its direct neighbors"}
+                              >
+                                <Crosshair size={11} /> Focus
+                              </button>
+                            )}
+                            {focusedSystemId === n.id ? (
+                              <button
+                                className="expand-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setFocusedSystemId(null);
+                                }}
+                                title="Exit focus mode (Esc)"
+                              >
+                                Exit Focus
+                              </button>
+                            ) : n.meta.expandable ? (
+                              <button
+                                className="expand-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleDomain(n.id);
+                                }}
+                                title={isSubDomain ? "Collapse sub-domain" : "Collapse domain"}
+                              >
+                                Collapse
+                              </button>
+                            ) : null}
+                          </div>
                         </div>
                       ) : (
                         <div
@@ -2366,29 +3631,41 @@ export function SystemMapCanvas({
                               )}
                             </div>
                             <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
-                              {!isUnit && focusedSystemId !== n.id && (
+                              {focusedSystemId !== n.id && n.meta.focusable && (
                                 <button
                                   className="expand-btn"
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     setFocusedSystemId(n.id);
                                   }}
-                                  title="Focus only this system and its direct neighbors"
+                                  title={isUnit ? "Focus only this service group and its direct neighbors" : "Focus only this system and its direct neighbors"}
                                 >
                                   <Crosshair size={11} /> Focus
                                 </button>
                               )}
-                              <button
-                                className="expand-btn"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  if (isUnit) toggleUnit(n.id);
-                                  else if (focusedSystemId === n.id) setFocusedSystemId(null);
-                                  else handleToggleExpand(n.id);
-                                }}
-                              >
-                                {focusedSystemId === n.id ? "Exit Focus" : "Collapse"}
-                              </button>
+                              {focusedSystemId === n.id ? (
+                                <button
+                                  className="expand-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setFocusedSystemId(null);
+                                  }}
+                                  title="Exit focus mode (Esc)"
+                                >
+                                  Exit Focus
+                                </button>
+                              ) : n.meta.expandable ? (
+                                <button
+                                  className="expand-btn"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (isUnit) toggleUnit(n.id);
+                                    else handleToggleExpand(n.id);
+                                  }}
+                                >
+                                  Collapse
+                                </button>
+                              ) : null}
                             </div>
                           </div>
                           {isUnit && n.meta.docked && n.meta.docked.length > 0 && (
@@ -2429,12 +3706,13 @@ export function SystemMapCanvas({
                 isEdgeSelected: boolean;
                 isEdgeHovered: boolean;
                 style: ReturnType<typeof edgeColor>;
+                dotColors?: readonly string[];
                 d: string;
                 countLabel?: PositionedLabel;
                 inspectLabel?: PositionedLabel;
               }> = [];
 
-              const baseLayer = preparedEdges.map(({ edge, edgeSelId, style, d, countLabel, inspectLabel }) => {
+              const baseLayer = preparedEdges.map(({ edge, edgeSelId, style, dotColors, d, countLabel, inspectLabel }) => {
                 const isEdgeSelected = selectedId === edgeSelId;
                 const isEdgeHovered = hoveredEdgeId === edgeSelId;
                 const isSpotlightEdge = spotlight.focusEdgeId === edgeSelId;
@@ -2443,8 +3721,7 @@ export function SystemMapCanvas({
                   Boolean(spotlight.focusNodeId && (edge.from === spotlight.focusNodeId || edge.to === spotlight.focusNodeId));
                 const passiveDimmed = Boolean((spotlight.focusNodeId || spotlight.focusEdgeId) && !isIncident);
                 const egoDimmed = egoSet !== null && !(egoSet.has(edge.from) && egoSet.has(edge.to));
-                const searchDimmed = searchMatchIds !== null && !(searchMatchIds.has(edge.from) || searchMatchIds.has(edge.to));
-                const dimmed = egoDimmed || passiveDimmed || searchDimmed;
+                const dimmed = egoDimmed || passiveDimmed;
                 const isActiveEdge = isSpotlightEdge && !dimmed;
                 const visibleCountLabel = labelsReady && (!isCompactLod || isIncident) ? countLabel : undefined;
 
@@ -2454,11 +3731,17 @@ export function SystemMapCanvas({
                     isEdgeSelected,
                     isEdgeHovered,
                     style,
+                    dotColors,
                     d,
                     countLabel: visibleCountLabel,
                     inspectLabel: labelsReady && isEdgeHovered ? inspectLabel : undefined,
                   });
                 }
+
+                const arrowSym = edge.bidirectional ? "↔" : "→";
+                const tooltipText = edge.isBundle
+                  ? `${edge.count ?? 1} connections (${edge.kinds.join(", ")}): ${edge.from} ${arrowSym} ${edge.to} — click to inspect · double-click to expand`
+                  : `${edge.count ?? 1} ${edge.kind}${(edge.count ?? 1) === 1 ? "" : "s"}: ${edge.from} → ${edge.to} — click to inspect${edge.canCollapse ? " · double-click to group" : ""}`;
 
                 return (
                   <g
@@ -2470,23 +3753,30 @@ export function SystemMapCanvas({
                       e.stopPropagation();
                       onSelect(edgeSelId);
                     }}
+                    onDoubleClick={(e) => {
+                      if (!edge.canExpand && !edge.canCollapse) return;
+                      e.stopPropagation();
+                      toggleExpandEdgePair(edge.pairKey);
+                      if (selectedId === edgeSelId) onClearSelection?.();
+                    }}
                   >
-                    <title>{`${edge.count ?? 1} ${edge.kind}${(edge.count ?? 1) === 1 ? "" : "s"}: ${edge.from} → ${edge.to} — click to inspect`}</title>
+                    <title>{tooltipText}</title>
                     <path d={d} fill="none" stroke="transparent" strokeWidth={16} />
                     <path
                       d={d}
                       fill="none"
                       stroke={style.stroke}
-                      strokeWidth={isIncident ? 2.4 : 1.5}
+                      strokeWidth={isIncident ? 2.4 : edge.isBundle ? 1.85 : 1.5}
                       strokeDasharray={style.dash}
                       strokeLinecap="round"
                       strokeLinejoin="round"
-                      opacity={isActiveEdge ? 0 : dimmed ? 0.09 : isIncident ? 1 : 0.42}
+                      opacity={isActiveEdge ? 0 : dimmed ? 0.09 : isIncident ? 1 : edge.isBundle ? 0.56 : 0.42}
+                      markerStart={edge.bidirectional ? style.marker : undefined}
                       markerEnd={style.marker}
                     />
                     {visibleCountLabel && !dimmed && !isActiveEdge && (
                       <EdgePill label={visibleCountLabel} fill="var(--surface)" stroke={style.stroke}
-                        strokeWidth={1.25} textColor={style.stroke} />
+                        strokeWidth={1.25} textColor={style.stroke} dotColors={dotColors} />
                     )}
                   </g>
                 );
@@ -2497,7 +3787,7 @@ export function SystemMapCanvas({
                   {baseLayer}
                   {overlayEdges.length > 0 && (
                     <g style={{ pointerEvents: "none" }}>
-                      {overlayEdges.map(({ edge, isEdgeSelected, isEdgeHovered, style, d, countLabel, inspectLabel }) => (
+                      {overlayEdges.map(({ edge, isEdgeSelected, isEdgeHovered, style, dotColors, d, countLabel, inspectLabel }) => (
                         <g key={`overlay-${edge.id}`}>
                           <path
                             d={d}
@@ -2517,6 +3807,7 @@ export function SystemMapCanvas({
                             strokeLinecap="round"
                             strokeLinejoin="round"
                             opacity={1}
+                            markerStart={edge.bidirectional ? style.hoverMarker : undefined}
                             markerEnd={style.hoverMarker}
                           />
                           {inspectLabel ? (
@@ -2525,7 +3816,8 @@ export function SystemMapCanvas({
                           ) : countLabel && (
                             <EdgePill label={countLabel} fill={isEdgeSelected ? style.hoverStroke : "var(--surface)"}
                               stroke={style.hoverStroke} strokeWidth={isEdgeSelected ? 2 : 1.25}
-                              textColor={isEdgeSelected ? "#ffffff" : style.hoverStroke} />
+                              textColor={isEdgeSelected ? "#ffffff" : style.hoverStroke}
+                              dotColors={isEdgeSelected ? undefined : dotColors} />
                           )}
                         </g>
                       ))}
@@ -2539,9 +3831,7 @@ export function SystemMapCanvas({
             {leafNodes.map((n) => {
                 const egoDimmed = egoSet !== null && !egoSet.has(n.id);
                 const hoverDimmed = hoverSpotlightSet !== null && !hoverSpotlightSet.has(n.id);
-                const searchDimmed = searchMatchIds !== null && !searchMatchIds.has(n.id);
-                const isSearchMatch = searchMatchIds !== null && searchMatchIds.has(n.id);
-                const dimmed = egoDimmed || hoverDimmed || searchDimmed;
+                const dimmed = egoDimmed || hoverDimmed;
                 const hasSelectedDocked = Boolean(n.meta.docked?.some((d) => d.id === selectedId));
                 const isEntering = enteringNodeIds.has(n.id);
                 const isRecentToggle = recentToggledId === n.id;
@@ -2550,10 +3840,14 @@ export function SystemMapCanvas({
                   isCompactLod ? "lod-compact" : "",
                   selectedId === n.id || hasSelectedDocked ? "selected" : "",
                   isRecentToggle ? "just-toggled" : "",
-                  isSearchMatch ? "search-match" : "",
                   dimmed ? "dimmed" : "",
                   n.meta.kind === "domain" ? "kind-domain" : "",
-                  n.meta.kind === "external" ? "kind-external" : "",
+                  n.meta.kind === "domain" && n.meta.isOtherOrg ? "kind-domain-other-org" : "",
+                  n.meta.kind === "external"
+                    ? n.meta.externalBoundary === "third_party"
+                      ? "kind-external"
+                      : "kind-external-internal"
+                    : "",
                   n.meta.kind === "unit" ? "kind-unit" : "",
                   n.meta.kind === "system" && n.meta.mapped === false ? "kind-stub" : "",
                   n.meta.kind === "store" || n.meta.kind === "unassigned" ? "kind-store" : "",
@@ -2600,11 +3894,28 @@ export function SystemMapCanvas({
                       <div>
                         <div className="node-header">
                           <span className="node-kind">
-                            <NodeIcon kind={n.meta.kind} /> {n.meta.kind === "unit" ? "service group" : n.meta.kind}
+                            <NodeIcon kind={n.meta.kind} />{" "}
+                            {n.meta.kind === "unit"
+                              ? "service group"
+                              : n.meta.kind === "external"
+                                ? n.meta.externalBoundary === "third_party"
+                                  ? "3rd party"
+                                  : n.meta.externalBoundary === "internal_unmapped"
+                                    ? "internal edge"
+                                    : "external"
+                                : n.meta.kind}
                           </span>
                           <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
                             {n.meta.badge && (
-                              <span className={`badge ${n.meta.mapped === false || n.meta.kind === "unassigned" ? "amber" : ""}`}>
+                              <span
+                                className={`badge ${
+                                  n.meta.mapped === false ||
+                                  n.meta.kind === "unassigned" ||
+                                  (n.meta.kind === "external" && n.meta.externalBoundary !== "third_party")
+                                    ? "amber"
+                                    : ""
+                                }`}
+                              >
                                 {n.meta.badge}
                               </span>
                             )}
@@ -2661,31 +3972,41 @@ export function SystemMapCanvas({
                       )}
                       <div className="node-footer">
                         <span>{n.meta.countText ?? n.id}</span>
-                        {n.meta.expandable && (
+                        {(n.meta.expandable || n.meta.focusable) && (
                           <div style={{ display: "flex", gap: 4, flexShrink: 0 }}>
-                            {n.meta.kind === "system" && (
+                            {n.meta.focusable && focusedSystemId !== n.id && (
                               <button
                                 className="expand-btn focus-btn"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   setFocusedSystemId(n.id);
                                 }}
-                                title="Focus only this system and its direct neighbors"
+                                title={
+                                  n.meta.isDomain
+                                    ? n.meta.domainDepth && n.meta.domainDepth > 0
+                                      ? "Focus only this sub-domain and its direct neighbors"
+                                      : "Focus only this domain and its direct neighbors"
+                                    : n.meta.isUnit
+                                      ? "Focus only this service group and its direct neighbors"
+                                      : "Focus only this system and its direct neighbors"
+                                }
                               >
                                 Focus
                               </button>
                             )}
-                            <button
-                              className="expand-btn"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (n.meta.isDomain) toggleDomain(n.id);
-                                else if (n.meta.isUnit) toggleUnit(n.id);
-                                else handleToggleExpand(n.id);
-                              }}
-                            >
-                              Expand
-                            </button>
+                            {n.meta.expandable && (
+                              <button
+                                className="expand-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (n.meta.isDomain) toggleDomain(n.id);
+                                  else if (n.meta.isUnit) toggleUnit(n.id);
+                                  else handleToggleExpand(n.id);
+                                }}
+                              >
+                                Expand
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>

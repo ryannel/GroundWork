@@ -71,6 +71,8 @@ interface Props {
   toolbarExtra?: ReactNode;
   /** Optional legend rendered at bottom-left */
   legend?: ReactNode;
+  /** Optional contextual floating bar rendered at bottom-center */
+  bottomCenter?: ReactNode;
   /** Optional tooltip hint shown on the toolbar ? button */
   hint?: string;
   /** Optional minimap node rectangles rendered in bottom-right corner when diagram is large */
@@ -117,6 +119,7 @@ export function InteractiveViewport({
   breadcrumb,
   toolbarExtra,
   legend,
+  bottomCenter,
   hint,
   minimapItems,
   focusTarget,
@@ -206,7 +209,20 @@ export function InteractiveViewport({
   const dragMovedRef = useRef(false);
   const wasPinchRef = useRef(false);
 
-  const clampZoom = useCallback((z: number) => Math.max(minZoom, Math.min(maxZoom, z)), [minZoom, maxZoom]);
+  const getEffectiveMinZoom = useCallback(() => {
+    const el = containerRef.current;
+    if (!el || bounds.width <= 0 || bounds.height <= 0) return minZoom;
+    const rect = el.getBoundingClientRect();
+    const availW = Math.max(160, (rect.width || 960) - 80);
+    const availH = Math.max(160, (rect.height || 540) - 120);
+    const fitScale = Math.min(availW / bounds.width, availH / bounds.height);
+    return Math.max(0.02, Math.min(minZoom, fitScale * 0.65));
+  }, [bounds.width, bounds.height, minZoom]);
+
+  const clampZoom = useCallback(
+    (z: number) => Math.max(getEffectiveMinZoom(), Math.min(maxZoom, z)),
+    [getEffectiveMinZoom, maxZoom],
+  );
 
   const zoomAroundPoint = useCallback(
     (clientX: number, clientY: number, targetZoom: number) => {
@@ -241,7 +257,8 @@ export function InteractiveViewport({
       const padBottom = hasLegend ? 56 : 36;
       const availW = Math.max(160, viewW - padX * 2);
       const availH = Math.max(160, viewH - padTop - padBottom);
-      const scale = Math.max(minZoom, Math.min(maxFitZoom, Math.min(availW / bounds.width, availH / bounds.height)));
+      const effMinZoom = getEffectiveMinZoom();
+      const scale = Math.max(effMinZoom, Math.min(maxFitZoom, Math.min(availW / bounds.width, availH / bounds.height)));
       const nextZoom = +scale.toFixed(3);
       const nextX = Math.round((viewW - bounds.width * nextZoom) / 2 - bounds.minX * nextZoom);
       const nextY = Math.round(padTop + (availH - bounds.height * nextZoom) / 2 - bounds.minY * nextZoom);
@@ -251,7 +268,7 @@ export function InteractiveViewport({
         commitView({ x: nextX, y: nextY, zoom: nextZoom });
       }
     },
-    [bounds.minX, bounds.minY, bounds.width, bounds.height, hasLegend, maxFitZoom, minZoom, cancelCameraAnim, animateViewTo, commitView],
+    [bounds.minX, bounds.minY, bounds.width, bounds.height, hasLegend, maxFitZoom, getEffectiveMinZoom, cancelCameraAnim, animateViewTo, commitView],
   );
 
   const fitToViewRef = useRef(fitToView);
@@ -286,6 +303,10 @@ export function InteractiveViewport({
     if (!el) return;
 
     const onWheel = (e: WheelEvent) => {
+      const target = e.target as Element | null;
+      if (target?.closest(".canvas-control-panel, .gw-popover, .canvas-toolbar, .canvas-bottom-left, .canvas-bottom-center")) {
+        return;
+      }
       e.preventDefault();
       cancelCameraAnim();
       onPanOrZoomRef.current?.();
@@ -624,7 +645,7 @@ export function InteractiveViewport({
       onMouseOver={onMouseOver}
       onMouseLeave={onMouseLeave}
       onDoubleClick={(e) => {
-        if ((e.target as HTMLElement).closest("[data-no-pan], .node-card, .canvas-toolbar, .canvas-legend, .canvas-minimap, button, input, select")) return;
+        if ((e.target as HTMLElement).closest("[data-no-pan], .node-card, .canvas-toolbar, .canvas-legend, .canvas-bottom-center, .canvas-minimap, button, input, select")) return;
         fitToView(true);
       }}
     >
@@ -663,16 +684,17 @@ export function InteractiveViewport({
       </div>
 
       <div className="canvas-bottom-left" data-no-pan>
-        <div className="pill-group">
+        <div className="pill-group canvas-dock">
           <button className="icon-btn" onClick={() => zoomByStep(-0.18)} title="Zoom out">
             <Minus size={13} />
           </button>
-          <span className="mono" style={{ padding: "0 3px", color: "var(--text-muted)", minWidth: 36, textAlign: "center", fontSize: 11 }}>
+          <span className="mono canvas-zoom-readout" title="Current zoom">
             {Math.round(zoom * 100)}%
           </span>
           <button className="icon-btn" onClick={() => zoomByStep(0.18)} title="Zoom in">
             <Plus size={13} />
           </button>
+          <span className="dock-sep" aria-hidden="true" />
           <button className="icon-btn" onClick={() => fitToView(true)} title="Fit diagram to screen (or double-click background)">
             <Maximize2 size={12} /> Fit
           </button>
@@ -686,13 +708,22 @@ export function InteractiveViewport({
             </button>
           )}
           {hint && (
-            <span className="icon-btn" style={{ cursor: "help", padding: "4px 5px" }} title={hint}>
-              <HelpCircle size={13} />
-            </span>
+            <>
+              <span className="dock-sep" aria-hidden="true" />
+              <span className="icon-btn" style={{ cursor: "help", padding: "4px 5px" }} title={hint}>
+                <HelpCircle size={13} />
+              </span>
+            </>
           )}
         </div>
         {legend && <div className="canvas-legend">{legend}</div>}
       </div>
+
+      {bottomCenter && (
+        <div className="canvas-bottom-center" data-no-pan>
+          {bottomCenter}
+        </div>
+      )}
 
       {showMinimap && (() => {
         const pad = 8;

@@ -197,14 +197,27 @@ export function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      // Capture ⌘K / Ctrl+K reliably (both key and physical code for non-US layouts)
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key.toLowerCase() === "k" || e.code === "KeyK")) {
         e.preventDefault();
+        e.stopPropagation();
         setCmdOpen((o) => !o);
+        return;
+      }
+      // Universal "/" shortcut (never captured by macOS / desktop app shells)
+      if (e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        const target = e.target as HTMLElement | null;
+        const tag = target?.tagName;
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
+        if (!activeWs) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setCmdOpen(true);
       }
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, []);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [activeWs]);
 
   const navTargetIndex = useMemo(() => {
     const map = new Map<string, { entityId: string; tab?: string; endpoint?: string; table?: string; handler?: string }>();
@@ -509,7 +522,7 @@ export function App() {
     }
   }, [route, selectedMapId, space, originCapability]);
 
-  const handleSearchSelect = (hit: SearchHit) => {
+  const handleSearchSelect = (hit: SearchHit, options?: { openPage?: boolean }) => {
     if (!activeWs) return;
     if (hit.kind === "initiative") {
       navigate({
@@ -535,6 +548,33 @@ export function App() {
         ws: activeWs,
         ...(activeProject ? { project: activeProject } : {}),
         plan: hit.id.replace(/^plan:/, ""),
+      });
+      return;
+    }
+    const canLocateOnMap =
+      route.kind === "map" &&
+      !options?.openPage &&
+      !hit.navOptions &&
+      (hit.kind === "domain" ||
+        hit.targetNodeId.startsWith("domain:") ||
+        hit.targetNodeId.startsWith("system:") ||
+        hit.targetNodeId.startsWith("comp:") ||
+        hit.targetNodeId.startsWith("external:") ||
+        hit.targetNodeId.startsWith("store:") ||
+        hit.targetNodeId.startsWith("topic:"));
+    if (canLocateOnMap) {
+      navigate({
+        ...route,
+        select: hit.targetNodeId,
+      });
+      return;
+    }
+    if (hit.kind === "domain" || hit.targetNodeId.startsWith("domain:")) {
+      navigate({
+        kind: "map",
+        ws: activeWs,
+        ...(activeProject ? { project: activeProject } : {}),
+        select: hit.targetNodeId,
       });
       return;
     }
@@ -671,10 +711,10 @@ export function App() {
 
           <div className="topbar-right">
             {activeWs && (
-              <button className="cmd-btn" onClick={() => setCmdOpen(true)} title="Command Palette (⌘K)">
+              <button className="cmd-btn" onClick={() => setCmdOpen(true)} title="Search workspace (/ or ⌘K)">
                 <Search size={13} />
                 <span className="cmd-btn-label">Search…</span>
-                <kbd>⌘K</kbd>
+                <kbd>/</kbd>
               </button>
             )}
             <ThemeToggle />
@@ -1033,6 +1073,7 @@ export function App() {
             project={effectiveProject}
             initiatives={space?.initiatives}
             capabilities={space?.capabilities}
+            isOnMap={route.kind === "map"}
             onClose={() => setCmdOpen(false)}
             onSelect={handleSearchSelect}
           />

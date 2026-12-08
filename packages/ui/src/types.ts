@@ -1293,7 +1293,8 @@ export interface SpacePayload {
   readonly edges: readonly DerivedEdge[];
   readonly quality?: {
     readonly counts: import("@groundwork/schema").QualityCounts;
-    readonly findings?: readonly { id: string; layer: import("@groundwork/schema").QualityLayer; blocking: boolean; message: string; action: string }[];
+    readonly by_class?: import("@groundwork/schema").GapClassCounts;
+    readonly findings?: readonly { id: string; code?: string; axis?: string; layer: import("@groundwork/schema").QualityLayer; blocking: boolean; message: string; action: string }[];
   };
   readonly gaps: readonly ModelGap[];
   readonly roles: Readonly<Record<string, readonly string[]>>;

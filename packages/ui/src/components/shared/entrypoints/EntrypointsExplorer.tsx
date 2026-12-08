@@ -20,7 +20,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { EntityNavOptions } from "../../../router";
 import type { InterfaceDef, LoadedComponent, SchemaDef, SpacePayload } from "../../../types";
-import { buildCurlExample, cleanPathParamConstraints, stripGroupPrefix } from "../ApiReferenceView";
+import { buildCurlExample } from "../ApiReferenceView";
 import { CallGraphView } from "../CallGraphView";
 import { RequestSignatureCard, ResponsesSection } from "./ContractSections";
 import {
@@ -35,11 +35,18 @@ import { ExecutionSpine } from "./ExecutionSpine";
 import {
   buildExternalEntrypoints,
   buildUnifiedEntrypoints,
-  hasModeledLogic,
   type EntrypointItem,
   verbClass,
 } from "./model";
 import { SequenceDiagram } from "./SequenceDiagram";
+import {
+  buildSidebarSections,
+  buildSidebarTree,
+  flattenSidebarTree,
+  formatSidebarItemPath,
+  type SidebarGroup,
+  type SidebarSubGroup,
+} from "./sidebarTree";
 import { WireRail } from "./WireRail";
 
 interface Props {
@@ -53,20 +60,6 @@ interface Props {
   onSelectEntry?: (key: string) => void;
   onNavigate: (id: string, opts?: EntityNavOptions) => void;
   diffByEntity?: ReadonlyMap<string, "added" | "modified" | "removed">;
-}
-
-/** Find longest common path-segment prefix across ≥2 HTTP paths (e.g. "/api/v{version:apiVersion}"). */
-function commonPathPrefix(paths: readonly string[]): string {
-  if (paths.length < 2) return "";
-  const segLists = paths.map((p) => p.split("/").filter(Boolean));
-  const minLen = Math.min(...segLists.map((s) => s.length));
-  const shared: string[] = [];
-  for (let i = 0; i < minLen - 1; i++) {
-    const seg = segLists[0]![i]!;
-    if (segLists.every((s) => s[i] === seg)) shared.push(seg);
-    else break;
-  }
-  return shared.length >= 2 ? `/${shared.join("/")}` : "";
 }
 
 function PathTokens({ path }: { path: string }) {
@@ -145,6 +138,12 @@ export function EntrypointsExplorer({
   const [showProcedures, setShowProcedures] = useState(false);
   const [activeKey, setActiveKey] = useState<string | null>(selectedEntryKey ?? null);
   const [viewMode, setViewMode] = useState<"timeline" | "sequence" | "callgraph">("timeline");
+  const [logicExpanded, setLogicExpanded] = useState(false);
+  const [branchControl, setBranchControl] = useState<{ expanded: boolean; version: number }>({
+    expanded: true,
+    version: 0,
+  });
+  const [groupOpenMap, setGroupOpenMap] = useState<Record<string, boolean>>({});
   const [highlightOwner, setHighlightOwner] = useState<string | null>(null);
   const [pinnedOwner, setPinnedOwner] = useState<string | null>(null);
   const [activeStatus, setActiveStatus] = useState<string>("");
@@ -254,39 +253,78 @@ export function EntrypointsExplorer({
     );
   }, [procItems, query]);
 
-  // Group main items in fixed kind order: realtime -> events -> jobs -> screens -> http (by resource)
-  const groupedSections = useMemo(() => {
-    const order: Record<string, number> = { realtime: 0, events: 1, jobs: 2, screens: 3, http: 4 };
-    const byGroup = new Map<string, { section: string; items: EntrypointItem[] }>();
-    for (const it of filteredMain) {
-      const gKey = `${it.section}:${it.group}`;
-      const existing = byGroup.get(gKey);
-      if (existing) existing.items.push(it);
-      else byGroup.set(gKey, { section: it.section, items: [it] });
-    }
-    return [...byGroup.entries()]
-      .sort(([, a], [, b]) => {
-        const diff = (order[a.section] ?? 9) - (order[b.section] ?? 9);
-        if (diff !== 0) return diff;
-        return (a.items[0]?.group ?? "").localeCompare(b.items[0]?.group ?? "");
-      })
-      .map(([, val]) => ({ group: val.items[0]!.group, section: val.section, items: val.items }));
-  }, [filteredMain]);
+  // Hierarchical sidebar tree: collapses 1-item HTTP groups into flat Endpoints, nests large groups (>6) into sub-resources
+  const sidebarTree = useMemo(() => buildSidebarTree(filteredMain), [filteredMain]);
+  const sidebarSections = useMemo(() => buildSidebarSections(sidebarTree), [sidebarTree]);
 
   const flatSelectable = useMemo(
-    () => [...groupedSections.flatMap((g) => g.items), ...(showProcedures ? filteredProcs : [])],
-    [groupedSections, showProcedures, filteredProcs],
+    () => [...flattenSidebarTree(sidebarTree), ...(showProcedures ? filteredProcs : [])],
+    [sidebarTree, showProcedures, filteredProcs],
   );
 
   const activeItem = onlyChangedInPlan
     ? (flatSelectable.find((i) => i.key === activeKey) ?? flatSelectable[0] ?? data.items[0] ?? null)
     : (data.items.find((i) => i.key === activeKey) ?? flatSelectable[0] ?? data.items[0] ?? null);
 
+  const isSearchOrEffectFiltered =
+    query.trim().length > 0 || onlyChangedInPlan || effectFilter !== "all";
+  const hasCollapsibleGroups = sidebarTree.some((g) => !g.isFlatSingletons || g.subGroups.length > 0);
+
+  // When search query changes, reset manual collapse overrides so matching groups auto-reveal
+  useEffect(() => {
+    if (query.trim().length > 0) setGroupOpenMap({});
+  }, [query]);
+
+  const groupContainsActive = (g: SidebarGroup): boolean =>
+    Boolean(activeItem) &&
+    (g.directItems.some((i) => i.key === activeItem!.key) ||
+      g.subGroups.some((sg) => sg.items.some((i) => i.key === activeItem!.key)));
+
+  const subGroupContainsActive = (sg: SidebarSubGroup): boolean =>
+    Boolean(activeItem) && sg.items.some((i) => i.key === activeItem!.key);
+
+  const isGroupExpanded = (g: SidebarGroup): boolean => {
+    if (g.id in groupOpenMap) return Boolean(groupOpenMap[g.id]);
+    if (isSearchOrEffectFiltered) return true;
+    if (g.isFlatSingletons) return true;
+    if (groupContainsActive(g)) return true;
+    return sidebarTree.length <= 4 && filteredMain.length <= 20;
+  };
+
+  const isSubGroupExpanded = (sg: SidebarSubGroup): boolean => {
+    if (sg.id in groupOpenMap) return Boolean(groupOpenMap[sg.id]);
+    if (isSearchOrEffectFiltered) return true;
+    return subGroupContainsActive(sg);
+  };
+
+  const toggleGroupNode = (id: string, currentlyOpen: boolean) => {
+    setGroupOpenMap((prev) => ({ ...prev, [id]: !currentlyOpen }));
+  };
+
+  const allCollapsibleExpanded =
+    hasCollapsibleGroups &&
+    sidebarTree.every(
+      (g) =>
+        (g.isFlatSingletons || isGroupExpanded(g)) &&
+        g.subGroups.every((sg) => isSubGroupExpanded(sg)),
+    );
+
+  const toggleAllGroups = () => {
+    const nextOpen = !allCollapsibleExpanded;
+    const next: Record<string, boolean> = {};
+    for (const g of sidebarTree) {
+      if (!g.isFlatSingletons) next[g.id] = nextOpen;
+      for (const sg of g.subGroups) next[sg.id] = nextOpen;
+    }
+    setGroupOpenMap(next);
+  };
+
   // Reset per-item ephemeral state on switch
   useEffect(() => {
     setHighlightOwner(null);
     setPinnedOwner(null);
     setHighlightStatus(null);
+    setBranchControl((cur) => ({ expanded: true, version: cur.version + 1 }));
     setActiveStatus(activeItem?.richEndpoint?.responses[0]?.status ?? "");
   }, [activeItem?.key]);
 
@@ -334,6 +372,7 @@ export function EntrypointsExplorer({
       }
       if (e.key === "s" && activeItem?.handler) {
         e.preventDefault();
+        setLogicExpanded(true);
         setViewMode((m) => (m === "timeline" ? "sequence" : "timeline"));
         return;
       }
@@ -377,8 +416,7 @@ export function EntrypointsExplorer({
 
   const effectiveHighlightOwner = pinnedOwner ?? highlightOwner;
 
-  const isSequenceWide = viewMode === "sequence" && hasModeledLogic(activeItem);
-  const gridClass = `ep-grid ${data.items.length === 1 ? "single-item" : ""} ${isSequenceWide ? "two-pane" : ""}`;
+  const gridClass = `ep-grid ${data.items.length === 1 ? "single-item" : ""}`;
 
   return (
     <div className="ep-explorer">
@@ -458,93 +496,213 @@ export function EntrypointsExplorer({
             )}
 
             <div ref={railScrollRef} className="ep-rail-scroll">
-              {groupedSections.length === 0 && (
+              {sidebarSections.length === 0 && (
                 <div style={{ fontSize: 12, color: "var(--text-faint)", padding: "8px 4px" }}>
                   No matching entrypoints.
                 </div>
               )}
-              {groupedSections.map((g) => {
-                const httpPaths = g.items.filter((i) => i.kind === "http").map((i) => i.pathOrName);
-                const sharedPrefix = httpPaths.length === g.items.length ? commonPathPrefix(httpPaths) : "";
-                return (
-                  <div key={`${g.section}:${g.group}`} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-                    <div className="ep-rail-group-hdr" title={sharedPrefix || g.group}>
-                      <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                        {sharedPrefix ? (
-                          <span className="mono" style={{ textTransform: "none", fontWeight: 600 }}>
-                            {sharedPrefix}
-                          </span>
-                        ) : (
-                          g.group
-                        )}
-                      </span>
-                      <span>{g.items.length}</span>
-                    </div>
-                    {g.items.map((it) => {
-                      const isActive = activeItem?.key === it.key;
-                      const diffMeta = endpointDiffMeta(it.diffKind);
-                      const isRemoved = it.diffKind === "removed";
-                      const rawDisplay =
-                        sharedPrefix && it.pathOrName.startsWith(sharedPrefix)
-                          ? it.pathOrName.slice(sharedPrefix.length) || "/"
-                          : it.kind === "http"
-                            ? stripGroupPrefix(it.pathOrName, g.group)
-                            : it.pathOrName;
-                      const displayPath = cleanPathParamConstraints(rawDisplay);
-                      return (
-                        <button
-                          key={it.key}
-                          ref={(el) => {
-                            if (el) itemRefs.current.set(it.key, el);
-                            else itemRefs.current.delete(it.key);
-                          }}
-                          type="button"
-                          className={`ep-rail-item ${isActive ? "active" : ""}`}
-                          style={{
-                            alignItems: "flex-start",
-                            borderLeft: diffMeta ? `3px solid ${diffMeta.accentColor}` : undefined,
-                          }}
-                          onClick={() => selectEntry(it.key)}
-                          title={it.signature}
+              {sidebarSections.map((sec, secIdx) => {
+                const isMultiSection = sidebarSections.length > 1;
+                const isSingleDefaultNonHttp =
+                  sec.section !== "http" && sec.groups.length === 1 && sec.groups[0]!.subGroups.length === 0;
+                const secHasCollapsible = sec.groups.some((g) => !g.isFlatSingletons);
+
+                const renderItemRow = (it: EntrypointItem, g: SidebarGroup, subGroup?: SidebarSubGroup) => {
+                  const isActive = activeItem?.key === it.key;
+                  const diffMeta = endpointDiffMeta(it.diffKind);
+                  const isRemoved = it.diffKind === "removed";
+                  const displayPath = formatSidebarItemPath(it, g, subGroup);
+                  const shortVerb = it.verb === "DELETE" ? "DEL" : it.verb;
+                  return (
+                    <button
+                      key={it.key}
+                      ref={(el) => {
+                        if (el) itemRefs.current.set(it.key, el);
+                        else itemRefs.current.delete(it.key);
+                      }}
+                      type="button"
+                      className={`ep-rail-item ${isActive ? "active" : ""}`}
+                      style={{
+                        borderLeft: diffMeta ? `3px solid ${diffMeta.accentColor}` : undefined,
+                      }}
+                      onClick={() => selectEntry(it.key)}
+                      title={it.signature}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
+                        <span
+                          className={`ep-verb ep-verb-compact ${verbClass(it.verb, it.kind)}`}
+                          style={{ opacity: isRemoved ? 0.65 : 1 }}
                         >
-                          <div style={{ display: "flex", alignItems: "flex-start", gap: 7, minWidth: 0, flex: 1 }}>
-                            <span
-                              className={`ep-verb ${verbClass(it.verb, it.kind)}`}
-                              style={{ marginTop: 1, opacity: isRemoved ? 0.65 : 1 }}
-                            >
-                              {it.verb}
-                            </span>
-                            <span
-                              className="mono"
-                              style={{
-                                fontSize: 11.5,
-                                fontWeight: isActive ? 700 : 500,
-                                color: isRemoved ? "var(--rose-ink)" : isActive ? "var(--text)" : "var(--text-muted)",
-                                textDecoration: isRemoved ? "line-through" : undefined,
-                                opacity: isRemoved ? 0.8 : 1,
-                                lineHeight: 1.35,
-                                wordBreak: "break-word",
-                                overflowWrap: "anywhere",
-                                textAlign: "left",
-                              }}
-                            >
-                              <PathTokens path={displayPath} />
-                            </span>
-                          </div>
-                          <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0, marginTop: 1 }}>
-                            {diffMeta && (
-                              <span
-                                className={`badge ${diffMeta.badgeClass}`}
-                                style={{ fontSize: 9.5, padding: "1px 5px", lineHeight: 1.2 }}
-                              >
-                                {diffMeta.shortLabel}
-                              </span>
-                            )}
-                            <EntrypointEffectIcons item={it} showUnmodeled={Boolean(comp)} showDiff={false} />
-                          </div>
+                          {shortVerb}
+                        </span>
+                        <span
+                          className="mono ep-rail-path"
+                          style={{
+                            fontWeight: isActive ? 700 : 500,
+                            color: isRemoved ? "var(--rose-ink)" : isActive ? "var(--text)" : "var(--text-muted)",
+                            textDecoration: isRemoved ? "line-through" : undefined,
+                            opacity: isRemoved ? 0.8 : 1,
+                          }}
+                        >
+                          <PathTokens path={displayPath} />
+                        </span>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                        {diffMeta && (
+                          <span
+                            className={`badge ${diffMeta.badgeClass}`}
+                            style={{ fontSize: 9.5, padding: "1px 5px", lineHeight: 1.2 }}
+                          >
+                            {diffMeta.shortLabel}
+                          </span>
+                        )}
+                        <EntrypointEffectIcons item={it} showUnmodeled={Boolean(comp)} showDiff={false} />
+                      </div>
+                    </button>
+                  );
+                };
+
+                if (isSingleDefaultNonHttp) {
+                  const g = sec.groups[0]!;
+                  const open = isGroupExpanded(g);
+                  const hasActive = groupContainsActive(g);
+                  return (
+                    <div
+                      key={sec.section}
+                      className={`ep-sidebar-section ${secIdx > 0 ? "has-divider" : ""}`}
+                    >
+                      <button
+                        type="button"
+                        className={`ep-sidebar-section-toggle ${hasActive && !open ? "has-active" : ""}`}
+                        onClick={() => toggleGroupNode(g.id, open)}
+                        aria-expanded={open}
+                      >
+                        <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                          {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                          <span>{sec.label}</span>
+                        </span>
+                        <span className="ep-tree-count">{sec.totalCount}</span>
+                      </button>
+                      {open && (
+                        <div style={{ display: "flex", flexDirection: "column", gap: 1, marginTop: 2 }}>
+                          {g.directItems.map((it) => renderItemRow(it, g))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
+                const sectionNodeId = `__section__:${sec.section}`;
+                const sectionOpen =
+                  sectionNodeId in groupOpenMap ? Boolean(groupOpenMap[sectionNodeId]) : true;
+                const sectionHasActive = sec.groups.some((g) => groupContainsActive(g));
+
+                return (
+                  <div
+                    key={sec.section}
+                    className={`ep-sidebar-section ${secIdx > 0 ? "has-divider" : ""}`}
+                  >
+                    {(isMultiSection || secHasCollapsible) && (
+                      <div className="ep-sidebar-section-hdr" style={{ padding: 0 }}>
+                        <button
+                          type="button"
+                          className={`ep-sidebar-section-toggle ${sectionHasActive && !sectionOpen ? "has-active" : ""}`}
+                          style={{ flex: 1 }}
+                          onClick={() => toggleGroupNode(sectionNodeId, sectionOpen)}
+                          aria-expanded={sectionOpen}
+                        >
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
+                            {sectionOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                            <span>{sec.label}</span>
+                          </span>
+                          <span className="ep-tree-count">{sec.totalCount}</span>
                         </button>
-                      );
-                    })}
+                        {sectionOpen && sec.section === "http" && hasCollapsibleGroups && (
+                          <button
+                            type="button"
+                            className="ep-tree-expand-all"
+                            onClick={toggleAllGroups}
+                          >
+                            {allCollapsibleExpanded ? "Collapse all" : "Expand all"}
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {sectionOpen && (
+                    <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+                      {sec.groups.map((g) => {
+                        const open = isGroupExpanded(g);
+                        const hasActive = groupContainsActive(g);
+
+                        if (g.isFlatSingletons) {
+                          return (
+                            <div key={g.id} className="ep-tree-group">
+                              {(!isMultiSection || sec.groups.length > 1) && (
+                                <div className="ep-rail-group-hdr">
+                                  <span>{g.label}</span>
+                                  <span>{g.totalCount}</span>
+                                </div>
+                              )}
+                              <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+                                {g.directItems.map((it) => renderItemRow(it, g))}
+                              </div>
+                            </div>
+                          );
+                        }
+
+                        return (
+                          <div key={g.id} className="ep-tree-group">
+                            <button
+                              type="button"
+                              className={`ep-tree-folder ${open ? "is-open" : ""} ${hasActive && !open ? "has-active" : ""}`}
+                              onClick={() => toggleGroupNode(g.id, open)}
+                              aria-expanded={open}
+                              title={g.label}
+                            >
+                              <span className="ep-tree-folder-left">
+                                {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                                <span className="ep-tree-folder-label">{g.label}</span>
+                              </span>
+                              <span className="ep-tree-count">{g.totalCount}</span>
+                            </button>
+
+                            {open && (
+                              <div className="ep-tree-children">
+                                {g.directItems.map((it) => renderItemRow(it, g))}
+                                {g.subGroups.map((sg) => {
+                                  const subOpen = isSubGroupExpanded(sg);
+                                  const subActive = subGroupContainsActive(sg);
+                                  return (
+                                    <div key={sg.id} className="ep-tree-subgroup">
+                                      <button
+                                        type="button"
+                                        className={`ep-tree-subfolder ${subOpen ? "is-open" : ""} ${subActive && !subOpen ? "has-active" : ""}`}
+                                        onClick={() => toggleGroupNode(sg.id, subOpen)}
+                                        aria-expanded={subOpen}
+                                        title={`${g.label}/${sg.label}`}
+                                      >
+                                        <span className="ep-tree-folder-left">
+                                          {subOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                                          <span className="ep-tree-folder-label mono">{sg.label}</span>
+                                        </span>
+                                        <span className="ep-tree-count">{sg.items.length}</span>
+                                      </button>
+                                      {subOpen && (
+                                        <div className="ep-tree-subchildren">
+                                          {sg.items.map((it) => renderItemRow(it, g, sg))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                    )}
                   </div>
                 );
               })}
@@ -631,43 +789,6 @@ export function EntrypointsExplorer({
                   <a href={activeItem.richEndpoint.docUrl} target="_blank" rel="noreferrer" className="entity-link neutral" style={{ fontSize: 11 }}>
                     Docs <ExternalLink size={10} />
                   </a>
-                )}
-                {(hasModeledLogic(activeItem) || (comp && space?.component_code_info?.[comp.id]?.call_graph_summary)) && (
-                  <div className="pill-group" style={{ marginLeft: "auto", display: "inline-flex" }}>
-                    {hasModeledLogic(activeItem) && (
-                      <>
-                        <button
-                          type="button"
-                          className={`icon-btn ${viewMode === "timeline" ? "active" : ""}`}
-                          style={{ fontSize: 11, padding: "3px 9px" }}
-                          onClick={() => setViewMode("timeline")}
-                          title="Execution Spine (press s)"
-                        >
-                          <ListTree size={12} /> Timeline
-                        </button>
-                        <button
-                          type="button"
-                          className={`icon-btn ${viewMode === "sequence" ? "active" : ""}`}
-                          style={{ fontSize: 11, padding: "3px 9px" }}
-                          onClick={() => setViewMode("sequence")}
-                          title="Swimlane Sequence Diagram (press s)"
-                        >
-                          <Workflow size={12} /> Sequence
-                        </button>
-                      </>
-                    )}
-                    {comp && space?.component_code_info?.[comp.id]?.call_graph_summary && (
-                      <button
-                        type="button"
-                        className={`icon-btn ${viewMode === "callgraph" ? "active" : ""}`}
-                        style={{ fontSize: 11, padding: "3px 9px" }}
-                        onClick={() => setViewMode("callgraph")}
-                        title="AST Call Graph (zero-build)"
-                      >
-                        <Network size={12} /> Call Graph
-                      </button>
-                    )}
-                  </div>
                 )}
               </div>
                 );
@@ -776,6 +897,7 @@ export function EntrypointsExplorer({
                             setPinnedOwner((cur) => {
                               const next = cur === t.owner ? null : t.owner;
                               setHighlightOwner(next);
+                              if (next) setLogicExpanded(true);
                               return next;
                             });
                           }}
@@ -849,139 +971,10 @@ export function EntrypointsExplorer({
               )}
             </div>
 
-            {/* 1. Request Signature (expands in place) */}
+            {/* 1. Request Contract (open by default, collapsible) */}
             {activeItem.richEndpoint && <RequestSignatureCard ep={activeItem.richEndpoint} />}
 
-            {/* 2. Execution Logic (Hero Content — Timeline Spine, Sequence Diagram, or AST Call Graph) */}
-            {comp && (
-              viewMode === "callgraph" && space ? (
-                <div className="ep-card">
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
-                    <div className="section-title" style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: 6 }}>
-                      <Network size={12} />
-                      Call Graph
-                    </div>
-                    <span style={{ fontSize: 11, color: "var(--text-faint)" }}>
-                      Click any function to inspect dependencies &amp; execution flow
-                    </span>
-                  </div>
-                  {(() => {
-                    const codeInfo = space.component_code_info?.[comp.id];
-                    const parseCite = (raw: unknown, citeBase?: string): { file?: string; line?: number } => {
-                      if (typeof raw === "string") {
-                        const m = raw.match(/^(?:([^:#]+):)?([^#]+?)(?:#L(\d+))?$/);
-                        if (m) {
-                          const f = m[2]?.startsWith("#") ? citeBase?.split(":")[1] : m[2];
-                          return { file: f, line: m[3] ? Number.parseInt(m[3], 10) : undefined };
-                        }
-                      } else if (raw && typeof raw === "object") {
-                        const obj = raw as { path?: string; lines?: [number, number] };
-                        if (obj.path) return { file: obj.path, line: obj.lines?.[0] };
-                      }
-                      return {};
-                    };
-                    let tFile: string | undefined;
-                    let tLine: number | undefined;
-                    let tSym: string | undefined;
-                    // 1. Try handler cites / cite_base
-                    if (activeItem.handler?.cites?.[0]) {
-                      const c = parseCite(activeItem.handler.cites[0], activeItem.handler.cite_base);
-                      tFile = c.file;
-                      tLine = c.line;
-                    }
-                    if (!tFile && activeItem.handler?.cite_base) {
-                      const parts = activeItem.handler.cite_base.split(":");
-                      tFile = parts.length > 1 ? parts.slice(1).join(":") : parts[0];
-                    }
-                    // 2. Try richEndpoint cites
-                    const richCites = (activeItem.richEndpoint as { readonly cites?: readonly unknown[] } | undefined)?.cites;
-                    if (!tFile && richCites?.[0]) {
-                      const c = parseCite(richCites[0]);
-                      tFile = c.file;
-                      tLine = c.line;
-                    }
-                    // 3. Fallback: match scanned surface by verb + path
-                    if (!tFile && codeInfo?.matched_surfaces) {
-                      const normP = activeItem.pathOrName.replace(/\/+$/, "").toLowerCase();
-                      const matchSurf = codeInfo.matched_surfaces.find(
-                        (s) =>
-                          s.kind === "route" &&
-                          String(s.details?.method ?? "").toUpperCase() === activeItem.verb.toUpperCase() &&
-                          String(s.details?.path ?? "").replace(/\/+$/, "").toLowerCase() === normP,
-                      );
-                      if (matchSurf) {
-                        tFile = matchSurf.file;
-                        tLine = matchSurf.lines?.[0];
-                        tSym = matchSurf.symbol;
-                      }
-                    }
-                    return (
-                      <CallGraphView
-                        space={space}
-                        codeInfo={codeInfo}
-                        mode="trigger"
-                        triggerFile={tFile}
-                        triggerLine={tLine}
-                        triggerSymbol={tSym}
-                        handlerId={activeItem.handler?.id}
-                      />
-                    );
-                  })()}
-                </div>
-              ) : activeItem.handler && activeItem.handler.steps.length > 0 ? (
-                <div className="ep-card">
-                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 12 }}>
-                    <div className="section-title" style={{ margin: 0, display: "inline-flex", alignItems: "center", gap: 6 }}>
-                      <GitBranch size={12} />
-                      {viewMode === "sequence" ? "Sequence Flow" : "Execution Flow"}
-                    </div>
-                    <span style={{ fontSize: 11, color: "var(--text-faint)" }}>
-                      {viewMode === "sequence" ? "Click any arrow to jump to target" : "Hover a step to copy #id"}
-                    </span>
-                  </div>
-
-                  {viewMode === "sequence" ? (
-                    <SequenceDiagram
-                      compName={comp.slug}
-                      triggerLabel={activeItem.signature}
-                      triggerKind={activeItem.kind}
-                      steps={activeItem.handler.steps}
-                      proceduresById={data.proceduresById}
-                      resolveTarget={data.resolveTarget}
-                      onNavigate={(id) => onNavigate(id)}
-                    />
-                  ) : (
-                    <ExecutionSpine
-                      steps={activeItem.handler.steps}
-                      citeBase={activeItem.handler.cite_base}
-                      onNavigate={(id) => onNavigate(id)}
-                      diffByStepId={activeStepDiff}
-                      resolveTarget={data.resolveTarget}
-                      proceduresById={data.proceduresById}
-                      highlightTargetOwner={effectiveHighlightOwner}
-                      highlightStatus={highlightStatus}
-                      onSelectStatus={(st) => {
-                        setActiveStatus(st);
-                        setHighlightStatus((cur) => (cur === st ? null : st));
-                      }}
-                    />
-                  )}
-                </div>
-              ) : (
-                <div
-                  className="ep-card"
-                  style={{ background: "var(--bg)", borderColor: "var(--border)" }}
-                >
-                  <div style={{ fontSize: 12.5, color: "var(--text-muted)", lineHeight: 1.5 }}>
-                    {activeItem.diffKind === "added"
-                      ? "Planned new endpoint — internal handler steps will be added when this capability is built."
-                      : "Endpoint contract detected from source code."}
-                  </div>
-                </div>
-              )
-            )}
-
-            {/* 3. Responses & Failure Modes (synced with WireRail & Spine) */}
+            {/* 2. Responses & Failure Modes (contract-first, synced with WireRail) */}
             <ResponsesSection
               item={activeItem}
               activeStatus={activeStatus}
@@ -990,18 +983,253 @@ export function EntrypointsExplorer({
                 setHighlightStatus((cur) => (cur === st ? null : st));
               }}
             />
-          </div>
-        )}
 
-        {/* Pane 3: Contextual Right Wire Rail (hidden when Sequence widens to 2-pane) */}
-        {activeItem && !isSequenceWide && (
-          <WireRail
-            item={activeItem}
-            space={space}
-            activeStatus={activeStatus}
-            onNavigate={(id) => onNavigate(id)}
-            onSelectEntryKey={(k) => selectEntry(k)}
-          />
+            {/* 3. Execution Logic (collapsed by default — Timeline Spine, Sequence Diagram, or AST Call Graph) */}
+            {comp && (
+              (() => {
+                const hasSteps = Boolean(activeItem.handler && activeItem.handler.steps.length > 0);
+                const hasCallGraph = Boolean(space?.component_code_info?.[comp.id]?.call_graph_summary);
+                if (!hasSteps && !hasCallGraph) {
+                  return (
+                    <div
+                      className="ep-card"
+                      style={{ background: "var(--bg)", borderColor: "var(--border)", padding: "12px 16px" }}
+                    >
+                      <div style={{ fontSize: 12, color: "var(--text-faint)", lineHeight: 1.5 }}>
+                        {activeItem.diffKind === "added"
+                          ? "Planned new endpoint — internal handler steps will be added when this capability is built."
+                          : "Endpoint contract detected from source code. No modeled execution steps yet."}
+                      </div>
+                    </div>
+                  );
+                }
+                const stepCount = activeItem.handler?.steps.length ?? 0;
+                const hasBranches = Boolean(
+                  activeItem.handler?.steps.some(
+                    (s) =>
+                      (s.then && s.then.length > 0) ||
+                      (s.else && s.else.length > 0) ||
+                      (s.steps && s.steps.length > 0) ||
+                      (s.try && s.try.length > 0) ||
+                      (s.catch && s.catch.length > 0) ||
+                      (s.finally && s.finally.length > 0) ||
+                      (s.parallel && s.parallel.length > 0) ||
+                      (s.retry?.exhausted && s.retry.exhausted.length > 0),
+                  ),
+                );
+                return (
+                  <div className="ep-card" style={{ padding: logicExpanded ? "14px 18px 16px" : "12px 16px" }}>
+                    <div className="ep-logic-hdr">
+                      <button
+                        type="button"
+                        className="ep-collapse-hdr"
+                        style={{ flex: 1 }}
+                        onClick={() => setLogicExpanded((v) => !v)}
+                        aria-expanded={logicExpanded}
+                      >
+                        <div style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, flexWrap: "wrap" }}>
+                          {logicExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                          <GitBranch size={12} color="var(--text-muted)" />
+                          <span className="section-title" style={{ margin: 0 }}>
+                            Execution Logic
+                          </span>
+                          {stepCount > 0 && (
+                            <span className="badge" style={{ fontSize: 10.5, fontVariantNumeric: "tabular-nums" }}>
+                              {stepCount} {stepCount === 1 ? "step" : "steps"}
+                            </span>
+                          )}
+                          {!logicExpanded && activeItem.touches.length > 0 && (
+                            <span style={{ fontSize: 11.5, color: "var(--text-faint)" }}>
+                              · touches {activeItem.touches.map((t) => t.owner).slice(0, 3).join(", ")}
+                              {activeItem.touches.length > 3 ? ` +${activeItem.touches.length - 3}` : ""}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+
+                      <div style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
+                        {logicExpanded && viewMode === "timeline" && hasBranches && (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            style={{ fontSize: 11, padding: "3px 8px", color: "var(--text-muted)" }}
+                            onClick={() =>
+                              setBranchControl((cur) => ({
+                                expanded: !cur.expanded,
+                                version: cur.version + 1,
+                              }))
+                            }
+                            title={branchControl.expanded ? "Collapse all branches" : "Expand all branches"}
+                          >
+                            {branchControl.expanded ? "Collapse branches" : "Expand branches"}
+                          </button>
+                        )}
+                        <div className="pill-group" style={{ display: "inline-flex", flexShrink: 0 }}>
+                          {hasSteps && (
+                            <>
+                              <button
+                                type="button"
+                                className={`icon-btn ${logicExpanded && viewMode === "timeline" ? "active" : ""}`}
+                                style={{ fontSize: 11, padding: "3px 8px" }}
+                                onClick={() => {
+                                  setViewMode("timeline");
+                                  setLogicExpanded(true);
+                                }}
+                                title="Execution Spine (press s)"
+                              >
+                                <ListTree size={12} /> Timeline
+                              </button>
+                              <button
+                                type="button"
+                                className={`icon-btn ${logicExpanded && viewMode === "sequence" ? "active" : ""}`}
+                                style={{ fontSize: 11, padding: "3px 8px" }}
+                                onClick={() => {
+                                  setViewMode("sequence");
+                                  setLogicExpanded(true);
+                                }}
+                                title="Swimlane Sequence Diagram (press s)"
+                              >
+                                <Workflow size={12} /> Sequence
+                              </button>
+                            </>
+                          )}
+                          {hasCallGraph && (
+                            <button
+                              type="button"
+                              className={`icon-btn ${logicExpanded && viewMode === "callgraph" ? "active" : ""}`}
+                              style={{ fontSize: 11, padding: "3px 8px" }}
+                              onClick={() => {
+                                setViewMode("callgraph");
+                                setLogicExpanded(true);
+                              }}
+                              title="AST Call Graph (zero-build)"
+                            >
+                              <Network size={12} /> Call Graph
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {logicExpanded && (
+                      <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--border)" }}>
+                        {viewMode === "callgraph" && space ? (
+                          (() => {
+                            const codeInfo = space.component_code_info?.[comp.id];
+                            const parseCite = (raw: unknown, citeBase?: string): { file?: string; line?: number } => {
+                              if (typeof raw === "string") {
+                                const trimmed = raw.trim();
+                                if (trimmed.startsWith("#")) {
+                                  const lm = trimmed.match(/^#L(\d+)(?:-L?\d+)?$/);
+                                  const baseParts = citeBase?.split(":");
+                                  const baseFile = baseParts
+                                    ? baseParts.length > 1
+                                      ? baseParts.slice(1).join(":")
+                                      : baseParts[0]
+                                    : undefined;
+                                  return { file: baseFile, line: lm?.[1] ? Number.parseInt(lm[1], 10) : undefined };
+                                }
+                                const m = trimmed.match(/^(?:([^:#]+):)?([^#]+?)(?:#L(\d+)(?:-L?\d+)?)?$/);
+                                if (m) {
+                                  return { file: m[2], line: m[3] ? Number.parseInt(m[3], 10) : undefined };
+                                }
+                              } else if (raw && typeof raw === "object") {
+                                const obj = raw as { path?: string; lines?: [number, number] };
+                                if (obj.path) return { file: obj.path, line: obj.lines?.[0] };
+                              }
+                              return {};
+                            };
+                            let tFile: string | undefined;
+                            let tLine: number | undefined;
+                            let tSym: string | undefined;
+                            if (activeItem.handler?.cites?.[0]) {
+                              const c = parseCite(activeItem.handler.cites[0], activeItem.handler.cite_base);
+                              tFile = c.file;
+                              tLine = c.line;
+                            }
+                            if (!tFile && activeItem.handler?.cite_base) {
+                              const parts = activeItem.handler.cite_base.split(":");
+                              tFile = parts.length > 1 ? parts.slice(1).join(":") : parts[0];
+                            }
+                            const richCites = (activeItem.richEndpoint as { readonly cites?: readonly unknown[] } | undefined)?.cites;
+                            if ((!tFile || !tLine) && richCites?.[0]) {
+                              const c = parseCite(richCites[0]);
+                              tFile = tFile ?? c.file;
+                              tLine = tLine ?? c.line;
+                            }
+                            if ((!tFile || !tLine || !tSym) && codeInfo?.matched_surfaces) {
+                              const normP = activeItem.pathOrName.replace(/\/+$/, "").toLowerCase();
+                              const matchSurf = codeInfo.matched_surfaces.find(
+                                (s) =>
+                                  s.kind === "route" &&
+                                  String(s.details?.method ?? "").toUpperCase() === activeItem.verb.toUpperCase() &&
+                                  String(s.details?.path ?? "").replace(/\/+$/, "").toLowerCase() === normP,
+                              );
+                              if (matchSurf) {
+                                tFile = tFile ?? matchSurf.file;
+                                tLine = tLine ?? matchSurf.lines?.[0];
+                                tSym = tSym ?? matchSurf.symbol;
+                              }
+                            }
+                            return (
+                              <CallGraphView
+                                space={space}
+                                codeInfo={codeInfo}
+                                mode="trigger"
+                                triggerFile={tFile}
+                                triggerLine={tLine}
+                                triggerSymbol={tSym}
+                                handlerId={activeItem.handler?.id}
+                              />
+                            );
+                          })()
+                        ) : activeItem.handler && viewMode === "sequence" ? (
+                          <SequenceDiagram
+                            compName={comp.slug}
+                            triggerLabel={activeItem.signature}
+                            triggerKind={activeItem.kind}
+                            steps={activeItem.handler.steps}
+                            proceduresById={data.proceduresById}
+                            resolveTarget={data.resolveTarget}
+                            onNavigate={(id) => onNavigate(id)}
+                          />
+                        ) : activeItem.handler ? (
+                          <ExecutionSpine
+                            steps={activeItem.handler.steps}
+                            citeBase={activeItem.handler.cite_base}
+                            onNavigate={(id) => onNavigate(id)}
+                            diffByStepId={activeStepDiff}
+                            resolveTarget={data.resolveTarget}
+                            proceduresById={data.proceduresById}
+                            highlightTargetOwner={effectiveHighlightOwner}
+                            highlightStatus={highlightStatus}
+                            branchControl={branchControl}
+                            onSelectStatus={(st) => {
+                              setActiveStatus(st);
+                              setHighlightStatus((cur) => (cur === st ? null : st));
+                            }}
+                          />
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
+            )}
+
+            {/* 4. Wire Examples & Contextual Metadata (moved below Execution Logic for full-width reading) */}
+            <WireRail
+              item={activeItem}
+              space={space}
+              activeStatus={activeStatus}
+              onSelectStatus={(st) => {
+                setActiveStatus(st);
+                setHighlightStatus(null);
+              }}
+              onNavigate={(id) => onNavigate(id)}
+              onSelectEntryKey={(k) => selectEntry(k)}
+            />
+          </div>
         )}
       </div>
     </div>
