@@ -15,6 +15,7 @@ export const TOP_LEVEL_COMMANDS = [
   "plan",
   "design",
   "schema",
+  "external",
   "id",
   "help",
 ] as const;
@@ -113,7 +114,7 @@ CORE CONCEPTS
        • Coverage    — Are all repos, packages, routes, and tables accounted for?
        • Freshness   — Have cited files or Git commits drifted since last scan?
        • Depth       — Do components have orientation, handlers, and contracts?
-     Inspect gaps anytime with 'groundwork map gaps --blocking'.
+     Inspect gaps anytime with 'groundwork map gaps --class unexpected_scanner'.
 
   5. 4-PILLAR PLANS
      Change plans live under plans/<slug>/ and combine four gated pillars:
@@ -156,7 +157,7 @@ COMMON WORKFLOWS
      npm run groundwork -- workspace init workspaces/my-org --name "My Org"
      # Add repos under repos: in workspaces/my-org/workspace.yaml, then:
      npm run groundwork -- workspace refresh workspace:my-org --sync
-     npm run groundwork -- map gaps --workspace workspace:my-org --blocking
+     npm run groundwork -- map gaps --workspace workspace:my-org --severity error
      npm run groundwork -- orient list --workspace workspace:my-org --missing
 
   D. EXPLORE AN ARCHITECTURE (HUMANS & AGENTS)
@@ -408,7 +409,7 @@ SYNOPSIS
     groundwork map impact <id> [--workspace <ws>] [--direction upstream|downstream|both] [--depth <n>] [--json]
     groundwork map trace <from-id> [--to <to-id>] [--depth <n>] [--workspace <ws>] [--json]
     groundwork map context <id> [--focus all|behavior|contracts|data|gaps|ui] [--budget <tokens>] [--workspace <ws>] [--json]
-    groundwork map gaps [--workspace <ws>] [--layer scanner_error|warning|semantic|maintenance] [--axis <axis>] [--severity <sev>] [--blocking] [--component <id>] [--system <id>] [--limit <n>] [--json]
+    groundwork map gaps [--workspace <ws>] [--class unexpected_scanner|unexpected_llm|possible_pattern|expected] [--severity error|warning|info] [--axis <axis>] [--component <id>] [--system <id>] [--limit <n>] [--json]
     groundwork map completeness [--workspace <ws>] [--json]
     groundwork map sql [<query>] [--schema] [--limit <n>] [--workspace <ws>] [--json]
 
@@ -435,7 +436,7 @@ EXAMPLES
     groundwork map find "orders" --workspace workspace:acme-studios
     groundwork map context service:orders-api --focus behavior --workspace workspace:acme-studios
     groundwork map impact service:orders-api --direction upstream --depth 3 --workspace workspace:acme-studios
-    groundwork map gaps --blocking --workspace workspace:acme-studios
+    groundwork map gaps --class unexpected_scanner --workspace workspace:acme-studios
     groundwork map sql --schema --workspace workspace:acme-studios
 `,
 
@@ -669,6 +670,29 @@ DESCRIPTION
 EXAMPLES
     groundwork schema export --out ./schemas
     groundwork schema docs --out ./docs/SCHEMA.md
+`,
+
+  external: `GROUNDWORK-EXTERNAL(1)          GroundWork CLI          GROUNDWORK-EXTERNAL(1)
+
+NAME
+    groundwork external — classify third-party vendors vs unscanned internal systems
+
+SYNOPSIS
+    groundwork external classify --workspace <ws> [--apply] [--force] [--json]
+    groundwork external set <id> --boundary third_party|internal_unmapped|unclassified [--vendor <name>] [--access scan_gap|no_access|out_of_scope] [--note <text>] --workspace <ws>
+    groundwork external promote <id> --domain <domain-id> [--slug <new-slug>] [--dry-run] --workspace <ws>
+
+DESCRIPTION
+    Separates true third-party vendors (Microsoft, LaunchDarkly, Santander, etc.)
+    from company-owned unscanned edge systems and in-org systems:
+
+      classify  Runs the deterministic vendor catalog to tag well-known third-party
+                vendors and lists remaining externals for LLM/org-chart triage.
+      set       Explicitly sets boundary, vendor, and access disposition on an
+                external system in externals/<slug>/external.yaml.
+      promote   Promotes an in-org external into systems/<slug>/system.yaml with
+                mapped: false and its org-chart domain, migrating contracts.yaml
+                and rewriting all external:<slug> references to system:<slug>.
 `,
 
   id: `GROUNDWORK-ID(1)                GroundWork CLI                GROUNDWORK-ID(1)

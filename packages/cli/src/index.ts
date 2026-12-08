@@ -1,4 +1,4 @@
-import { QUALITY_LAYERS, type QualityLayer } from "@groundwork/schema";
+import { GAP_CLASSES, QUALITY_LAYERS, classifyGapClass, type GapClass, type QualityLayer } from "@groundwork/schema";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,6 +12,7 @@ import {
   buildSpaceGapLedger,
   buildStepGraph,
   buildSpaceBindings,
+  classifySpaceExternals,
   checkPlanDrift,
   checkUnintendedRootEditsDuringProposal,
   checkWorkspaceRepos,
@@ -37,6 +38,7 @@ import {
   listCapabilityRevisions,
   loadSpace,
   moveId,
+  promoteExternalToSystem,
   proposeCapabilityRevision,
   queryContext,
   queryFind,
@@ -55,6 +57,7 @@ import {
   syncComponentFromEvidence,
   syncSkillsToWorkspace,
   syncSpaceFromEvidence,
+  updateExternalClassification,
   withSpaceStore,
   type CapabilitySemanticDiff,
   type ContextFocus,
@@ -440,7 +443,7 @@ function formatContextPacket(packet: ContextPacket): string {
   if (packet.gaps && packet.gaps.length > 0) {
     lines.push(`  Gaps (${packet.gaps.length}):`);
     for (const g of packet.gaps) {
-      lines.push(`    - [${g.blocking ? "BLOCK" : g.severity.toUpperCase()}][${g.layer}/${g.code}] ${g.message}`);
+      lines.push(`    - [${g.severity.toUpperCase()}][${classifyGapClass(g.code, g.axis)}/${g.code}] ${g.message}`);
     }
   }
 
@@ -772,10 +775,10 @@ async function main(): Promise<void> {
           cap.revisions.map((rev) => evaluateCapabilityRevision(space, cap, rev)),
         );
 
-        const blockingGaps = ledger.entries.filter((g) => g.blocking);
-        const scannerErrors = blockingGaps.filter((g) => g.tier === "scanner_error");
-        const agentPopulate = blockingGaps.filter((g) => g.tier === "agent_populate");
-        const redFlagClearance = blockingGaps.filter((g) => g.tier === "red_flag_clearance");
+        const errorGaps = ledger.entries.filter((g) => g.severity === "error" || g.blocking);
+        const scannerErrors = errorGaps.filter((g) => g.tier === "scanner_error");
+        const agentPopulate = errorGaps.filter((g) => g.tier === "agent_populate");
+        const redFlagClearance = errorGaps.filter((g) => g.tier === "red_flag_clearance");
 
         const scannerFindings: Record<string, number> = {};
         for (const gap of ledger.entries) {
@@ -785,20 +788,22 @@ async function main(): Promise<void> {
           space_id: space.config.id,
           complete:
             allProblems.every((p) => p.severity !== "error") &&
-            blockingGaps.length === 0 &&
+            errorGaps.length === 0 &&
             planReports.every((r) => r.passed) &&
             initiativeReports.every((r) => r.passed) &&
             capabilityReports.every((r) => r.passed) &&
             capabilityRevisionReports.every((r) => r.passed),
           problems: allProblems,
           gaps_count: ledger.summary.total,
+          errors_count: errorGaps.length,
           scanner_findings_by_code: scannerFindings,
           blocking_gaps: {
-            total: blockingGaps.length,
+            total: errorGaps.length,
             scanner_error: scannerErrors.length,
             agent_populate: agentPopulate.length,
             red_flag_clearance: redFlagClearance.length,
           },
+          by_class: ledger.summary.by_class,
           by_tier: ledger.summary.by_tier,
           by_layer: ledger.summary.by_layer,
           completeness: completeness.summary,
@@ -845,7 +850,7 @@ async function main(): Promise<void> {
             ...allProblems.filter((p) => p.severity !== "error"),
           ];
           const shownProblems = orderedProblems.slice(0, limit);
-          console.log(`Workspace check: ${space.config.id} (${output.complete ? "COMPLETE" : "INCOMPLETE — BLOCKING GATES OPEN"})`);
+          console.log(`Workspace check: ${space.config.id} (${output.complete ? "PASS" : "ERRORS FOUND"})`);
           console.log(`  Problems: ${allProblems.length} (${errorCount} errors, ${warningCount} warnings)`);
           for (const p of shownProblems) console.log(`    [${p.severity}] ${p.code}: ${p.message}`);
           if (orderedProblems.length > shownProblems.length) {
@@ -856,18 +861,22 @@ async function main(): Promise<void> {
               `    … and ${rest.length} more (${restErrors} errors, ${restWarnings} warnings). Pass --all or --limit <n> to see more, or --json for full output.`,
             );
           }
-          for (const layer of Object.keys(QUALITY_LAYERS) as QualityLayer[]) {
-            const count = ledger.summary.by_layer[layer];
-            console.log(`  ${QUALITY_LAYERS[layer]}: ${count.total} (${count.blocking} blocking)`);
+          const classOrder: GapClass[] = ["unexpected_scanner", "unexpected_llm", "possible_pattern", "expected"];
+          for (const cls of classOrder) {
+            const count = ledger.summary.by_class[cls];
+            const errSuffix = count.blocking > 0 ? ` (${count.blocking} errors)` : "";
+            console.log(`  ${GAP_CLASSES[cls]}: ${count.total}${errSuffix}`);
           }
           for (const [code, count] of Object.entries(scannerFindings).sort()) console.log(`    [scanner] ${code}: ${count}`);
-          console.log(`  Blocking findings (${blockingGaps.length} total):`);
-          const shownGaps = blockingGaps.slice(0, limit);
-          for (const g of shownGaps) {
-            console.log(`       [${g.layer}/${g.code}] ${g.message}`);
-          }
-          if (blockingGaps.length > shownGaps.length) {
-            console.log(`       … and ${blockingGaps.length - shownGaps.length} more (pass --all or run 'groundwork map gaps --blocking' to list all)`);
+          if (errorGaps.length > 0) {
+            console.log(`  Errors (${errorGaps.length} total):`);
+            const shownGaps = errorGaps.slice(0, limit);
+            for (const g of shownGaps) {
+              console.log(`       [${classifyGapClass(g.code, g.axis)}/${g.code}] ${g.message}`);
+            }
+            if (errorGaps.length > shownGaps.length) {
+              console.log(`       … and ${errorGaps.length - shownGaps.length} more (pass --all or run 'groundwork map gaps --severity error' to list all)`);
+            }
           }
           console.log(`  Systems: ${space.systems.length}, Components: ${completeness.summary.total_components}, Edges: ${index.edges.length}, Gaps: ${ledger.summary.total}`);
           for (const pr of planReports) {
@@ -896,7 +905,7 @@ async function main(): Promise<void> {
         }
         const hasErrors =
           allProblems.some((p) => p.severity === "error") ||
-          blockingGaps.length > 0 ||
+          errorGaps.length > 0 ||
           planReports.some((r) => !r.passed) ||
           initiativeReports.some((r) => !r.passed) ||
           capabilityReports.some((r) => !r.passed) ||
@@ -1169,9 +1178,18 @@ async function main(): Promise<void> {
         if (result.promoted_contracts > 0) promoParts.push(`${result.promoted_contracts} contracts`);
         if (result.promoted_screens > 0) promoParts.push(`${result.promoted_screens} screens`);
         const promoSuffix = promoParts.length > 0 ? ` (promoted ${promoParts.join(" + ")} from evidence)` : "";
-        console.log(`${write ? "Scaffolded" : "Dry-run scaffold for"} ${result.component_id}: ${result.created_count} handlers across ${result.files.length} files${promoSuffix}`);
+        console.log(`${write ? "Synthesized" : "Dry-run synthesis for"} ${result.component_id}: ${result.created_count} traced handlers across ${result.files.length} files${promoSuffix}`);
         for (const f of result.files) {
           console.log(`  - ${f.file}: +${f.handlers_added.length} (${f.handlers_added.join(", ")})`);
+        }
+        if (result.skipped_untraced.length > 0) {
+          console.log(`  Skipped ${result.skipped_untraced.length} untraced trigger(s) (no stubs written — fix scan/call-graph or trace manually):`);
+          for (const s of result.skipped_untraced.slice(0, 20)) {
+            console.log(`    - [${s.reason}] ${s.label}${s.file ? ` (${s.file}${s.lines ? `#L${s.lines[0]}` : ""})` : ""}`);
+          }
+          if (result.skipped_untraced.length > 20) {
+            console.log(`    ... and ${result.skipped_untraced.length - 20} more`);
+          }
         }
         if (!write && (result.created_count > 0 || result.promoted_contracts > 0 || result.promoted_screens > 0)) {
           console.log(`Re-run with --write to promote and create/merge these files (existing contracts/screens/handlers are never overwritten).`);
@@ -1289,6 +1307,11 @@ async function main(): Promise<void> {
       }
 
       if (sub === "gaps") {
+        const classArg = getFlag(args, "--class");
+        if (classArg && !Object.hasOwn(GAP_CLASSES, classArg)) {
+          throw new Error(`Unknown gap class: ${classArg}. Choose ${Object.keys(GAP_CLASSES).join(", ")}.`);
+        }
+        const gap_class = classArg as GapClass | undefined;
         const layer = getFlag(args, "--layer");
         if (layer && !Object.hasOwn(QUALITY_LAYERS, layer)) throw new Error(`Unknown quality layer: ${layer}. Choose ${Object.keys(QUALITY_LAYERS).join(", ")}.`);
         const axis = getFlag(args, "--axis");
@@ -1298,7 +1321,7 @@ async function main(): Promise<void> {
         const system_id = getFlag(args, "--system");
         const limit = parsePositiveInt(getFlag(args, "--limit"), "--limit");
         const rows = withSpaceStore(spaceDir, (store) =>
-          store.queryGaps({ layer, axis, severity, blocking, component_id, system_id, limit }),
+          store.queryGaps({ gap_class, layer, axis, severity, blocking, component_id, system_id, limit }),
         );
         if (asJson) {
           console.log(JSON.stringify(rows, null, 2));
@@ -1309,7 +1332,7 @@ async function main(): Promise<void> {
           return;
         }
         for (const g of rows) {
-          console.log(`[${g.blocking ? "BLOCK" : g.severity.toUpperCase()}][${g.layer}/${g.code}] ${g.subject_id}: ${g.message}`);
+          console.log(`[${g.severity.toUpperCase()}][${classifyGapClass(g.code, g.axis)}/${g.code}] ${g.subject_id}: ${g.message}`);
           if (g.remediation_json) console.log(`  ${JSON.parse(g.remediation_json).summary}`);
         }
         return;
@@ -2396,6 +2419,104 @@ async function main(): Promise<void> {
           console.log(`Wrote schema reference to ${absOut}`);
         } else {
           process.stdout.write(md);
+        }
+        return;
+      }
+    }
+
+    if (cmd === "external") {
+      const sub = pos[1];
+      if (!assertSubcommand("external", sub, ["classify", "set", "promote"])) {
+        return;
+      }
+      const { spaceDir } = resolveSpaceFromArgs(args);
+
+      if (sub === "classify") {
+        const apply = hasFlag(args, "--apply") || hasFlag(args, "--write");
+        const force = hasFlag(args, "--force");
+        const res = classifySpaceExternals(spaceDir, { apply, force });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(
+            `${apply ? "Applied" : "[DRY RUN]"} deterministic vendor classification: ` +
+              `${res.matched.length} matched 3rd-party vendors, ${res.already_classified.length} already classified, ${res.needs_llm.length} remaining for LLM triage.`,
+          );
+          if (res.matched.length > 0) {
+            console.log("\nMatched third-party vendors:");
+            for (const m of res.matched) {
+              console.log(`  - ${m.id} (${m.name}) -> third_party [${m.vendor}]${m.applied ? " ✓" : ""}`);
+            }
+          }
+          if (res.needs_llm.length > 0) {
+            console.log("\nRemaining for LLM / org-chart classification:");
+            for (const item of res.needs_llm) {
+              const callerNote = item.callers.length > 0 ? ` (callers: ${item.callers.slice(0, 3).join(", ")}${item.callers.length > 3 ? ` +${item.callers.length - 3}` : ""})` : "";
+              console.log(`  - ${item.id} (${item.name})${callerNote}`);
+              console.log(`      ${item.summary}`);
+            }
+          }
+          if (!apply && res.matched.length > 0) {
+            console.log("\nRun with --apply to write matched third_party classifications to externals/*/external.yaml.");
+          }
+        }
+        return;
+      }
+
+      if (sub === "set") {
+        const target = pos[2];
+        const boundary = getFlag(args, "--boundary") as "third_party" | "internal_unmapped" | "unclassified" | undefined;
+        if (!target || !boundary || !["third_party", "internal_unmapped", "unclassified"].includes(boundary)) {
+          throw new Error(
+            "Usage: groundwork external set <external-id> --boundary third_party|internal_unmapped|unclassified [--vendor <name>] [--access scan_gap|no_access|out_of_scope] [--note <text>] --workspace <ws>",
+          );
+        }
+        const access = getFlag(args, "--access") as "scan_gap" | "no_access" | "out_of_scope" | undefined;
+        if (access && !["scan_gap", "no_access", "out_of_scope"].includes(access)) {
+          throw new Error(`Invalid --access '${access}'. Expected scan_gap, no_access, or out_of_scope.`);
+        }
+        const role = getFlag(args, "--role") as "business" | "infrastructure" | undefined;
+        if (role && !["business", "infrastructure"].includes(role)) {
+          throw new Error(`Invalid --role '${role}'. Expected business or infrastructure.`);
+        }
+        const res = updateExternalClassification(spaceDir, target, {
+          boundary,
+          vendor: getFlag(args, "--vendor"),
+          role,
+          access,
+          access_note: getFlag(args, "--note"),
+          organisation: getFlag(args, "--org"),
+        });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(`Updated ${res.file} -> boundary=${boundary}${res.external.vendor ? ` vendor=${res.external.vendor}` : ""}${res.external.access ? ` access=${res.external.access}` : ""}`);
+        }
+        return;
+      }
+
+      if (sub === "promote") {
+        const target = pos[2];
+        if (!target) {
+          throw new Error(
+            "Usage: groundwork external promote <external-id> --domain <domain-id> [--slug <new-slug>] [--dry-run] --workspace <ws>",
+          );
+        }
+        const res = promoteExternalToSystem(spaceDir, target, {
+          domain: getFlag(args, "--domain"),
+          targetSlug: getFlag(args, "--slug"),
+          name: getFlag(args, "--name"),
+          dryRun: hasFlag(args, "--dry-run"),
+        });
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+        } else {
+          console.log(
+            `${res.dry_run ? "[DRY RUN] " : ""}Promoted ${res.from_id} -> ${res.to_id}` +
+              `${res.domain ? ` (${res.domain})` : ""} [mapped: false]: ` +
+              `${res.references_rewritten} refs rewritten across ${res.files_updated.length} files` +
+              `${res.contracts_migrated ? ", contracts.yaml migrated" : ""}`,
+          );
         }
         return;
       }

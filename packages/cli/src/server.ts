@@ -640,8 +640,8 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
       ? {
           quality: {
             counts: ledger.summary.by_layer,
-            findings: ledger.entries.map(({ id, layer, blocking, message, remediation }) => ({
-              id, layer, blocking, message, action: remediation.summary,
+            findings: ledger.entries.map(({ id, code, axis, layer, blocking, message, remediation }) => ({
+              id, code, axis, layer, blocking, message, action: remediation.summary,
             })),
           },
         }
@@ -1142,8 +1142,11 @@ export function startServer(options: ServeOptions): http.Server {
         }
         const state = indexer.observe(space);
         let quality: ReturnType<SpaceStore["getQualityOverview"]>;
+        let byClass: ReturnType<SpaceStore["getGapClassCounts"]> | undefined;
         try {
-          quality = getStoreForSpaceDir(space).getQualityOverview();
+          const store = getStoreForSpaceDir(space);
+          quality = store.getQualityOverview();
+          if (quality) byClass = store.getGapClassCounts();
         } catch (error) {
           if (state.status === "error") throw new Error(state.message ?? "Workspace index update failed");
           throw error;
@@ -1153,7 +1156,10 @@ export function startServer(options: ServeOptions): http.Server {
           throw new IndexNotReadyError("Workspace quality is being indexed");
         }
         sendJson(res, 200, {
-          ...quality, workspace: { id: space.workspace }, project_id: space.project ?? null,
+          ...quality,
+          quality: { ...quality.quality, ...(byClass ? { by_class: byClass } : {}) },
+          workspace: { id: space.workspace },
+          project_id: space.project ?? null,
         });
         return;
       }
@@ -1321,8 +1327,18 @@ export function startServer(options: ServeOptions): http.Server {
         }
         const store = getStoreForSpaceDir(resolved);
         const layer = reqUrl.searchParams.get("layer") ?? undefined;
+        const gapClassParam = reqUrl.searchParams.get("gap_class") ?? undefined;
+        const gap_class: "expected" | "unexpected_scanner" | "unexpected_llm" | "possible_pattern" | undefined =
+          gapClassParam === "expected" ||
+          gapClassParam === "unexpected_scanner" ||
+          gapClassParam === "unexpected_llm" ||
+          gapClassParam === "possible_pattern"
+            ? gapClassParam
+            : undefined;
         const axis = reqUrl.searchParams.get("axis") ?? undefined;
         const severity = reqUrl.searchParams.get("severity") ?? undefined;
+        const code = reqUrl.searchParams.get("code") ?? undefined;
+        const q = reqUrl.searchParams.get("q") ?? undefined;
         const blockingParam = reqUrl.searchParams.get("blocking");
         const blocking = blockingParam === "true" || blockingParam === "1" ? true : blockingParam === "false" ? false : undefined;
         const component_id = reqUrl.searchParams.get("component") ?? undefined;
@@ -1334,8 +1350,16 @@ export function startServer(options: ServeOptions): http.Server {
           sendJson(res, 400, { error: "offset must be a non-negative integer" });
           return;
         }
-        const gaps = store.queryGaps({ layer, axis, severity, blocking, component_id, system_id, limit, offset });
-        sendJson(res, 200, { revision: store.getRevision(), total: gaps.length, gaps });
+        const filter = { layer, gap_class, axis, severity, code, q, blocking, component_id, system_id };
+        const gaps = store.queryGaps({ ...filter, limit, offset });
+        const summary = store.getGapSummary(filter);
+        sendJson(res, 200, {
+          revision: store.getRevision(),
+          total: gaps.length,
+          total_matching: summary.total_matching,
+          by_code: summary.by_code,
+          gaps,
+        });
         return;
       }
 

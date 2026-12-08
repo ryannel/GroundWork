@@ -8,7 +8,7 @@ import {
   withSpaceStore,
   type RepoStatusEntry,
 } from "@groundwork/core";
-import { scanRepository } from "@groundwork/scanner";
+import { ArchivedRepositoryError, isGitHubRepoArchived, parseGitHubRepoSlug, scanRepository } from "@groundwork/scanner";
 import { validateWorkspaceFile, type WorkspaceFile } from "@groundwork/schema";
 import { normalizeWorkspaceSource } from "./workspace-add.js";
 
@@ -138,7 +138,13 @@ export async function addProject(options: AddProjectOptions): Promise<AddProject
   if (normalized.kind === "local") {
     repoAbsPath = normalized.resolved;
     remoteUrl = runGit(repoAbsPath, ["remote", "get-url", "origin"]);
+    if (remoteUrl && isGitHubRepoArchived(remoteUrl)) {
+      throw new ArchivedRepositoryError(remoteUrl, parseGitHubRepoSlug(remoteUrl) ?? remoteUrl);
+    }
   } else {
+    if (isGitHubRepoArchived(normalized.resolved)) {
+      throw new ArchivedRepositoryError(normalized.resolved, parseGitHubRepoSlug(normalized.resolved) ?? normalized.resolved);
+    }
     const reposRoot = path.join(wsDir, ".groundwork", "repos");
     fs.mkdirSync(reposRoot, { recursive: true });
     repoAbsPath = path.join(reposRoot, resolvedRepoKey);
@@ -297,12 +303,12 @@ export function formatRepoStatusLine(entry: EnrichedRepoStatusEntry): string {
   const badge =
     entry.status === "up_to_date"
       ? "✓"
-      : entry.status === "missing_path" || entry.status === "not_git_repo"
+      : entry.status === "missing_path" || entry.status === "not_git_repo" || entry.status === "archived"
         ? "✗"
         : "↻";
 
   const tags: string[] = [];
-  if (entry.status !== "missing_path" && entry.status !== "not_git_repo") {
+  if (entry.status !== "missing_path" && entry.status !== "not_git_repo" && entry.status !== "archived") {
     if (entry.detached_head) {
       tags.push(`DETACHED HEAD (default: ${entry.default_branch})`);
     } else if (entry.local_branch !== entry.default_branch) {
