@@ -12,6 +12,8 @@ Follow a strict **deterministic-first** workflow. Never browse hundreds of files
 ## Workflow
 
 ### 1. Run deterministic scan (zero LLM)
+> **Never scan or map archived repositories.** Archived repos are not live and must not be registered in `workspace.yaml`, scanned into `evidence/`, or modeled in the service map. `groundwork scan` and `workspace refresh` refuse/skip GitHub repos marked `archived`.
+
 Scan each target repository to refresh `repository.json`, `inventory.json`, `cite-anchors.json`, and `structure.json`:
 ```bash
 npm run groundwork -- scan <repo-path> --out <space-dir>/evidence/<repo-key>
@@ -24,6 +26,7 @@ npm run groundwork -- map completeness --workspace <ws> [--project <id>] --json
 npm run groundwork -- orient list --workspace <ws> [--project <id>] --missing --json
 ```
 - Claim any `unclaimed_repos` or `unclaimed_package_roots` into Systems (`system.yaml` + `component.yaml`) before orienting them.
+- **Retire superseded `mapped: false` stubs:** Whenever a newly scanned repo/component corresponds to an existing `mapped: false` placeholder system (flagged by `unmapped_system_shadows_mapped` or matching an earlier consumer-observed stub), rewire all callers (`call:` steps, `depends_on`, and `flows/*.yaml`) from the stub `endpoint:<stub>/*` / `system:<stub>` to the real mapped `endpoint:<comp>/*` / `service:<comp>` / `system:<sys>`, then delete the stale `systems/<stub>/` directory.
 - Skip `compact` tier components (≤ 5 source files and < 3 modules) — they do **not** need `orientation.yaml`; only ensure their `component.yaml` has a concrete 1-sentence `does`.
 
 ### 3. Orient `standard` and `deep` components (parallelizable)

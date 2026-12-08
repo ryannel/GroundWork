@@ -13,6 +13,8 @@ Scan large collections of existing codebases to map their systems, contracts, da
 3. **Plan (4 Pillars)** — Author and review structured plans for brownfield changes or greenfield additions across **Architecture** (diffs & walkable flows), **Design** (sandboxed prototypes with Architecture X-Ray), **Execution** (dependency DAGs), and **Proof** (Given/When/Then verification).
 4. **Vet & Ship** — Humans inspect blast radius, leave file-backed review annotations for agents, sign off on maturity gates, and reconcile landed changes against fresh scans.
 
+Execution timelines summarize recognized LINQ chains and let you expand the captured expression. C# scans can link supported Entity Framework queries to a table when the typed `DbSet` has an unambiguous snapshot mapping. Older captures may omit the final call's arguments.
+
 ## Quick Start
 
 ```bash

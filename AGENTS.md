@@ -58,6 +58,10 @@ npm run groundwork -- workspace init workspaces/<slug> --name "<Display Name>" [
 
 This scaffolds `workspace.yaml`, `systems/`, `externals/`, `flows/`, `plans/`, `evidence/`, registers the pointer in `workspaces/<slug>.yaml`, and syncs skills into `.agents/skills/`. From there, register source codebases under `repos:` in `workspace.yaml` and scan them (`npm run groundwork -- workspace refresh <ws>` or `npm run groundwork -- scan <repo-path> --out <ws-dir>/evidence/<repo-key>`).
 
+## Scanning & Service Map Rules
+
+- **Never scan or map archived repositories.** Archived repositories are not live and must not be registered in `workspace.yaml`, scanned into `evidence/`, or modeled in the service map. If a previously mapped repository is archived on GitHub, remove it from `workspace.yaml`, delete its `evidence/<repo-key>/` directory, and remove its components and exclusive stores/topics from the service map. The scanner (`scanRepository`), `workspace refresh`, and `project add` enforce this by checking GitHub's `archived` status and refusing/skipping archived repos.
+
 ## Agent Skills Layout
 
 GroundWork follows the `.agents/skills/` standard as the canonical location for bundled skills, with relative symlinks for agent-specific discovery:

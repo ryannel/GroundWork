@@ -57,6 +57,7 @@ groundwork workspace check <ws>
 
 ## Rules
 
+- **Never register, scan, or map archived repositories.** Archived repositories are not live and must not be part of `workspace.yaml`, `evidence/`, or the service map. Remove any repo that becomes archived on GitHub.
 - Do not hand-edit anything inside `evidence/` or `.groundwork/index.db` — both are derived artifacts.
 - Keep `component.yaml` concise and explicit (`does`, `invariants`, `kind`, `language`, `framework`, `triage`).
 - Stop and confirm with the user before registering external repositories outside the expected root.
