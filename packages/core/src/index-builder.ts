@@ -11,6 +11,7 @@ import {
   findTriggerSymbol,
   normalizeRoutePath,
 } from "./call-graph-synthesis.js";
+import { isStubOrEmptyHandler } from "./handlers-brief.js";
 /**
  * Unified triage matcher across index-builder and gap-ledger.
  * Matches exact or glob patterns against both surface_id and canonical lowercase surface_key,
@@ -325,6 +326,48 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
     }
   }
 
+  // Detect stale `mapped: false` stub systems that are shadowed by an already-mapped component.
+  const SERVICE_HOST_SUFFIXES = new Set([
+    "api",
+    "apiapp",
+    "service",
+    "graphql",
+    "graphql-api",
+    "graphql-api-v2",
+    "function",
+    "backend",
+    "server",
+  ]);
+  const mappedComponents: Array<{ id: string; slug: string; systemId: string }> = [];
+  for (const s of model.systems) {
+    if (s.system.mapped === false) continue;
+    for (const c of s.components) {
+      mappedComponents.push({ id: c.id, slug: c.slug.toLowerCase(), systemId: s.id });
+    }
+  }
+  for (const sys of model.systems) {
+    if (sys.system.mapped !== false) continue;
+    const stubSlug = sys.slug.toLowerCase();
+    const matches = mappedComponents.filter((mc) => {
+      if (mc.slug === stubSlug) return true;
+      if (mc.slug.startsWith(`${stubSlug}-`)) {
+        const suffix = mc.slug.slice(stubSlug.length + 1);
+        if (SERVICE_HOST_SUFFIXES.has(suffix)) return true;
+      }
+      if (stubSlug.includes("-") && mc.slug.endsWith(`-${stubSlug}`)) return true;
+      return false;
+    });
+    if (matches.length > 0) {
+      const targetList = matches.map((m) => `${m.id} (in ${m.systemId})`).join(", ");
+      problems.push({
+        severity: "warning",
+        code: "unmapped_system_shadows_mapped",
+        entity_id: sys.id,
+        message: `Unmapped stub '${sys.id}' appears to be shadowed by already-mapped component(s): ${targetList}. Rewire callers to the mapped component/endpoints and remove systems/${sys.slug}/.`,
+      });
+    }
+  }
+
   for (const sys of model.systems) {
     checkRef(sys.id, "domain", sys.system.domain);
     checkRef(sys.id, "team", sys.system.team);
@@ -394,9 +437,12 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
             const fullPath = ep.path ? `${iface.base_path ?? ""}${ep.path}` : undefined;
             const synthRoute = ep.method && fullPath ? `route:${ep.method.toUpperCase()}:${fullPath}` : undefined;
             if (isTriggerTriaged([ep.surface, synthRoute, ep.id])) continue;
+            const isOperationalProbe =
+              Boolean(fullPath) &&
+              /(?:^|\/)(?:health|healthz|healthcheck|live|livez|liveness|ready|readyz|readiness|startup|probes?|metrics)(?:\/|$)/i.test(fullPath!);
             gaps.push({ kind: "missing_handler", entity_id: ep.id, detail: `Endpoint ${ep.id} has no handler (depth: ${depth})` });
             problems.push({
-              severity: missingSeverity,
+              severity: isOperationalProbe ? "warning" : missingSeverity,
               code: "missing_handler",
               entity_id: ep.id,
               message: `Trigger ${ep.id} (${ep.method ?? iface.kind} ${fullPath ?? ""}) on ${comp.id} has no handler (depth: ${depth}). Add a handler in handlers.yaml or handlers/<resource>.yaml (or get user approval for a triage exemption).`,
@@ -470,8 +516,9 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
 
       // Scanned Store Table Closure & Published Topic Closure — driven by ComponentBindingTable
       if (comp.component.kind !== "module" && sys.system.mapped !== false && (depth === "full" || depth === "contract-only")) {
+        const CONFIG_STORE_EXTRACTORS = new Set(["terraform", "dotnet-appsettings-store", "spring-config-store"]);
         const missingTables = (compBinding?.byFacet.get("stores") ?? [])
-          .filter((e) => e.status === "unaccounted" && e.kind === "table")
+          .filter((e) => e.status === "unaccounted" && e.kind === "table" && !CONFIG_STORE_EXTRACTORS.has(e.primary_occurrence.extractor))
           .map((e) => e.surface_key.replace(/^table:/, ""));
         if (missingTables.length > 0) {
           const detail = `${missingTables.length} scanned SQL table(s) on ${comp.id} are not declared in an owned store's records (${missingTables.slice(0, 8).join(", ")}${missingTables.length > 8 ? ", …" : ""})`;
@@ -630,6 +677,13 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
         }
       };
 
+      const nonImplementedEndpointIds = new Set<string>();
+      for (const iface of comp.contracts.interfaces ?? []) {
+        if (iface.known_from !== "implementation" && iface.known_from !== "declared-spec") {
+          for (const ep of iface.entries ?? []) nonImplementedEndpointIds.add(ep.id);
+        }
+      }
+
       for (const h of comp.handlers.handlers) {
         if (!byId.has(h.on)) {
           problems.push({
@@ -640,18 +694,29 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
             message: `Handler '${h.id}' references unknown trigger '${h.on}' (${h.source_file ?? "handlers.yaml"}). Use a canonical endpoint:, subscription:, job:, interaction:, or screen: ID.`,
           });
         }
-        if (h.status === "scaffold") {
+        const isProbeHandler =
+          /(?:^|\/)(?:get-|head-|any-)?(?:api-)?(?:health(?:check(?:-[a-z0-9-]+)?|z|-?live(?:ness)?|-?ready|-?readiness)?|livez?|readyz?|probes?(?:-(?:live|ready|startup))?|metrics|ping|status|(?:admin-app-)?version)$/i.test(
+            h.id,
+          );
+        const isConsumerObserved = nonImplementedEndpointIds.has(h.on);
+        if (isStubOrEmptyHandler(h) && !isProbeHandler && !isConsumerObserved) {
           gaps.push({
             kind: "scaffold_handler",
             entity_id: h.id,
-            detail: `Handler ${h.id} on ${comp.id} is an untraced scaffold placeholder`,
+            detail:
+              h.status === "scaffold"
+                ? `Handler ${h.id} on ${comp.id} is an untraced scaffold placeholder`
+                : `Handler ${h.id} on ${comp.id} has empty or placeholder stub steps`,
           });
           problems.push({
-            severity: "warning",
+            severity: "error",
             code: "scaffold_handler",
             entity_id: h.id,
             file: h.source_file,
-            message: `Handler '${h.id}' on ${comp.id} has status: scaffold (steps not yet traced from code).`,
+            message:
+              h.status === "scaffold"
+                ? `Handler '${h.id}' on ${comp.id} has status: scaffold (steps not yet traced from code).`
+                : `Handler '${h.id}' on ${comp.id} has empty or placeholder stub steps (no traced execution flow).`,
           });
         }
         checkStepProcRefs(stepGraph.byOwner.get(h.id) ?? []);
@@ -748,6 +813,60 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       }
       for (const h of comp.handlers.handlers) {
         emitFlowEdges(h.id);
+      }
+
+      // At module-boundary / stub depth, derive store edges ONLY when backed by scanned `table` evidence
+      // so components with real DB scans connect to their stores without fabricating edges for unused stores.
+      if (comp.component.kind !== "module" && depth !== "full" && depth !== "contract-only") {
+        const resolvedEv = bindings.byComponent.get(comp.id)?.evidence;
+        const scannedTableNames = new Set(
+          (resolvedEv?.surfaces ?? [])
+            .filter((s) => s.kind === "table")
+            .map((s) =>
+              String(s.details?.table ?? s.surface_id.replace(/^table:/, ""))
+                .split(".")
+                .pop()!
+                .toLowerCase(),
+            )
+            .filter(Boolean),
+        );
+        if (scannedTableNames.size > 0) {
+          const linkedStoreIds = new Set(
+            edges
+              .filter((e) => e.from === comp.id && (e.kind === "read" || e.kind === "write"))
+              .map((e) => e.to),
+          );
+          for (const st of sys.stores) {
+            if (linkedStoreIds.has(st.id)) continue;
+            const matchedRec = (st.records ?? []).find((r) => {
+              const tbl = String(r.table ?? r.id.split("/").pop() ?? "").split(".").pop()!.toLowerCase();
+              return tbl.length > 0 && scannedTableNames.has(tbl);
+            });
+            if (matchedRec) {
+              linkedStoreIds.add(st.id);
+              edges.push({
+                from: comp.id,
+                from_system: sys.id,
+                to: st.id,
+                to_system: sys.id,
+                kind: st.owner === comp.id ? "write" : "read",
+                via: matchedRec.id,
+                label: `table:${matchedRec.table ?? matchedRec.id} (scanned)`,
+              });
+            } else if (st.owner === comp.id) {
+              linkedStoreIds.add(st.id);
+              edges.push({
+                from: comp.id,
+                from_system: sys.id,
+                to: st.id,
+                to_system: sys.id,
+                kind: "write",
+                via: st.id,
+                label: `${[...scannedTableNames].slice(0, 2).join(", ")} (scanned)`,
+              });
+            }
+          }
+        }
       }
     }
   }
@@ -882,6 +1001,54 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
     }
   }
 
+  // Build lookup of workspace components by their scanned manifest package names (NuGet, npm, Go, Maven).
+  // For monorepos (multiple components sharing one repo), restrict each component to its own bound package_root
+  // so sibling monorepo apps do not cross-register each other's package names.
+  const repoComponentCount = new Map<string, number>();
+  for (const sys of model.systems) {
+    for (const comp of sys.components) {
+      const home = comp.component.home;
+      if (home) repoComponentCount.set(home, (repoComponentCount.get(home) ?? 0) + 1);
+    }
+  }
+  const getOwnedPackageRoots = (comp: LoadedComponent) => {
+    const ev = bindings.byComponent.get(comp.id)?.evidence;
+    if (!ev) return [];
+    const home = comp.component.home;
+    const isMonorepo = Boolean(home && (repoComponentCount.get(home) ?? 0) > 1);
+    if (isMonorepo) {
+      return ev.package_root ? [ev.package_root] : [];
+    }
+    return ev.evidence?.repository?.package_roots ?? (ev.package_root ? [ev.package_root] : []);
+  };
+  const GENERIC_PKG_NAMES = new Set([
+    "app", "api", "web", "src", "client", "server", "common", "shared", "core", "domain", "models",
+    "tests", "test", "example", "examples", "spring-boot-starter-parent", "root", "service",
+  ]);
+  const compByPackageName = new Map<string, Array<{ readonly comp: LoadedComponent; readonly sys: LoadedSystem }>>();
+  for (const sys of model.systems) {
+    for (const comp of sys.components) {
+      for (const pr of getOwnedPackageRoots(comp)) {
+        if (!pr.name || /(?:^|\.)(?:tests?|spec|example|sample|benchmark)$/i.test(pr.name)) continue;
+        const cleanPkg = pr.name
+          .replace(/^github\.com\/[^/]+\//i, "")
+          .replace(/\/v\d+$/i, "")
+          .replace(/^@[^/]+\//, "")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "");
+        if (cleanPkg.length < 4 || GENERIC_PKG_NAMES.has(cleanPkg)) continue;
+        const list = compByPackageName.get(cleanPkg) ?? [];
+        if (!list.some((x) => x.comp.id === comp.id)) list.push({ comp, sys });
+        compByPackageName.set(cleanPkg, list);
+      }
+    }
+  }
+  // Drop ambiguous package names shared by >2 components (e.g. monorepo root package.json names)
+  for (const [pkgKey, list] of compByPackageName.entries()) {
+    if (list.length > 2) compByPackageName.delete(pkgKey);
+  }
+
   for (const sys of model.systems) {
     for (const comp of sys.components) {
       const resolved = bindings.byComponent.get(comp.id)?.evidence;
@@ -910,32 +1077,83 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       for (const md of modDeps) {
         const rawTo = String((md.details as Record<string, unknown> | undefined)?.to ?? "").trim();
         if (!rawTo) continue;
-        const normTo = rawTo
-          .replace(/^@[^/]+\//, "")
+        const cleanRaw = rawTo
+          .replace(/^github\.com\/[^/]+\//i, "")
+          .replace(/\/v\d+$/i, "")
+          .replace(/^@[^/]+\//, "");
+        const normTo = cleanRaw
           .toLowerCase()
           .replace(/[^a-z0-9]+/g, "-")
           .replace(/^-+|-+$/g, "");
-        const strippedOrg = normTo.replace(/^(?:volvocars|volvo-cars|vcc|com-volvocars)-/, "");
+        const strippedOrg = normTo.replace(/^(?:volvocars|volvo-cars|vcc|com-volvocars|dataservices|grip)-/, "");
         if (normTo.length < 3) continue;
-        for (const targetSys of model.systems) {
-          for (const targetComp of targetSys.components) {
-            if (targetComp.id === comp.id) continue;
-            const slug = targetComp.slug.toLowerCase();
-            const matched =
-              slug === normTo ||
-              (strippedOrg.length >= 4 && slug === strippedOrg);
-            if (matched && !existingDepends.has(targetComp.id)) {
-              existingDepends.add(targetComp.id);
-              edges.push({
-                from: comp.id,
-                from_system: sys.id,
-                to: targetComp.id,
-                to_system: targetSys.id,
-                kind: "depends",
-                via: md.surface_id,
-                label: `manifest dependency (${md.extractor})`,
-              });
+        const pkgTargets = compByPackageName.get(normTo) ?? [];
+        const matchedComps: Array<{ readonly comp: LoadedComponent; readonly sys: LoadedSystem }> = [];
+        const seenTarget = new Set<string>();
+        for (const t of pkgTargets) {
+          if (t.comp.id !== comp.id && !seenTarget.has(t.comp.id)) {
+            seenTarget.add(t.comp.id);
+            matchedComps.push(t);
+          }
+        }
+        if (matchedComps.length === 0) {
+          for (const targetSys of model.systems) {
+            for (const targetComp of targetSys.components) {
+              if (targetComp.id === comp.id || seenTarget.has(targetComp.id)) continue;
+              const slug = targetComp.slug.toLowerCase();
+              const matched =
+                slug === normTo ||
+                (strippedOrg.length >= 4 && slug === strippedOrg);
+              if (matched) {
+                seenTarget.add(targetComp.id);
+                matchedComps.push({ comp: targetComp, sys: targetSys });
+              }
             }
+          }
+        }
+        for (const target of matchedComps) {
+          if (!existingDepends.has(target.comp.id)) {
+            existingDepends.add(target.comp.id);
+            edges.push({
+              from: comp.id,
+              from_system: sys.id,
+              to: target.comp.id,
+              to_system: target.sys.id,
+              kind: "depends",
+              via: md.surface_id,
+              label: `manifest dependency (${md.extractor})`,
+            });
+          }
+        }
+      }
+
+      // Also derive `depends` edges from repository.json package_roots[].declared_dependencies
+      // matching any workspace component's published package name (NuGet, npm, Go, Maven).
+      const ownPkgRoots = getOwnedPackageRoots(comp);
+      for (const pr of ownPkgRoots) {
+        for (const rawDep of pr.declared_dependencies ?? []) {
+          const cleanDep = rawDep
+            .replace(/^github\.com\/[^/]+\//i, "")
+            .replace(/\/v\d+$/i, "")
+            .replace(/^@[^/]+\//, "")
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, "-")
+            .replace(/^-+|-+$/g, "");
+          if (cleanDep.length < 4 || GENERIC_PKG_NAMES.has(cleanDep)) continue;
+          const pkgTargets = compByPackageName.get(cleanDep) ?? [];
+          if (pkgTargets.length === 0 || pkgTargets.length > 2) continue;
+          for (const target of pkgTargets) {
+            if (target.comp.id === comp.id || existingDepends.has(target.comp.id)) continue;
+            existingDepends.add(target.comp.id);
+            edges.push({
+              from: comp.id,
+              from_system: sys.id,
+              to: target.comp.id,
+              to_system: target.sys.id,
+              kind: "depends",
+              via: `${pr.manifest}:${rawDep}`,
+              label: `package dependency (${rawDep})`,
+            });
           }
         }
       }
@@ -1136,7 +1354,6 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
             message: `Unmodeled outbound call from ${comp.id} to ${target.componentId}: ${target.method} ${target.path}${usageSuffix} (target ${target.surfaceId}, surface ${s.surface_id}). Model as a call step in handlers.yaml, or get explicit user approval to add a triage exemption in component.yaml.`,
           });
         } else if (
-          compDepth === "full" &&
           sys.system.mapped !== false &&
           d.client_kind !== "openapi-client-spec"
         ) {
@@ -1155,22 +1372,13 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
             detail: `Unmodeled external/unmapped outbound call ${comp.id}: ${method} ${rawPath} (file ${s.file})`,
           });
           problems.push({
-            severity: "error",
+            severity: compDepth === "full" ? "error" : "warning",
             code: "unmodeled_connection",
             entity_id: comp.id,
             file: s.file,
             message: `Unmodeled outbound call from ${comp.id} to external/unmapped target: ${method} ${rawPath} (surface ${s.surface_id}, file ${s.file}). Declare the target in externals/ (or systems/) and model as a call step in handlers/, or get explicit user approval to add a triage exemption in component.yaml.`,
           });
         }
-      }
-
-      if (dynamicFiles.size > 0) {
-        const sample = [...dynamicFiles].slice(0, 3).join(", ");
-        gaps.push({
-          kind: "scanner_gap",
-          entity_id: comp.id,
-          detail: `${dynamicFiles.size} ${dynamicFiles.size === 1 ? "file has" : "files have"} dynamic outbound HTTP URLs that static scanning could not resolve (${sample})`,
-        });
       }
 
       // Pass 4: Structural Reachability Verification against call-graph.json (LLM wiring verifier)
@@ -1213,14 +1421,44 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
           if (hit) triggerSurfaceById.set(scr.id, hit);
         }
 
-        const procById = new Map((comp.handlers.procedures ?? []).map((p) => [p.id, p]));
-        const scannedTopicChannels = new Set(
-          resolved.surfaces
-            .filter((s) => s.kind === "topic" || s.facet === "messages_published")
-            .map((s) => (typeof s.details?.channel === "string" ? s.details.channel : s.surface_id.replace(/^topic:/, "")).toLowerCase()),
-        );
+        const scannedCallGraphHttpKeys = new Set<string>();
+        const scannedCallGraphPublishChannels = new Set<string>();
+        const collectCgEffects = (nodes: readonly { kind: string; target?: string; then?: unknown[]; else?: unknown[]; finally?: unknown[]; lanes?: unknown[][] }[]) => {
+          for (const n of nodes) {
+            if (n.kind === "http_call" && typeof n.target === "string") {
+              const m = n.target.match(/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ANY)\s+(\S+)$/i);
+              if (m) {
+                const method = m[1]!.toUpperCase();
+                const np = normalizeRoutePath(m[2]!);
+                scannedCallGraphHttpKeys.add(`${method} ${np}`);
+                scannedCallGraphHttpKeys.add(`ANY ${np}`);
+                const stripped = np.replace(/^\/[^/]+(?=\/api\/)/, "");
+                if (stripped !== np) {
+                  scannedCallGraphHttpKeys.add(`${method} ${stripped}`);
+                  scannedCallGraphHttpKeys.add(`ANY ${stripped}`);
+                }
+              }
+            } else if (n.kind === "publish" && typeof n.target === "string") {
+              const raw = n.target.replace(/^topic:/, "").trim().toLowerCase();
+              if (raw) {
+                scannedCallGraphPublishChannels.add(raw);
+                scannedCallGraphPublishChannels.add(raw.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, ""));
+              }
+            }
+            if (Array.isArray(n.then)) collectCgEffects(n.then as typeof nodes);
+            if (Array.isArray(n.else)) collectCgEffects(n.else as typeof nodes);
+            if (Array.isArray(n.finally)) collectCgEffects(n.finally as typeof nodes);
+            if (Array.isArray(n.lanes)) {
+              for (const lane of n.lanes) if (Array.isArray(lane)) collectCgEffects(lane as typeof nodes);
+            }
+          }
+        };
+        for (const nodes of Object.values(callGraph.logic_by_symbol ?? {})) {
+          if (Array.isArray(nodes)) collectCgEffects(nodes as Parameters<typeof collectCgEffects>[0]);
+        }
 
         for (const h of comp.handlers.handlers) {
+          if (h.id.endsWith("/primary-flow")) continue;
           const trigSurface = triggerSurfaceById.get(h.on);
           if (!trigSurface) continue;
           const trigSym = findTriggerSymbol(callGraph, trigSurface.file, trigSurface.lines, trigSurface.symbol, lookup);
@@ -1238,14 +1476,18 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
                   checkOwnerSteps(eff.procedure_id);
                 }
               }
-              if (step.call && !reach.hasDynamicHttpCall) {
+              if (step.call && !reach.hasDynamicHttpCall && reach.reachableHttpKeys.size > 0 && scannedCallGraphHttpKeys.size > 0) {
                 const targetEnt = byId.get(step.call);
                 if (targetEnt?.kind === "endpoint") {
                   const ep = targetEnt.data as { method?: string; path?: string };
                   if (ep.method && ep.path) {
-                    const norm = `${ep.method.toUpperCase()} ${normalizeRoutePath(ep.path)}`;
-                    const anyNorm = `ANY ${normalizeRoutePath(ep.path)}`;
-                    if (!reach.reachableHttpKeys.has(norm) && !reach.reachableHttpKeys.has(anyNorm)) {
+                    const normPath = normalizeRoutePath(ep.path);
+                    // Pure catch-all proxy routes like `/{path}` (`/:param`) have no static path literal to match in call-graph.json
+                    if (/^\/(?::[^/]+|\{[^}]+\})$/.test(normPath)) continue;
+                    const norm = `${ep.method.toUpperCase()} ${normPath}`;
+                    const anyNorm = `ANY ${normPath}`;
+                    const inCallGraph = scannedCallGraphHttpKeys.has(norm) || scannedCallGraphHttpKeys.has(anyNorm);
+                    if (inCallGraph && !reach.reachableHttpKeys.has(norm) && !reach.reachableHttpKeys.has(anyNorm)) {
                       problems.push({
                         severity: "warning",
                         code: "unreachable_step_effect",
@@ -1257,11 +1499,11 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
                   }
                 }
               }
-              if (step.publish && scannedTopicChannels.size > 0) {
+              if (step.publish && scannedCallGraphPublishChannels.size > 0) {
                 const msgEnt = byId.get(step.publish);
                 const msgData = msgEnt?.data as { surface?: string } | undefined;
                 const ch = (msgData?.surface?.replace(/^topic:/, "") ?? step.publish.split("/").pop() ?? "").toLowerCase();
-                if (ch && scannedTopicChannels.has(ch) && !reach.reachablePublishChannels.has(ch)) {
+                if (ch && scannedCallGraphPublishChannels.has(ch) && !reach.reachablePublishChannels.has(ch)) {
                   problems.push({
                     severity: "warning",
                     code: "unreachable_step_effect",
@@ -1289,6 +1531,7 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       "helm-release-url",
       "config-service-url",
       "appsettings-http-client",
+      "dotnet-appsettings-http-client",
       "spring-config-http-client",
     ]);
     const GENERIC_PATH_DIRS = new Set([
@@ -1359,10 +1602,41 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       }
     }
 
+    const ENV_SUFFIX_RX = /-(?:prod|production|qa|test|tst|dev|development|staging|stage|stg|uat|sit|preprod|sandbox|weu|neu|eus|wus|eu|us|emea|apac|cn)$/i;
+    const CLOUD_PREFIX_RX = /^(?:func|fn|logic|app|api|svc|service|web|ui|gw|emea|weu|neu)-/i;
+    const expandNormalizedCandidates = (raw: string): string[] => {
+      const base = raw.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
+      if (base.length < 3) return [];
+      const out = new Set<string>([base]);
+      let strippedEnv = base;
+      while (ENV_SUFFIX_RX.test(strippedEnv)) {
+        const next = strippedEnv.replace(ENV_SUFFIX_RX, "");
+        if (next.length < 3 || next === strippedEnv) break;
+        strippedEnv = next;
+        out.add(strippedEnv);
+      }
+      for (const cand of [...out]) {
+        const m = cand.match(CLOUD_PREFIX_RX);
+        if (m) {
+          const prefix = m[0].slice(0, -1);
+          const rest = cand.slice(m[0].length);
+          if (rest.length >= 3) {
+            // Only add bare prefix-stripped remainder if it is multi-segment (avoids generic single-word collisions like `management`)
+            if (rest.includes("-")) out.add(rest);
+            // Role-swapped form: e.g. `logic-management` -> `management-logic`, `func-health-check` -> `health-check-function`
+            if (prefix === "logic" || prefix === "api" || prefix === "web" || prefix === "ui" || prefix === "app") {
+              out.add(`${rest}-${prefix}`);
+            } else if (prefix === "func" || prefix === "fn") {
+              out.add(`${rest}-function`);
+            }
+          }
+        }
+      }
+      return [...out];
+    };
+
     const resolveCompRef = (rawSlug: string | undefined, preferSystemId?: string): CompRef | undefined => {
       if (!rawSlug) return undefined;
-      const norm = rawSlug.trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "");
-      if (norm.length < 3 || GENERIC_PATH_DIRS.has(norm) || GENERIC_HOST_PREFIXES.has(norm)) return undefined;
       const pick = (list: CompRef[] | undefined): CompRef | undefined => {
         if (!list || list.length === 0) return undefined;
         if (list.length === 1) return list[0];
@@ -1372,7 +1646,89 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
         }
         return undefined;
       };
-      return pick(exactSlugMap.get(norm)) ?? pick(suffixSlugMap.get(norm));
+      for (const norm of expandNormalizedCandidates(rawSlug)) {
+        if (norm.length < 3 || GENERIC_PATH_DIRS.has(norm) || GENERIC_HOST_PREFIXES.has(norm)) continue;
+        const hit = pick(exactSlugMap.get(norm)) ?? pick(suffixSlugMap.get(norm));
+        if (hit) return hit;
+      }
+      return undefined;
+    };
+
+    // Index declared externals by slug, name slug, and well-known cloud/SaaS host families
+    const externalSlugMap = new Map<string, string>();
+    for (const ext of model.externals) {
+      const slug = ext.id.replace(/^external:/, "").toLowerCase();
+      externalSlugMap.set(slug, ext.id);
+      const nameSlug = ext.external.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+      if (nameSlug.length >= 3 && !externalSlugMap.has(nameSlug)) {
+        externalSlugMap.set(nameSlug, ext.id);
+      }
+    }
+    const CLOUD_HOST_FAMILIES: ReadonlyArray<{ readonly rx: RegExp; readonly hints: readonly string[] }> = [
+      { rx: /\.documents\.azure\.com$/i, hints: ["azure-cosmos-db", "azure-cosmos", "cosmos-db", "cosmosdb"] },
+      { rx: /\.vault\.azure\.net$/i, hints: ["azure-key-vault", "azure-keyvault", "key-vault", "keyvault"] },
+      { rx: /\.(?:blob|table|queue|file)\.core\.windows\.net$/i, hints: ["azure-storage", "azure-blob-storage", "azure-table-storage"] },
+      { rx: /\.servicebus\.windows\.net$/i, hints: ["azure-service-bus", "azure-servicebus", "service-bus"] },
+      { rx: /\.azure-api\.net$/i, hints: ["azure-api-management", "azure-apim", "apim"] },
+      { rx: /\.openai\.azure\.com$/i, hints: ["azure-openai"] },
+      { rx: /\.cognitiveservices\.azure\.com$/i, hints: ["azure-language", "azure-translator", "azure-cognitive-services"] },
+      { rx: /(?:^|\.)dev\.azure\.com$|\.visualstudio\.com$/i, hints: ["azure-devops", "ado"] },
+      { rx: /(?:^|\.)github\.com$/i, hints: ["github", "github-api"] },
+      { rx: /\.grafana\.net$/i, hints: ["grafana", "grafana-cloud"] },
+    ];
+    const resolveExternalId = (host: string, targetService?: unknown): string | undefined => {
+      const cleanHost = host.split(":")[0]!.toLowerCase();
+      if (cleanHost) {
+        for (const fam of CLOUD_HOST_FAMILIES) {
+          if (!fam.rx.test(cleanHost)) continue;
+          for (const hint of fam.hints) {
+            const hit = externalSlugMap.get(hint);
+            if (hit) return hit;
+          }
+          // Prefix/substring fallback across declared externals for the same family
+          for (const [slug, id] of externalSlugMap.entries()) {
+            if (fam.hints.some((h) => slug.includes(h))) return id;
+          }
+        }
+        const hostLabels = cleanHost.split(".").slice(0, -1); // exclude TLD
+        for (const label of hostLabels) {
+          for (const cand of expandNormalizedCandidates(label)) {
+            if (GENERIC_HOST_PREFIXES.has(cand)) continue;
+            const hit = externalSlugMap.get(cand);
+            if (hit) return hit;
+          }
+          // Compact alphanumeric fallback (e.g. "bnpparibas-pf" -> "bnpparibas" matches "bnp-paribas-personal-finance")
+          // Require an unambiguous single external match so org-wide domains (e.g. "volvocars") never collide.
+          const compactParts = label.split("-").filter((p) => p.length >= 6 && !GENERIC_HOST_PREFIXES.has(p));
+          for (const part of compactParts) {
+            const compact = part.replace(/[^a-z0-9]/g, "");
+            if (compact.length < 6 || compact === "volvocars" || compact === "volvo") continue;
+            const matches: string[] = [];
+            for (const [slug, id] of externalSlugMap.entries()) {
+              const compactSlug = slug.replace(/[^a-z0-9]/g, "");
+              if (compactSlug === compact || compactSlug.startsWith(compact)) matches.push(id);
+            }
+            if (matches.length === 1) return matches[0];
+          }
+          // Short unambiguous host-label prefix match (e.g. "cdb-prod" -> "cdb" matches single external "cdb-consumer-hub-soap")
+          const firstTok = expandNormalizedCandidates(label)[0];
+          if (firstTok && firstTok.length >= 3 && !GENERIC_HOST_PREFIXES.has(firstTok) && firstTok !== "volvocars" && firstTok !== "volvo") {
+            const prefixMatches: string[] = [];
+            for (const [slug, id] of externalSlugMap.entries()) {
+              if (slug === firstTok || slug.startsWith(`${firstTok}-`)) prefixMatches.push(id);
+            }
+            if (prefixMatches.length === 1) return prefixMatches[0];
+          }
+        }
+      }
+      if (typeof targetService === "string") {
+        for (const cand of expandNormalizedCandidates(targetService)) {
+          if (GENERIC_HOST_PREFIXES.has(cand)) continue;
+          const hit = externalSlugMap.get(cand);
+          if (hit) return hit;
+        }
+      }
+      return undefined;
     };
 
     const inferSourceFromFilePath = (relFile: string): string | undefined => {
@@ -1385,29 +1741,79 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       return undefined;
     };
 
-    const extractTargetCandidates = (d: Record<string, unknown>): string[] => {
+    const extractTargetCandidates = (
+      d: Record<string, unknown>,
+      callerSlug?: string,
+      isApimHost?: boolean,
+    ): string[] => {
       const out: string[] = [];
+      const seen = new Set<string>();
       const push = (v: unknown) => {
-        if (typeof v === "string" && v.trim().length >= 3) out.push(v.trim().toLowerCase());
+        if (typeof v !== "string") return;
+        const norm = v.trim().toLowerCase();
+        if (norm.length >= 3 && !seen.has(norm)) {
+          seen.add(norm);
+          out.push(norm);
+        }
       };
+      const callerPrefix =
+        callerSlug && callerSlug.includes("-") && callerSlug.indexOf("-") <= 6
+          ? callerSlug.slice(0, callerSlug.indexOf("-"))
+          : undefined;
       const host = typeof d.host === "string" ? d.host.split(":")[0]!.toLowerCase() : "";
       const hostLabels = host ? host.split(".") : [];
       const isBareOrSvc = hostLabels.length === 1 || host.endsWith(".svc.cluster.local") || host.endsWith(".svc");
       if (isBareOrSvc && hostLabels[0]) push(hostLabels[0]);
-      push(d.target_service);
+      if (!isApimHost) push(d.target_service);
       if (typeof d.path === "string") {
         const segs = d.path.split("/").filter(Boolean);
         for (const seg of segs) {
           if (/^(?:api|v\d+|graphql|rest|public|private|internal|health|metrics|service|services)$/i.test(seg)) continue;
           push(seg);
+          if (callerPrefix) {
+            push(`${callerPrefix}-${seg}`);
+            push(`${callerPrefix}-${seg}-api`);
+          }
+          push(`${seg}-api`);
           break;
         }
       }
-      if (!isBareOrSvc && hostLabels[0] && !GENERIC_HOST_PREFIXES.has(hostLabels[0])) {
+      if (typeof d.config_key === "string") {
+        const keyParts = d.config_key
+          .toLowerCase()
+          .split(/[.:/]+/)
+          .filter(Boolean)
+          .filter(
+            (p) =>
+              !/^(?:endpoint|apiendpoint|baseurl|base_url|baseuri|url|uri|host|hostname|connection|options|settings|config|credentials|auth|api|client|service)$/i.test(
+                p,
+              ),
+          );
+        for (const rawPart of keyParts) {
+          const stem = rawPart
+            .replace(/(?:apicredentials|credentials|client|options|settings|config|baseurl|base_url|endpoint|url|uri)$/i, "")
+            .replace(/[_-]+$/g, "");
+          if (stem.length < 3 || GENERIC_HOST_PREFIXES.has(stem)) continue;
+          push(stem);
+          if (callerPrefix && !stem.startsWith(`${callerPrefix}-`)) {
+            push(`${callerPrefix}-${stem}`);
+            if (!stem.endsWith("api") && !stem.endsWith("-api")) {
+              push(`${callerPrefix}-${stem}-api`);
+            }
+          }
+          if (!stem.endsWith("api") && !stem.endsWith("-api")) push(`${stem}-api`);
+        }
+      }
+      if (!isBareOrSvc && !isApimHost && hostLabels[0] && !GENERIC_HOST_PREFIXES.has(hostLabels[0])) {
         push(hostLabels[0]);
       }
       return out;
     };
+
+    const NON_SERVICE_CFG_KEY_RX =
+      /(?:keyvault|vault|telemetry|appinsights|applicationinsights|logging|serilog|azuread|identity|oidc|oauth|swagger|cors|blob|table|cosmos|storage|redis|mongo|sql|database|connectionstring)/i;
+    const SERVICE_CLIENT_CFG_KEY_RX =
+      /(?:client|api|service|endpoint|baseurl|base_url|baseuri|url|uri|host|gateway|graphql|proxy|cdb|dms|vista|sap|salesforce)/i;
 
     const seenConfigEdges = new Set<string>();
     for (const sys of model.systems) {
@@ -1431,19 +1837,70 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
             callerRef = resolveCompRef(srcSlug, sys.id);
           }
           if (!callerRef) continue;
-          if (!compsWithRuntimeOutbound.has(callerRef.comp.id)) continue;
+          const callerDepth = callerRef.comp.component.depth ?? "full";
+          const isSameRepoModuleBoundary = !isModule && callerDepth !== "full" && callerDepth !== "contract-only";
+          const isExplicitClientConfig =
+            !isModule &&
+            (s.extractor === "spring-config-http-client" ||
+              s.extractor === "dotnet-appsettings-http-client" ||
+              s.extractor === "appsettings-http-client");
+          const cfgKeyStr = typeof d.config_key === "string" ? d.config_key : "";
+          const isServiceClientConfigUrl =
+            !isModule &&
+            s.extractor === "config-service-url" &&
+            cfgKeyStr.length > 0 &&
+            SERVICE_CLIENT_CFG_KEY_RX.test(cfgKeyStr) &&
+            !NON_SERVICE_CFG_KEY_RX.test(cfgKeyStr);
+          const wasOriginallyEligible =
+            isSameRepoModuleBoundary || isExplicitClientConfig || compsWithRuntimeOutbound.has(callerRef.comp.id);
+          if (!wasOriginallyEligible && !isServiceClientConfigUrl) continue;
+
+          const rawConfigHost = typeof d.host === "string" ? d.host.split(":")[0]!.toLowerCase() : "";
+          const isApimHost = /\.azure-api\.net$/i.test(rawConfigHost);
+          const isCloudInfraHost =
+            rawConfigHost.length > 0 && !isApimHost && CLOUD_HOST_FAMILIES.some((f) => f.rx.test(rawConfigHost));
 
           let targetRef: CompRef | undefined;
-          for (const cand of extractTargetCandidates(d)) {
-            const hit = resolveCompRef(cand, callerRef.sys.id);
-            if (hit && hit.comp.id !== callerRef.comp.id) {
-              targetRef = hit;
-              break;
+          if (!isCloudInfraHost) {
+            for (const cand of extractTargetCandidates(d, callerRef.comp.slug, isApimHost)) {
+              const hit = resolveCompRef(cand, callerRef.sys.id);
+              if (hit && hit.comp.id !== callerRef.comp.id) {
+                targetRef = hit;
+                break;
+              }
             }
           }
-          if (!targetRef) continue;
+          const matchedExternalId = !targetRef
+            ? resolveExternalId(rawConfigHost, d.target_service)
+            : undefined;
+          const resolvedTargetId = targetRef?.comp.id ?? matchedExternalId;
+          const resolvedTargetSys = targetRef?.sys.id;
+          const resolvedTargetSlug = targetRef?.comp.slug ?? matchedExternalId?.replace(/^external:/, "");
+          if (!resolvedTargetId || !resolvedTargetSlug) {
+            const rawHost = typeof d.host === "string" ? d.host.split(":")[0]!.toLowerCase() : "";
+            if (wasOriginallyEligible && !isModule && rawHost && callerRef.sys.system.mapped !== false) {
+              const hostKey = `${callerRef.comp.id}|unmatched-host|${rawHost}`;
+              const callerTriage = callerRef.comp.component.triage ?? [];
+              const hostTriaged = callerTriage.some(
+                (r) =>
+                  r.disposition !== "deferred" &&
+                  (matchesTriageSurfacePattern(s.surface_id, r.surface) ||
+                    (Boolean(s.surface_key) && matchesTriageSurfacePattern(s.surface_key!, r.surface)) ||
+                    matchesTriageSurfacePattern(`host:${rawHost}`, r.surface)),
+              );
+              if (!seenConfigEdges.has(hostKey) && !hostTriaged) {
+                seenConfigEdges.add(hostKey);
+                gaps.push({
+                  kind: "unmodeled_connection",
+                  entity_id: callerRef.comp.id,
+                  detail: `Unmatched configured host '${rawHost}' on ${callerRef.comp.id} (${String(d.config_key ?? s.surface_id)}, file ${s.file})`,
+                });
+              }
+            }
+            continue;
+          }
 
-          const pairKey = `${callerRef.comp.id}|${targetRef.comp.id}`;
+          const pairKey = `${callerRef.comp.id}|${resolvedTargetId}`;
           if (modeledCallTargets.has(pairKey) || seenConfigEdges.has(pairKey)) continue;
 
           const callerTriage = callerRef.comp.component.triage ?? [];
@@ -1452,7 +1909,7 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
               r.disposition !== "deferred" &&
               (matchesTriageSurfacePattern(s.surface_id, r.surface) ||
                 (Boolean(s.surface_key) && matchesTriageSurfacePattern(s.surface_key!, r.surface)) ||
-                matchesTriageSurfacePattern(`observed:${targetRef!.comp.slug}`, r.surface)),
+                matchesTriageSurfacePattern(`observed:${resolvedTargetSlug}`, r.surface)),
           );
           if (isTriaged) continue;
 
@@ -1462,11 +1919,271 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
           edges.push({
             from: callerRef.comp.id,
             from_system: callerRef.sys.id,
-            to: targetRef.comp.id,
-            to_system: targetRef.sys.id,
+            to: resolvedTargetId,
+            ...(resolvedTargetSys ? { to_system: resolvedTargetSys } : {}),
             kind: "observed",
             via: s.surface_id,
             label: `${cfgKey} (${srcRepo}:${s.file})`,
+          });
+        }
+      }
+    }
+
+    // Pass 3c: Shared Cloud Data Store Linking (CosmosDB & Azure Storage accounts)
+    // Connects services sharing the same normalized CosmosDB or Azure Storage account
+    // (either via an existing owned store or reader-API -> ingestion-function data-flow edge),
+    // and links cloud-store users to declared Azure Cosmos DB / Azure Storage externals.
+    const normalizeCloudStoreHost = (host: string): { kind: "cosmos" | "storage"; account: string } | undefined => {
+      const h = host.split(":")[0]!.toLowerCase();
+      let kind: "cosmos" | "storage" | undefined;
+      let prefix = "";
+      if (h.endsWith(".documents.azure.com")) {
+        kind = "cosmos";
+        prefix = h.slice(0, -".documents.azure.com".length);
+      } else if (/\.(?:blob|table|queue)\.core\.windows\.net$/i.test(h)) {
+        kind = "storage";
+        prefix = h.replace(/\.(?:blob|table|queue)\.core\.windows\.net$/i, "");
+      }
+      if (!kind || prefix.length < 3) return undefined;
+      const norm = prefix
+        .replace(/-(?:prod|production|qa|test|tst|dev|development|staging|stage|stg|uat|sit|preprod|sandbox)\b/g, "")
+        .replace(/\b(?:prod|production|qa|test|tst|dev|development|staging|stage|stg|uat|sit|preprod|sandbox)-/g, "")
+        .replace(/(?:qa|dev|test|prod)(?=(?:storage|cosmosdb|cosmos)$)/g, "")
+        .replace(/-+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      if (norm.length < 3) return undefined;
+      return { kind, account: norm };
+    };
+
+    const WRITER_SLUG_RX = /(?:function|worker|ingestor|sync|processor|consumer|loader|importer|updater)$/i;
+    const sharedStoreClusters = new Map<string, { kind: "cosmos" | "storage"; account: string; members: Map<string, CompRef> }>();
+    const cosmosExternalId = resolveExternalId("x.documents.azure.com");
+    const storageExternalId = resolveExternalId("x.blob.core.windows.net");
+
+    for (const sys of model.systems) {
+      if (sys.system.mapped === false) continue;
+      for (const comp of sys.components) {
+        if (comp.component.kind === "module") continue;
+        const resolved = bindings.byComponent.get(comp.id)?.evidence;
+        if (!resolved) continue;
+        const compStoreHosts = new Map<string, { kind: "cosmos" | "storage"; account: string; container?: string; file: string; surfaceId: string }>();
+        // First collect container-qualified CosmosDB surfaces from dotnet-appsettings-store
+        for (const s of resolved.surfaces) {
+          if (s.kind !== "table") continue;
+          const d = (s.details ?? {}) as Record<string, unknown>;
+          const rawHost = typeof d.account_host === "string" ? d.account_host : undefined;
+          if (!rawHost) continue;
+          const norm = normalizeCloudStoreHost(rawHost);
+          if (!norm) continue;
+          const container =
+            typeof d.container === "string" && d.container.trim()
+              ? d.container.trim().toLowerCase()
+              : typeof d.database === "string" && d.database.trim()
+                ? d.database.trim().toLowerCase()
+                : undefined;
+          const clusterKey = container ? `${norm.kind}:${norm.account}/${container}` : `${norm.kind}:${norm.account}`;
+          if (!compStoreHosts.has(clusterKey)) {
+            compStoreHosts.set(clusterKey, { ...norm, ...(container ? { container } : {}), file: s.file, surfaceId: s.surface_id });
+          }
+        }
+        // Fallback to config-service-url host when no container-qualified table surface was found for that account
+        const accountsWithContainer = new Set([...compStoreHosts.values()].map((v) => `${v.kind}:${v.account}`));
+        for (const s of resolved.surfaces) {
+          if (s.kind !== "outbound_call") continue;
+          const d = (s.details ?? {}) as Record<string, unknown>;
+          const rawHost = typeof d.host === "string" ? d.host : undefined;
+          if (!rawHost) continue;
+          const norm = normalizeCloudStoreHost(rawHost);
+          if (!norm) continue;
+          const baseKey = `${norm.kind}:${norm.account}`;
+          if (accountsWithContainer.has(baseKey) || compStoreHosts.has(baseKey)) continue;
+          compStoreHosts.set(baseKey, { ...norm, file: s.file, surfaceId: s.surface_id });
+        }
+        for (const [clusterKey, info] of compStoreHosts) {
+          let cluster = sharedStoreClusters.get(clusterKey);
+          if (!cluster) {
+            cluster = { kind: info.kind, account: info.account, members: new Map() };
+            sharedStoreClusters.set(clusterKey, cluster);
+          }
+          cluster.members.set(comp.id, { comp, sys });
+
+          const extId = info.kind === "cosmos" ? cosmosExternalId : storageExternalId;
+          if (extId) {
+            const extPairKey = `${comp.id}|${extId}`;
+            if (!modeledCallTargets.has(extPairKey) && !seenConfigEdges.has(extPairKey)) {
+              seenConfigEdges.add(extPairKey);
+              edges.push({
+                from: comp.id,
+                from_system: sys.id,
+                to: extId,
+                kind: "observed",
+                via: info.surfaceId,
+                label: `${info.kind === "cosmos" ? "CosmosDB" : "Azure Storage"}: ${info.account}`,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    for (const [clusterKey, cluster] of sharedStoreClusters) {
+      if (cluster.members.size < 2) continue;
+      const members = [...cluster.members.values()];
+      // Skip oversized shared org-wide storage accounts (>12 unrelated components) to avoid hairball hubs
+      if (members.length > 12) continue;
+
+      const labelKind = cluster.kind === "cosmos" ? "shared CosmosDB" : "shared Azure Storage";
+      // 1. Prefer linking to an existing database store owned by a member (writer first)
+      const ordered = [...members].sort((a, b) => Number(WRITER_SLUG_RX.test(b.comp.slug)) - Number(WRITER_SLUG_RX.test(a.comp.slug)));
+      let ownerStore: { storeId: string; sysId: string; ownerCompId: string } | undefined;
+      for (const m of ordered) {
+        const st = m.sys.stores.find((s) => s.owner === m.comp.id && s.form === "database");
+        if (st) {
+          ownerStore = { storeId: st.id, sysId: m.sys.id, ownerCompId: m.comp.id };
+          break;
+        }
+      }
+      if (ownerStore) {
+        for (const m of members) {
+          if (m.comp.id === ownerStore.ownerCompId) continue;
+          const pairKey = `${m.comp.id}|${ownerStore.storeId}`;
+          if (modeledCallTargets.has(pairKey) || seenConfigEdges.has(pairKey)) continue;
+          seenConfigEdges.add(pairKey);
+          edges.push({
+            from: m.comp.id,
+            from_system: m.sys.id,
+            to: ownerStore.storeId,
+            to_system: ownerStore.sysId,
+            kind: "observed",
+            via: `shared-store:${clusterKey}`,
+            label: `${labelKind}: ${cluster.account}`,
+          });
+        }
+        continue;
+      }
+
+      // 2. Otherwise link reader/API services to writer/ingestion functions sharing this account
+      const writers = members.filter((m) => WRITER_SLUG_RX.test(m.comp.slug));
+      const readers = members.filter((m) => !WRITER_SLUG_RX.test(m.comp.slug));
+      if (writers.length > 0 && readers.length > 0) {
+        for (const r of readers) {
+          for (const w of writers) {
+            if (r.comp.id === w.comp.id) continue;
+            const pairKey = `${r.comp.id}|${w.comp.id}`;
+            if (modeledCallTargets.has(pairKey) || seenConfigEdges.has(pairKey)) continue;
+            seenConfigEdges.add(pairKey);
+            edges.push({
+              from: r.comp.id,
+              from_system: r.sys.id,
+              to: w.comp.id,
+              to_system: w.sys.id,
+              kind: "observed",
+              via: `shared-store:${clusterKey}`,
+              label: `${labelKind}: ${cluster.account}`,
+            });
+          }
+        }
+      }
+    }
+
+    // Pass 3d: Scanned topic/subscription channel wiring.
+    // Connects scanned `topic` (publish) and `subscription` (consume) surfaces to matching modeled
+    // `topic:<slug>` entities and to each other when two components share the same normalized channel name.
+    const normChannel = (raw: string): string =>
+      raw
+        .toLowerCase()
+        .replace(/^%|%$/g, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+    const modeledTopicBySlug = new Map<string, { readonly id: string; readonly sysId: string }>();
+    for (const sys of model.systems) {
+      for (const topic of sys.topics) {
+        const tSlug = topic.id.replace(/^topic:/, "");
+        modeledTopicBySlug.set(normChannel(tSlug), { id: topic.id, sysId: sys.id });
+        if (topic.name) modeledTopicBySlug.set(normChannel(topic.name), { id: topic.id, sysId: sys.id });
+      }
+    }
+    const existingTopicEdges = new Set<string>();
+    for (const e of edges) {
+      if (e.kind === "publish" || e.kind === "consume") {
+        existingTopicEdges.add(`${e.kind}|${e.from}|${e.to}`);
+      }
+    }
+    const scannedPubsByChan = new Map<string, Map<string, { readonly comp: LoadedComponent; readonly sys: LoadedSystem }>>();
+    const scannedSubsByChan = new Map<string, Map<string, { readonly comp: LoadedComponent; readonly sys: LoadedSystem }>>();
+    for (const sys of model.systems) {
+      for (const comp of sys.components) {
+        const resolved = bindings.byComponent.get(comp.id)?.evidence;
+        if (!resolved) continue;
+        for (const s of resolved.surfaces) {
+          if (s.kind !== "topic" && s.kind !== "subscription") continue;
+          const d = (s.details ?? {}) as Record<string, unknown>;
+          const rawCh =
+            (typeof d.topic === "string" && d.topic) ||
+            (typeof d.queue === "string" && d.queue) ||
+            (typeof d.channel === "string" && d.channel) ||
+            s.surface_id.replace(/^(?:topic|subscription):/, "");
+          const ch = normChannel(rawCh);
+          if (ch.length < 4) continue;
+          const modeledTopic = modeledTopicBySlug.get(ch);
+          if (modeledTopic) {
+            if (s.kind === "topic") {
+              const k = `publish|${comp.id}|${modeledTopic.id}`;
+              if (!existingTopicEdges.has(k)) {
+                existingTopicEdges.add(k);
+                edges.push({
+                  from: comp.id,
+                  from_system: sys.id,
+                  to: modeledTopic.id,
+                  to_system: modeledTopic.sysId,
+                  kind: "publish",
+                  via: s.surface_id,
+                  label: `scanned publish (${ch})`,
+                });
+              }
+            } else {
+              const k = `consume|${modeledTopic.id}|${comp.id}`;
+              if (!existingTopicEdges.has(k)) {
+                existingTopicEdges.add(k);
+                edges.push({
+                  from: modeledTopic.id,
+                  from_system: modeledTopic.sysId,
+                  to: comp.id,
+                  to_system: sys.id,
+                  kind: "consume",
+                  via: s.surface_id,
+                  label: `scanned subscription (${ch})`,
+                });
+              }
+            }
+          }
+          const bucketMap = s.kind === "topic" ? scannedPubsByChan : scannedSubsByChan;
+          let map = bucketMap.get(ch);
+          if (!map) {
+            map = new Map();
+            bucketMap.set(ch, map);
+          }
+          map.set(comp.id, { comp, sys });
+        }
+      }
+    }
+    for (const [ch, pubMap] of scannedPubsByChan) {
+      const subMap = scannedSubsByChan.get(ch);
+      if (!subMap || modeledTopicBySlug.has(ch)) continue;
+      for (const pub of pubMap.values()) {
+        for (const sub of subMap.values()) {
+          if (pub.comp.id === sub.comp.id) continue;
+          const pairKey = `${pub.comp.id}|${sub.comp.id}`;
+          if (modeledCallTargets.has(pairKey) || seenConfigEdges.has(pairKey)) continue;
+          seenConfigEdges.add(pairKey);
+          edges.push({
+            from: pub.comp.id,
+            from_system: pub.sys.id,
+            to: sub.comp.id,
+            to_system: sub.sys.id,
+            kind: "observed",
+            via: `shared-channel:${ch}`,
+            label: `shared channel: ${ch}`,
           });
         }
       }

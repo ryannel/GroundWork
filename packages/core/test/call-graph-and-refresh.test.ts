@@ -235,8 +235,9 @@ export async function GET() {
     }]);
     expect(buildIndex(before).problems.filter(p => p.code === "unmodeled_trigger")).toHaveLength(1);
     const [first] = syncSpaceFromEvidence(before, { write: true });
-    expect(first).toMatchObject({ promoted_contracts: 1, handlers_created: 1, promoted_screens: 0 });
-    const handler = path.join(component, first!.handler_files[0]!.file);
+    expect(first).toMatchObject({ promoted_contracts: 1, handlers_created: 0, promoted_screens: 0 });
+    expect(first?.handlers_skipped_untraced).toHaveLength(1);
+    const handler = path.join(component, "handlers/orders.yaml");
     write(handler, "handlers:\n  - id: list-orders\n    on: endpoint:api/get-api-v1-orders\n    summary: Reviewed order listing\n    steps:\n      - { id: respond, say: Return orders, return: 200 }\n");
     const snapshot = () => fs.readdirSync(component, { recursive: true, encoding: "utf8" })
       .filter(f => fs.statSync(path.join(component, f)).isFile())
@@ -304,5 +305,248 @@ export async function GET() {
     const s2 = loadSpace(wsDir);
     const st3 = checkWorkspaceRepos(s2);
     expect(st3[0]?.status).toBe("up_to_date");
+
+    // Archived repos are flagged and skipped without scanning
+    fs.writeFileSync(
+      path.join(wsDir, "workspace.yaml"),
+      `schema_version: 1\nid: workspace:fresh\nname: Fresh\nrepos:\n  svc-a:\n    path: ../svc-a\n    remote: volvo-cars/svc-a\n    default_branch: main\n`,
+    );
+    const sArchived = loadSpace(wsDir);
+    const stArchived = checkWorkspaceRepos(sArchived, { checkArchived: () => true });
+    expect(stArchived[0]?.status).toBe("archived");
+    const rArchived = await refreshWorkspaceRepos(sArchived, { force: true, checkArchived: () => true });
+    expect(rArchived.rescanned).toBe(0);
+    expect(rArchived.skipped).toBe(1);
+    expect(rArchived.items[0]?.status_before).toBe("archived");
+  });
+
+  it("findTriggerSymbol resolves file-level #L1 screen citations to default-exported TSX components", () => {
+    const cg: CallGraphEvidence = {
+      schema_version: 1,
+      repo_name: "web-ui",
+      commit: "abc",
+      scanned_at: new Date().toISOString(),
+      symbols: [
+        {
+          id: "src/app/orders/page.tsx::default",
+          name: "default",
+          kind: "function",
+          file: "src/app/orders/page.tsx",
+          package_root: ".",
+          lines: [5, 20],
+          exported: true,
+        },
+      ],
+      edges: [],
+      wrappers: [],
+      logic_by_symbol: {},
+    };
+    const lookup = buildCallGraphLookup(cg);
+    const sym = findTriggerSymbol(cg, "src/app/orders/page.tsx", [1, 1], undefined, lookup);
+    expect(sym?.id).toBe("src/app/orders/page.tsx::default");
+  });
+
+  it("preserves short CRUD verb calls on DI service fields and exempts consumer-observed handlers from blocking scaffold gaps", () => {
+    const root = makeTmpDir();
+    const wsDir = path.join(root, "ws");
+    const compDir = path.join(wsDir, "systems/sales/components/orders-api");
+    fs.mkdirSync(path.join(compDir, "handlers"), { recursive: true });
+    fs.writeFileSync(path.join(wsDir, "workspace.yaml"), "schema_version: 1\nid: workspace:t\nname: T\n");
+    fs.writeFileSync(path.join(wsDir, "systems/sales/system.yaml"), "id: sales\nname: Sales\n");
+    fs.writeFileSync(path.join(compDir, "component.yaml"), "id: orders-api\nname: Orders API\nkind: service\nhome: orders\ndepth: full\n");
+    fs.writeFileSync(
+      path.join(compDir, "contracts.yaml"),
+      [
+        "interfaces:",
+        "  - id: platform-observed",
+        "    kind: rest",
+        "    known_from: consumer-observed",
+        "    entries:",
+        "      - id: get-v2-users",
+        "        method: GET",
+        "        path: /v2/users",
+      ].join("\n"),
+    );
+    fs.writeFileSync(
+      path.join(compDir, "handlers/users.yaml"),
+      [
+        "handlers:",
+        "  - id: get-v2-users",
+        "    on: endpoint:orders-api/get-v2-users",
+        "    status: scaffold",
+        "    steps:",
+        "      - id: execute",
+        "        say: Execute GET /v2/users",
+      ].join("\n"),
+    );
+
+    const idx = buildIndex(loadSpace(wsDir));
+    const scaffoldProblems = idx.problems.filter((p) => p.code === "scaffold_handler");
+    expect(scaffoldProblems).toHaveLength(0);
+  });
+
+  it("derives deterministic edges from declared_dependencies, container-level shared CosmosDB, and scanned topic/subscription pairs", () => {
+    const root = makeTmpDir();
+    const wsDir = path.join(root, "ws");
+    const mkComp = (slug: string, kind: "service" | "module") => {
+      const d = path.join(wsDir, `systems/grip/components/${slug}`);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, "component.yaml"), `id: ${slug}\nname: ${slug}\nkind: ${kind}\nhome: ${slug}\ndepth: full\n`);
+    };
+    const mkEv = (repo: string, pkgName: string, declaredDeps: string[], surfaces: unknown[]) => {
+      const d = path.join(wsDir, `evidence/${repo}`);
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(
+        path.join(d, "repository.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: repo,
+          commit: "abc1234567",
+          branch: "main",
+          dirty: false,
+          scanned_at: "2026-01-01T00:00:00Z",
+          scanner_version: "0.1.0",
+          package_roots: [
+            {
+              path: ".",
+              name: pkgName,
+              language: "csharp",
+              manifest: `${pkgName}.csproj`,
+              frameworks: [],
+              capabilities: { interfaces: "supported", stores: "supported", jobs: "supported", messages_published: "supported", messages_consumed: "supported", screens: "unsupported", outbound_calls: "supported" },
+              key_dependencies: [],
+              ...(declaredDeps.length > 0 ? { declared_dependencies: declaredDeps } : {}),
+            },
+          ],
+          diagnostics: { warnings: [], issues: [], tree_sitter_errors: [] },
+        }),
+      );
+      fs.writeFileSync(
+        path.join(d, "inventory.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: repo,
+          commit: "abc1234567",
+          scanned_at: "2026-01-01T00:00:00Z",
+          summary: {
+            total_surfaces: surfaces.length,
+            by_kind: {},
+            by_denominator: { declarative_spec: 0, source_heuristic: surfaces.length, infra_manifest: 0 },
+            by_package: {},
+          },
+          surfaces,
+          cross_checks: [],
+        }),
+      );
+    };
+
+    fs.mkdirSync(path.join(wsDir, "systems/grip"), { recursive: true });
+    fs.writeFileSync(
+      path.join(wsDir, "workspace.yaml"),
+      [
+        "schema_version: 1",
+        "id: workspace:t",
+        "name: T",
+        "repos:",
+        "  grip-azure-blob: ./repos/grip-azure-blob",
+        "  grip-contract-graphql: ./repos/grip-contract-graphql",
+        "  grip-contract-function: ./repos/grip-contract-function",
+        "  grip-fleet-function: ./repos/grip-fleet-function",
+      ].join("\n"),
+    );
+    fs.writeFileSync(
+      path.join(wsDir, "systems/grip/system.yaml"),
+      [
+        "id: grip",
+        "name: GRIP",
+        "homes:",
+        "  grip-azure-blob:",
+        "    repo: grip-azure-blob",
+        "  grip-contract-graphql:",
+        "    repo: grip-contract-graphql",
+        "  grip-contract-function:",
+        "    repo: grip-contract-function",
+        "  grip-fleet-function:",
+        "    repo: grip-fleet-function",
+      ].join("\n"),
+    );
+    mkComp("grip-azure-blob", "module");
+    mkComp("grip-contract-graphql", "service");
+    mkComp("grip-contract-function", "service");
+    mkComp("grip-fleet-function", "service");
+
+    mkEv("grip-azure-blob", "DataServices.Azure.Blob", [], []);
+    mkEv("grip-contract-graphql", "ContractGraphQLApi", ["DataServices.Azure.Blob"], [
+      {
+        surface_id: "table:contracts",
+        kind: "table",
+        facet: "stores",
+        package_root: ".",
+        file: "appsettings.json",
+        lines: [1, 1],
+        extractor: "dotnet-appsettings-store",
+        denominator: "source_heuristic",
+        details: { account_host: "emea-vista-cosmos.documents.azure.com", database: "Db", container: "Contracts" },
+      },
+      {
+        surface_id: "topic:contract-updated",
+        kind: "topic",
+        facet: "messages_published",
+        package_root: ".",
+        file: "Publisher.cs",
+        lines: [1, 1],
+        extractor: "csharp-azfunc-output",
+        denominator: "source_heuristic",
+        details: { topic: "contract-updated" },
+      },
+    ]);
+    mkEv("grip-contract-function", "DataServices.Contract.Function", ["DataServices.Azure.Blob"], [
+      {
+        surface_id: "table:contracts",
+        kind: "table",
+        facet: "stores",
+        package_root: ".",
+        file: "appsettings.json",
+        lines: [1, 1],
+        extractor: "dotnet-appsettings-store",
+        denominator: "source_heuristic",
+        details: { account_host: "emea-vista-cosmos.documents.azure.com", database: "Db", container: "Contracts" },
+      },
+      {
+        surface_id: "subscription:contract-updated",
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: ".",
+        file: "Func.cs",
+        lines: [1, 1],
+        extractor: "csharp-azfunc-trigger",
+        denominator: "source_heuristic",
+        details: { topic: "contract-updated" },
+      },
+    ]);
+    // Different container on the same CosmosDB account should NOT be linked to Contracts
+    mkEv("grip-fleet-function", "DataServices.Fleet.Function", [], [
+      {
+        surface_id: "table:fleet",
+        kind: "table",
+        facet: "stores",
+        package_root: ".",
+        file: "appsettings.json",
+        lines: [1, 1],
+        extractor: "dotnet-appsettings-store",
+        denominator: "source_heuristic",
+        details: { account_host: "emea-vista-cosmos.documents.azure.com", database: "Db", container: "FleetCustomers" },
+      },
+    ]);
+
+    const idx = buildIndex(loadSpace(wsDir));
+
+    // declared_dependencies -> depends edges to module:grip-azure-blob
+    expect(idx.edges.some((e) => e.from === "service:grip-contract-graphql" && e.to === "module:grip-azure-blob" && e.kind === "depends")).toBe(true);
+    expect(idx.edges.some((e) => e.from === "service:grip-contract-function" && e.to === "module:grip-azure-blob" && e.kind === "depends")).toBe(true);
+
+    // Container-level shared CosmosDB links contract-graphql -> contract-function, NOT fleet-function
+    expect(idx.edges.some((e) => e.from === "service:grip-contract-graphql" && e.to === "service:grip-contract-function" && e.kind === "observed")).toBe(true);
+    expect(idx.edges.some((e) => e.from === "service:grip-contract-graphql" && e.to === "service:grip-fleet-function")).toBe(false);
   });
 });

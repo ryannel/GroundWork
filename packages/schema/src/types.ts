@@ -49,6 +49,8 @@ export interface PackageRoot {
   readonly capabilities: Readonly<Record<FacetName, ExtractorSupport>>;
   /** Key dependencies relevant to architecture (HTTP, DB, messaging, cloud SDKs) */
   readonly key_dependencies: readonly string[];
+  /** Declared manifest dependencies (NuGet, npm, Go, Maven) for cross-repo library resolution */
+  readonly declared_dependencies?: readonly string[];
 }
 
 export interface WorkspaceMemberRef {

@@ -4,7 +4,11 @@ import yaml from "js-yaml";
 import { apiObservationRole } from "@groundwork/schema";
 import type { ContractsFile, StoreFile, TopicFile } from "@groundwork/schema";
 import { matchesTriagePattern } from "./completeness.js";
-import { scaffoldComponentHandlers, type UnmodeledScannedTrigger } from "./handlers-brief.js";
+import {
+  scaffoldComponentHandlers,
+  type ScaffoldSkippedTrigger,
+  type UnmodeledScannedTrigger,
+} from "./handlers-brief.js";
 import { loadSpace } from "./loader.js";
 import type { LoadedComponent, LoadedSystem, SpaceModel } from "./model.js";
 import { resolveComponentEvidence } from "./orientation.js";
@@ -26,6 +30,7 @@ export interface ComponentSyncResult {
   readonly promoted_contracts: number;
   readonly promoted_screens: number;
   readonly handlers_created: number;
+  readonly handlers_skipped_untraced: readonly ScaffoldSkippedTrigger[];
   readonly handler_files: readonly {
     readonly file: string;
     readonly handlers_added: readonly string[];
@@ -422,6 +427,7 @@ export function syncComponentFromEvidence(
     promoted_contracts: scaffoldRes?.promoted_contracts ?? 0,
     promoted_screens: scaffoldRes?.promoted_screens ?? 0,
     handlers_created: scaffoldRes?.created_count ?? 0,
+    handlers_skipped_untraced: scaffoldRes?.skipped_untraced ?? [],
     handler_files: scaffoldRes?.files ?? [],
   };
 }

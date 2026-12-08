@@ -80,6 +80,110 @@ export const QUALITY_LAYERS = {
 export type QualityLayer = keyof typeof QUALITY_LAYERS;
 export type QualityCounts = Record<QualityLayer, { total: number; blocking: number }>;
 
+export const GAP_CLASSES = {
+  expected: "Depth Backlog",
+  unexpected_scanner: "Scanner Improvements",
+  unexpected_llm: "Needs AI Investigation",
+  possible_pattern: "Anomalies to Review",
+} as const;
+export type GapClass = keyof typeof GAP_CLASSES;
+export type GapClassCounts = Record<GapClass, { total: number; blocking: number }>;
+
+export const EXPECTED_GAP_CODES: readonly string[] = [
+  "unmodeled_module_dependency",
+  "unmodeled_connection",
+  "configured_api_client",
+  "unmodeled_trigger",
+  "unmodeled_store_table",
+  "unmodeled_topic_message",
+  "missing_handler",
+  "scaffold_handler",
+  "unreferenced_procedure",
+  "unowned_resource",
+  "observed_edge_unpromoted",
+  "unclaimed_repo",
+  "unclaimed_package_root",
+  "unmapped_system",
+  "unscanned_internal_edge",
+  "contract_only_component",
+  "deferred_surface",
+  "repo_unscanned",
+  "repo_stale",
+  "repo_remote_ahead",
+  "scanner_outdated",
+  "cite_moved",
+  "cite_changed",
+  "doc_cite_stale",
+  "redundant_surface",
+];
+
+export const UNEXPECTED_SCANNER_GAP_CODES: readonly string[] = [
+  "route_missing_contract_schema",
+  "scanner_gap",
+  "partial_ast_coverage",
+  "endpoint_cites_router_mount",
+  "unresolved_router_mount",
+  "unresolved_message_channel",
+  "collapsed_api_surface",
+  "unknown_table_fields",
+  "spec_parse_error",
+  "invalid_api_spec",
+  "unparsed_config_urls",
+  "missing_scan_artifact",
+  "missing_scan_inventory",
+  "incomplete_file_walk",
+  "tree_sitter_load_failed",
+  "skipped_large_source_file",
+  "sparse_checkout_suspected",
+  "route_without_call_graph",
+  "call_graph_empty_logic",
+  "empty_screen_blueprint",
+  "zero_surface_repo",
+  "zero_surface_package",
+  "unknown_language",
+  "unsupported_framework",
+  "dynamic_outbound_urls",
+  "only_dynamic_api_calls",
+];
+
+export const POSSIBLE_PATTERN_GAP_CODES: readonly string[] = [
+  "orphan_table",
+  "no_observed_callers",
+  "one_way_topic",
+  "isolated_component",
+  "dead_end_service",
+  "disconnected_erd",
+  "orphan_topic",
+  "unused_store",
+  "unused_external",
+  "screen_without_api_or_nav",
+  "no_observed_outbound_api",
+  "no_observed_inbound_api",
+  "no_observed_api_connections",
+  "empty_api_spec",
+];
+
+const EXPECTED_SET = new Set(EXPECTED_GAP_CODES);
+const UNEXPECTED_SCANNER_SET = new Set(UNEXPECTED_SCANNER_GAP_CODES);
+const POSSIBLE_PATTERN_SET = new Set(POSSIBLE_PATTERN_GAP_CODES);
+
+/**
+ * Classifies any gap code independent of scan depth into:
+ * - A (`expected`): filled by deeper scanning / modeling
+ * - B1 (`unexpected_scanner`): unexpected gap fixable by improving the deterministic scanner
+ * - B2 (`unexpected_llm`): unexpected gap requiring LLM investigation & resolution
+ * - C (`possible_pattern`): unlikely pattern/structure to investigate & close off individually
+ */
+export function classifyGapClass(code: string, axis?: string): GapClass {
+  if (code === "empty_table_schema") {
+    return axis === "scanner" ? "unexpected_scanner" : "unexpected_llm";
+  }
+  if (EXPECTED_SET.has(code)) return "expected";
+  if (UNEXPECTED_SCANNER_SET.has(code)) return "unexpected_scanner";
+  if (POSSIBLE_PATTERN_SET.has(code)) return "possible_pattern";
+  return "unexpected_llm";
+}
+
 export type GapResolutionTier =
   | "scanner_error"
   | "agent_populate"
@@ -96,7 +200,11 @@ export type AttestableRedFlagCode =
   | "unused_external"
   | "one_way_topic"
   | "orphan_topic"
-  | "screen_without_api_or_nav";
+  | "screen_without_api_or_nav"
+  | "no_observed_outbound_api"
+  | "no_observed_inbound_api"
+  | "no_observed_api_connections"
+  | "empty_api_spec";
 
 export const ATTESTABLE_RED_FLAG_CODES: ReadonlySet<AttestableRedFlagCode> = new Set<AttestableRedFlagCode>([
   "no_observed_callers",
@@ -109,6 +217,10 @@ export const ATTESTABLE_RED_FLAG_CODES: ReadonlySet<AttestableRedFlagCode> = new
   "one_way_topic",
   "orphan_topic",
   "screen_without_api_or_nav",
+  "no_observed_outbound_api",
+  "no_observed_inbound_api",
+  "no_observed_api_connections",
+  "empty_api_spec",
 ]);
 
 export type GapCode =
@@ -133,6 +245,7 @@ export type GapCode =
   | "unresolved_ref"
   | "unreachable_step_effect"
   | "external_shadows_internal"
+  | "unmapped_system_shadows_mapped"
   | "empty_table_schema"
   | "empty_database_store"
   | "empty_handler_logic"
@@ -160,6 +273,8 @@ export type GapCode =
   | "redundant_surface"
   // depth
   | "unmapped_system"
+  | "unscanned_internal_edge"
+  | "unclassified_external"
   | "contract_only_component"
   | "missing_handler"
   | "scaffold_handler"
@@ -259,6 +374,7 @@ export interface GapLedger {
     readonly autofixable: number;
     readonly by_code: Readonly<Record<string, number>>;
     readonly by_layer: QualityCounts;
+    readonly by_class: GapClassCounts;
     readonly by_tier?: Readonly<Record<GapResolutionTier, number>>;
   };
   readonly by_system: Readonly<Record<string, GapBucketSummary>>;

@@ -166,6 +166,10 @@ export const domainsFileSchema: AnySchema = {
           name: { type: "string", minLength: 1 },
           aka: akaSchema,
           parent: { type: "string", minLength: 1, description: "Optional parent domain ID (domain:<slug>)." },
+          org_scope: {
+            enum: ["in_org", "other_org"],
+            description: "Whether this domain belongs to the primary organization (in_org, default) or a sister/other organization within the company (other_org).",
+          },
           summary: { type: "string", minLength: 1 },
           purpose: { type: "string", minLength: 1 },
         },
@@ -257,6 +261,10 @@ const redFlagAttestationsSchema: AnySchema = {
           "one_way_topic",
           "orphan_topic",
           "screen_without_api_or_nav",
+          "no_observed_outbound_api",
+          "no_observed_inbound_api",
+          "no_observed_api_connections",
+          "empty_api_spec",
         ],
       },
       target: { type: "string", minLength: 1 },
@@ -669,7 +677,7 @@ export const handlersFileSchema: AnySchema = {
 export const externalFileSchema: AnySchema = {
   $id: "https://groundwork.local/schema/v1/external.schema.json",
   title: "External System",
-  description: "A third-party or out-of-space external system (externals/<id>/external.yaml).",
+  description: "A third-party vendor or out-of-space external system (externals/<id>/external.yaml).",
   type: "object",
   additionalProperties: false,
   required: ["id", "name", "summary"],
@@ -678,6 +686,34 @@ export const externalFileSchema: AnySchema = {
     name: { type: "string", minLength: 1 },
     aka: akaSchema,
     organisation: { type: "string" },
+    boundary: {
+      type: "string",
+      enum: ["third_party", "internal_unmapped", "unclassified"],
+      description:
+        "Ownership boundary: third_party (external vendor/SaaS that cannot be scanned), internal_unmapped (company-owned edge system outside this org/space), or unclassified.",
+    },
+    vendor: {
+      type: "string",
+      minLength: 1,
+      description: "Canonical vendor or provider name for third_party externals (e.g. Microsoft, LaunchDarkly, Santander).",
+    },
+    role: {
+      type: "string",
+      enum: ["business", "infrastructure"],
+      description:
+        "Whether this external is part of active business logic (business, shown by default) or platform/auth/feature-flag/observability infrastructure (infrastructure, hidden by default behind a toggle).",
+    },
+    access: {
+      type: "string",
+      enum: ["scan_gap", "no_access", "out_of_scope"],
+      description:
+        "For internal_unmapped edge systems: whether this is an open scan gap (scan_gap) or an accepted boundary we live with (no_access, out_of_scope).",
+    },
+    access_note: {
+      type: "string",
+      minLength: 1,
+      description: "Optional note explaining access status or why this internal edge system is not scanned.",
+    },
     summary: { type: "string", minLength: 1 },
     doc_root: { type: "string" },
     same_as: { type: "string", minLength: 1, description: "Optional canonical internal component ID if this external shadows an internally modeled component." },

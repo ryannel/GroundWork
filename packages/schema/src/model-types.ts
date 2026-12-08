@@ -125,11 +125,14 @@ export interface WorkspaceFile extends SpaceConfig {
   readonly projects?: readonly string[];
 }
 
+export type DomainOrgScope = "in_org" | "other_org";
+
 export interface DomainDef {
   readonly id: string;
   readonly name: string;
   readonly aka?: readonly string[];
   readonly parent?: string;
+  readonly org_scope?: DomainOrgScope;
   readonly summary?: string;
   readonly purpose?: string;
 }
@@ -195,7 +198,11 @@ export interface RedFlagAttestation {
     | "unused_external"
     | "one_way_topic"
     | "orphan_topic"
-    | "screen_without_api_or_nav";
+    | "screen_without_api_or_nav"
+    | "no_observed_outbound_api"
+    | "no_observed_inbound_api"
+    | "no_observed_api_connections"
+    | "empty_api_spec";
   /** Optional sub-target (e.g. table name for orphan_table, screen ID for screen_without_api_or_nav). */
   readonly target?: string;
   readonly state: "verified_exception";
@@ -432,11 +439,22 @@ export interface ScreensFile {
   readonly screens: readonly ScreenDef[];
 }
 
+export type ExternalBoundary = "third_party" | "internal_unmapped" | "unclassified";
+
+export type ExternalAccessStatus = "scan_gap" | "no_access" | "out_of_scope";
+
+export type ExternalRole = "business" | "infrastructure";
+
 export interface ExternalFile {
   readonly id: string;
   readonly name: string;
   readonly aka?: readonly string[];
   readonly organisation?: string;
+  readonly boundary?: ExternalBoundary;
+  readonly vendor?: string;
+  readonly role?: ExternalRole;
+  readonly access?: ExternalAccessStatus;
+  readonly access_note?: string;
   readonly summary: string;
   readonly doc_root?: string;
   /** Optional canonical component/service ID when this external shadows an internally modeled component */

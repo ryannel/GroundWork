@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { SCANNER_VERSION, scanRepository } from "@groundwork/scanner";
+import { SCANNER_VERSION, isGitHubRepoArchived, scanRepository } from "@groundwork/scanner";
 import { loadSpace } from "./loader.js";
 import type { SpaceModel } from "./model.js";
 import { syncSpaceFromEvidence, type ComponentSyncResult } from "./sync-evidence.js";
@@ -12,6 +12,7 @@ export type RepoFreshnessStatus =
   | "remote_ahead"
   | "scanner_outdated"
   | "unscanned"
+  | "archived"
   | "missing_path"
   | "not_git_repo";
 
@@ -130,10 +131,15 @@ function queryRemoteHeadCommit(repoDir: string, branch: string): string | undefi
  */
 export function checkWorkspaceRepos(
   space: SpaceModel,
-  opts: { fetch?: boolean; repos?: readonly string[] } = {},
+  opts: {
+    fetch?: boolean;
+    repos?: readonly string[];
+    checkArchived?: (remote: string) => boolean;
+  } = {},
 ): RepoStatusEntry[] {
   const repos = space.config.repos ?? {};
   const filter = opts.repos && opts.repos.length > 0 ? new Set(opts.repos) : undefined;
+  const archivedChecker = opts.checkArchived ?? (opts.fetch ? isGitHubRepoArchived : undefined);
   const entries: RepoStatusEntry[] = [];
 
   for (const [repoKey, cfg] of Object.entries(repos).sort(([a], [b]) => a.localeCompare(b))) {
@@ -145,6 +151,24 @@ export function checkWorkspaceRepos(
     const scannedAt = ev?.repository.scanned_at;
     const scannerVersion = ev?.repository.scanner_version;
     const hasCallGraph = Boolean(ev?.call_graph);
+
+    const configuredRemote = cfg.remote ?? ev?.repository.remote;
+    if (archivedChecker && configuredRemote && archivedChecker(configuredRemote)) {
+      entries.push({
+        repo_key: repoKey,
+        path: resolvedPath || "(unconfigured)",
+        default_branch: cfg.default_branch ?? "main",
+        ...(scannedCommit ? { scanned_commit: scannedCommit } : {}),
+        ...(scannedAt ? { scanned_at: scannedAt } : {}),
+        ...(scannerVersion ? { scanner_version: scannerVersion } : {}),
+        has_call_graph: hasCallGraph,
+        commits_behind_local: 0,
+        changed_files_count: 0,
+        status: "archived",
+        reason: `Repository '${configuredRemote}' is archived on GitHub — remove it from workspace.yaml and the service map`,
+      });
+      continue;
+    }
 
     if (!resolvedPath || !fs.existsSync(resolvedPath)) {
       entries.push({
@@ -260,12 +284,15 @@ export async function refreshWorkspaceRepos(
     sync?: boolean;
     force?: boolean;
     repos?: readonly string[];
+    checkArchived?: (remote: string) => boolean;
     onProgress?: (progress: RepoRefreshProgress) => void;
   } = {},
 ): Promise<WorkspaceRefreshResult> {
+  const archivedChecker = opts.checkArchived ?? isGitHubRepoArchived;
   const statuses = checkWorkspaceRepos(space, {
     fetch: Boolean(opts.fetch || opts.pull),
     ...(opts.repos ? { repos: opts.repos } : {}),
+    ...(opts.checkArchived ? { checkArchived: opts.checkArchived } : {}),
   });
 
   const items: RepoRefreshItem[] = [];
@@ -282,7 +309,7 @@ export async function refreshWorkspaceRepos(
       opts.onProgress?.({ index: i + 1, total, item, duration_ms: Date.now() - t0 });
     };
 
-    if (entry.status === "missing_path" || entry.status === "not_git_repo") {
+    if (entry.status === "missing_path" || entry.status === "not_git_repo" || entry.status === "archived") {
       skipped++;
       recordItem({
         repo_key: entry.repo_key,
@@ -312,6 +339,18 @@ export async function refreshWorkspaceRepos(
       continue;
     }
 
+    const cfgRemote = space.config.repos?.[entry.repo_key]?.remote ?? space.evidence[entry.repo_key]?.repository.remote;
+    if (cfgRemote && archivedChecker(cfgRemote)) {
+      skipped++;
+      recordItem({
+        repo_key: entry.repo_key,
+        action: "skipped",
+        status_before: "archived",
+        error: `Repository '${cfgRemote}' is archived on GitHub — remove it from workspace.yaml and the service map`,
+      });
+      continue;
+    }
+
     let pulled = false;
     let pull_skipped_reason: string | undefined;
 
@@ -333,7 +372,7 @@ export async function refreshWorkspaceRepos(
 
     try {
       const outDir = path.join(space.root_dir, "evidence", entry.repo_key);
-      const scanRes = await scanRepository(entry.path, { outDir });
+      const scanRes = await scanRepository(entry.path, { outDir, checkArchived: archivedChecker });
       rescanned++;
       recordItem({
         repo_key: entry.repo_key,

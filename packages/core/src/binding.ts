@@ -109,6 +109,7 @@ export function buildSpaceBindings(model: SpaceModel, stepGraph: StepGraph): Spa
         readonly rpc?: string;
       }[];
     }[] = [],
+    ownerId?: string,
   ) => {
     for (const iface of interfaces) {
       for (const ep of iface.entries) {
@@ -129,20 +130,23 @@ export function buildSpaceBindings(model: SpaceModel, stepGraph: StepGraph): Spa
         for (const k of allKeys) {
           addMulti(endpointIdsByRouteKey, k, ep.id);
           const outKey = routeKeyToOutboundKey(k);
-          if (outKey) addMulti(outboundKeyByEndpointId, ep.id, outKey);
+          if (outKey) {
+            addMulti(outboundKeyByEndpointId, ep.id, outKey);
+            if (ownerId) addMulti(outboundKeyByEndpointId, ownerId, outKey);
+          }
         }
       }
     }
   };
 
   for (const sys of model.systems) {
-    registerInterface(sys.stub_contracts?.interfaces);
+    registerInterface(sys.stub_contracts?.interfaces, sys.id);
     for (const comp of sys.components) {
-      registerInterface(comp.contracts.interfaces);
+      registerInterface(comp.contracts.interfaces, comp.id);
     }
   }
   for (const ext of model.externals) {
-    registerInterface(ext.contracts.interfaces);
+    registerInterface(ext.contracts.interfaces, ext.id);
   }
 
   const byComponent = new Map<string, ComponentBindingTable>();
@@ -343,9 +347,36 @@ export function buildComponentBindings(
     if (!boundIds.length && records.every((record) => apiObservationRole(record) === "spec_only")) continue;
 
     if (boundIds.length === 0 && primary.facet === "outbound_calls") {
-      const m =
+      let m =
         modeledOutboundKeys.get(surfaceKey) ??
         computed.match_keys.map((mk) => modeledOutboundKeys.get(mk)).find((x) => x && x.length > 0);
+      // Match concrete outbound path segments (e.g. /admin/variant/vcc/{}) against parameterized modeled endpoints (/admin/variant/{}/{}),
+      // and allow leading base-path / API gateway prefix mismatches (e.g. /vehicle/fyon/{} vs /api/vehicle/fyon/{} or /parameters/resolve vs /resolve).
+      if ((!m || m.length === 0) && surfaceKey.startsWith("outbound:http:")) {
+        const parts = surfaceKey.split(":");
+        const method = parts[2];
+        const segs = (parts.slice(3).join(":") || "").replace(/\/+$/, "").split("/").filter(Boolean);
+        for (const [mk, stepIds] of modeledOutboundKeys.entries()) {
+          if (!mk.startsWith(`outbound:http:${method}:`)) continue;
+          const mSegs = mk.slice(`outbound:http:${method}:`.length).replace(/\/+$/, "").split("/").filter(Boolean);
+          if (mSegs.length === segs.length) {
+            if (mSegs.every((ms, i) => ms === segs[i] || ms === "{}" || segs[i] === "{}")) {
+              m = stepIds;
+              break;
+            }
+          } else {
+            const shorter = mSegs.length < segs.length ? mSegs : segs;
+            const longer = mSegs.length < segs.length ? segs : mSegs;
+            if (shorter.length > 0 && !(shorter.length === 1 && shorter[0] === "{}")) {
+              const offset = longer.length - shorter.length;
+              if (shorter.every((s, i) => s === longer[offset + i] || s === "{}" || longer[offset + i] === "{}")) {
+                m = stepIds;
+                break;
+              }
+            }
+          }
+        }
+      }
       if (m && m.length > 0) {
         boundIds = m;
         matchedVia = "modeled_call";

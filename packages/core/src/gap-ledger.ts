@@ -3,6 +3,7 @@ import type {
   AttestableRedFlagCode,
   GapAxis,
   GapBucketSummary,
+  GapClassCounts,
   GapCode,
   GapEntry,
   QualityLayer,
@@ -14,7 +15,7 @@ import type {
   RedFlagAttestation,
   SurfaceKind,
 } from "@groundwork/schema";
-import { apiObservationRole, canonicalizePath, isConfiguredApiClient, isDeclarationOnlyOutbound } from "@groundwork/schema";
+import { apiObservationRole, canonicalizePath, classifyGapClass, isConfiguredApiClient, isDeclarationOnlyOutbound } from "@groundwork/schema";
 import { buildSpaceBindings, type SpaceBindingIndex } from "./binding.js";
 import { collectSpaceCitations, parseCodeCiteString, type IndexedCitation } from "./cites.js";
 import type { SpaceCompletenessReport } from "./completeness.js";
@@ -108,6 +109,9 @@ export function classifyGapTier(code: GapCode, axis: GapAxis): GapResolutionTier
     case "orphan_topic":
     case "one_way_topic":
     case "screen_without_api_or_nav":
+    case "no_observed_outbound_api":
+    case "no_observed_inbound_api":
+    case "no_observed_api_connections":
       return "red_flag_clearance";
 
     default:
@@ -169,7 +173,7 @@ export function classifyGapBlocking(
         ? { severity: "error", blocking: true }
         : { severity: "warning", blocking: false };
 
-    // Tier 3: Possible-but-rare red flags — blocking until fixed or cleared via verified_exception attestation
+    // Possible-but-rare anomalies — uniformly reviewable warnings (fix or attest as verified_exception)
     case "no_observed_callers":
     case "isolated_component":
     case "disconnected_erd":
@@ -180,11 +184,12 @@ export function classifyGapBlocking(
     case "orphan_topic":
     case "one_way_topic":
     case "screen_without_api_or_nav":
-      return { severity: "error", blocking: true };
+      return { severity: "warning", blocking: false };
 
     case "unreachable_step_effect":
     case "unrecognized_model_file":
     case "external_shadows_internal":
+    case "unmapped_system_shadows_mapped":
     case "redundant_surface":
     case "unclassified_store":
     case "unreferenced_procedure":
@@ -226,6 +231,8 @@ export function classifyGapBlocking(
     case "collapsed_api_surface":
     case "route_missing_contract_schema":
     case "scanner_gap":
+    case "unclassified_external":
+    case "unscanned_internal_edge":
       return { severity: "warning", blocking: false };
 
     case "unmapped_system":
@@ -327,6 +334,12 @@ export function buildGapLedger(spaceId: string, rawEntries: readonly GapEntry[])
     scanner_error: { total: 0, blocking: 0 }, warning: { total: 0, blocking: 0 },
     semantic: { total: 0, blocking: 0 }, maintenance: { total: 0, blocking: 0 },
   };
+  const byClass: GapClassCounts = {
+    expected: { total: 0, blocking: 0 },
+    unexpected_scanner: { total: 0, blocking: 0 },
+    unexpected_llm: { total: 0, blocking: 0 },
+    possible_pattern: { total: 0, blocking: 0 },
+  };
   const byTier: Record<GapResolutionTier, number> = {
     scanner_error: 0,
     agent_populate: 0,
@@ -340,6 +353,9 @@ export function buildGapLedger(spaceId: string, rawEntries: readonly GapEntry[])
     addToBucket(root, e);
     byLayer[e.layer].total++;
     if (e.blocking) byLayer[e.layer].blocking++;
+    const gapClass = classifyGapClass(e.code, e.axis);
+    byClass[gapClass].total++;
+    if (e.blocking) byClass[gapClass].blocking++;
     if (e.remediation.autofixable) autofixable++;
     byCode[e.code] = (byCode[e.code] ?? 0) + 1;
     byTier[e.tier ?? "advisory"]++;
@@ -376,6 +392,7 @@ export function buildGapLedger(spaceId: string, rawEntries: readonly GapEntry[])
       by_code: byCode,
       by_tier: byTier,
       by_layer: byLayer,
+      by_class: byClass,
     },
     by_system,
     by_component,
@@ -458,6 +475,8 @@ function mapIndexProblemCode(code: string): { readonly code: GapCode; readonly a
       return { code: "unreachable_step_effect", axis: "integrity" };
     case "external_shadows_internal":
       return { code: "external_shadows_internal", axis: "integrity" };
+    case "unmapped_system_shadows_mapped":
+      return { code: "unmapped_system_shadows_mapped", axis: "integrity" };
     case "missing_handler":
       return { code: "missing_handler", axis: "depth" };
     case "scaffold_handler":
@@ -535,6 +554,10 @@ export function buildSpaceGapLedger(args: {
   }
 
   // 2. Coverage & deferred surface gaps directly from SpaceBindingIndex (guarantees binding == completeness == ledger)
+  const CONFIG_STORE_TABLE_EXTRACTORS = new Set(["terraform", "dotnet-appsettings-store", "spring-config-store"]);
+  const PROBE_ROUTE_KEY_RX =
+    /^route:(?:GET|HEAD|ANY):\/(?:health|healthz|ready|readyz|live|livez|readiness|liveness|startup|ping|metrics|actuator|swagger|openapi)(?:\/|$)/i;
+  const ENV_EXAMPLE_FILE_RX = /(?:^|\/)\.env\.(?:example|sample|template)$/i;
   for (const [compId, table] of bindings.byComponent.entries()) {
     const sysId = table.system_id;
     const depth = compDepth.get(compId);
@@ -542,6 +565,18 @@ export function buildSpaceGapLedger(args: {
 
     for (const b of table.entries) {
       if (b.status === "unaccounted") {
+        // Config connection-string extractors emit database names (not relational SQL table schemas).
+        if (b.kind === "table" && b.occurrences.every((o) => CONFIG_STORE_TABLE_EXTRACTORS.has(o.extractor))) {
+          continue;
+        }
+        // Operational health/readiness/liveness/metrics/docs probes are not business triggers.
+        if (b.kind === "route" && PROBE_ROUTE_KEY_RX.test(b.surface_key)) {
+          continue;
+        }
+        // Template .env.example/.env.sample/.env.template files are not runtime outbound connections.
+        if (b.kind === "outbound_call" && b.occurrences.every((o) => ENV_EXAMPLE_FILE_RX.test(o.file))) {
+          continue;
+        }
         const configured = b.occurrences.every(isConfiguredApiClient);
         const code = configured ? "configured_api_client" : b.kind === "module_dep" ? "unmodeled_module_dependency" : surfaceKindToCoverageGapCode(b.kind);
         const gate = classifyGapBlocking(code, { depth, systemMapped: mappedSys });
@@ -742,13 +777,43 @@ export function buildSpaceGapLedger(args: {
       depth: compId ? compDepth.get(compId) : undefined,
       systemMapped: sysId ? sysMapped.get(sysId) : undefined,
     });
+
+    let severity = gate.severity;
+    let message = g.detail;
+    let remediationSummary = `Resolve ${g.kind} for ${g.entity_id}`;
+    if (code === "unmapped_system" && sysId) {
+      const sysObj = model.systems.find((s) => s.id === sysId);
+      const domId = sysObj?.system.domain;
+      if (!domId) {
+        severity = "warning";
+        message = `Unscanned system '${sysId}' (${sysObj?.system.name ?? sysId}) is not placed in a domain yet`;
+        remediationSummary = `Assign 'domain: domain:<slug>' in systems/${sysObj?.slug ?? sysId.replace(/^system:/, "")}/system.yaml to place this unscanned system into its org domain`;
+      } else {
+        const domainById = new Map((model.domains ?? []).map((d) => [d.id, d]));
+        const dom = domainById.get(domId);
+        let isOtherOrg = dom?.org_scope === "other_org";
+        let cur = dom?.parent ? domainById.get(dom.parent) : undefined;
+        while (cur && !isOtherOrg) {
+          if (cur.org_scope === "other_org") isOtherOrg = true;
+          cur = cur.parent ? domainById.get(cur.parent) : undefined;
+        }
+        const domLabel = dom?.name ?? domId;
+        const orgLabel = isOtherOrg ? "other-org" : "in-org";
+        severity = "info";
+        message = `Catalogued unscanned ${orgLabel} system '${sysId}' (${sysObj?.system.name ?? sysId}) in ${domLabel}`;
+        remediationSummary = isOtherOrg
+          ? `Tracked as unscanned in sister-org domain '${domLabel}'. Scan when repository access becomes available.`
+          : `Tracked as unscanned in '${domLabel}'. Add repository and scan when ready to deepen coverage.`;
+      }
+    }
+
     entries.push({
       id: `gap:${code}:${g.entity_id}:${shortHash(g.detail)}`,
       code,
       axis,
-      severity: gate.severity,
+      severity,
       blocking: gate.blocking,
-      message: g.detail,
+      message,
       subject: {
         ...(sysId ? { system_id: sysId } : {}),
         ...(compId ? { component_id: compId } : {}),
@@ -756,7 +821,7 @@ export function buildSpaceGapLedger(args: {
       },
       remediation: {
         kind: "author_yaml",
-        summary: `Resolve ${g.kind} for ${g.entity_id}`,
+        summary: remediationSummary,
         autofixable: false,
       },
     });
@@ -882,7 +947,14 @@ export function buildSpaceGapLedger(args: {
     "_prisma_migrations",
     "databasechangelog",
     "databasechangeloglock",
+    "sql-db",
+    "postgres-db",
+    "mysql-db",
+    "oracle-db",
+    "mongo-db",
+    "cosmos-db",
   ]);
+  const SYSTEM_CATALOG_TABLE_RX = /^(?:all_|user_|dba_|pg_|v\$|information_schema|sys\.)/i;
   const CALL_GRAPH_CODE_EXTS = new Set([
     ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs",
     ".cs", ".java", ".kt", ".go", ".py", ".rs", ".cls", ".trigger",
@@ -926,7 +998,8 @@ export function buildSpaceGapLedger(args: {
   // Precompute graph degree & read/write/publish/consume sets
   const connectedIds = new Set<string>();
   const servicesWithCallers = new Set<string>();
-  const outboundApiCallers = new Set<string>();
+  const outboundApiCallCount = new Map<string, number>();
+  const modeledCallFilesByComp = new Map<string, Set<string>>();
   const outboundRuntimeByComp = new Set<string>();
   const storeReaders = new Set<string>();
   const storeWriters = new Set<string>();
@@ -937,7 +1010,7 @@ export function buildSpaceGapLedger(args: {
   for (const edge of index.edges) {
     if ((edge.kind === "call" || edge.kind === "observed") && edge.from !== edge.to) {
       servicesWithCallers.add(edge.to);
-      outboundApiCallers.add(edge.from);
+      outboundApiCallCount.set(edge.from, (outboundApiCallCount.get(edge.from) ?? 0) + 1);
     }
     connectedIds.add(edge.from);
     connectedIds.add(edge.to);
@@ -994,8 +1067,8 @@ export function buildSpaceGapLedger(args: {
         id: `gap:unused_store:${storeId}`,
         code: "unused_store",
         axis: "integrity",
-        severity: "error",
-        blocking: true,
+        severity: "warning",
+        blocking: false,
         tier: "red_flag_clearance",
         message: `Store '${storeId}' has 0 readers and 0 writers across all handlers`,
         subject: {
@@ -1106,8 +1179,8 @@ export function buildSpaceGapLedger(args: {
           id: `gap:disconnected_erd:${storeId}`,
           code: "disconnected_erd",
           axis: "integrity",
-          severity: "error",
-          blocking: true,
+          severity: "warning",
+          blocking: false,
           tier: "red_flag_clearance",
           message: `Database store '${storeId}' has ${mergedTables.size} tables with 0 foreign-key relationships in the ERD`,
           subject: {
@@ -1124,7 +1197,7 @@ export function buildSpaceGapLedger(args: {
         });
       } else if (relCount > 0) {
         for (const [normTbl, info] of mergedTables.entries()) {
-          if (IGNORED_MIGRATION_TABLES.has(normTbl)) continue;
+          if (IGNORED_MIGRATION_TABLES.has(normTbl) || SYSTEM_CATALOG_TABLE_RX.test(normTbl)) continue;
           const isLinked = linkedTables.has(normTbl);
           const isTouched =
             (info.schemaId && touchedSchemas.has(info.schemaId.toLowerCase())) ||
@@ -1134,8 +1207,8 @@ export function buildSpaceGapLedger(args: {
               id: `gap:orphan_table:${storeId}:${normTbl}`,
               code: "orphan_table",
               axis: "integrity",
-              severity: "error",
-              blocking: true,
+              severity: "warning",
+              blocking: false,
               tier: "red_flag_clearance",
               message: `Table '${info.displayName}' in '${storeId}' has 0 foreign-key relationships and 0 handler reads/writes`,
               subject: {
@@ -1199,8 +1272,8 @@ export function buildSpaceGapLedger(args: {
         id: `gap:orphan_topic:${topicId}`,
         code: "orphan_topic",
         axis: "integrity",
-        severity: "error",
-        blocking: true,
+        severity: "warning",
+        blocking: false,
         tier: "red_flag_clearance",
         message: `Topic '${topicId}' has 0 publishers and 0 consumers`,
         subject: {
@@ -1219,8 +1292,8 @@ export function buildSpaceGapLedger(args: {
         id: `gap:one_way_topic:${topicId}`,
         code: "one_way_topic",
         axis: "integrity",
-        severity: "error",
-        blocking: true,
+        severity: "warning",
+        blocking: false,
         tier: "red_flag_clearance",
         message: hasPub
           ? `Topic '${topicId}' has publisher(s) but 0 consumers in this workspace`
@@ -1319,7 +1392,21 @@ export function buildSpaceGapLedger(args: {
       }
 
       // Tier 2: empty_handler_logic (handlers or procedures with 0 steps, placeholder stubs, or empty control-flow branches)
+      const nonImplementedEndpointIds = new Set<string>();
+      for (const iface of comp.contracts.interfaces ?? []) {
+        if (iface.known_from !== "implementation" && iface.known_from !== "declared-spec") {
+          for (const ep of iface.entries ?? []) nonImplementedEndpointIds.add(ep.id);
+        }
+      }
       for (const h of comp.handlers.handlers) {
+        if (
+          /(?:^|\/)(?:get-|head-|any-)?(?:api-)?(?:health(?:check(?:-[a-z0-9-]+)?|z|-?live(?:ness)?|-?ready|-?readiness)?|livez?|readyz?|probes?(?:-(?:live|ready|startup))?|metrics|ping|status|(?:admin-app-)?version)$/i.test(
+            h.id,
+          )
+        ) {
+          continue;
+        }
+        if (nonImplementedEndpointIds.has(h.on)) continue;
         const hasZeroSteps = !Array.isArray(h.steps) || h.steps.length === 0;
         const isStub = !hasZeroSteps && isPlaceholderStubSteps(h.steps);
         const hasEmptyBranch = !hasZeroSteps && hasEmptyNestedBranch(h.steps);
@@ -1350,7 +1437,10 @@ export function buildSpaceGapLedger(args: {
         }
       }
       for (const p of comp.handlers.procedures ?? []) {
-        if (!Array.isArray(p.steps) || p.steps.length === 0 || hasEmptyNestedBranch(p.steps)) {
+        const hasZeroSteps = !Array.isArray(p.steps) || p.steps.length === 0;
+        const isStub = !hasZeroSteps && isPlaceholderStubSteps(p.steps);
+        const hasEmptyBranch = !hasZeroSteps && hasEmptyNestedBranch(p.steps);
+        if (hasZeroSteps || isStub || hasEmptyBranch) {
           entries.push({
             id: `gap:empty_handler_logic:${p.id}`,
             code: "empty_handler_logic",
@@ -1358,7 +1448,9 @@ export function buildSpaceGapLedger(args: {
             severity: "error",
             blocking: true,
             tier: "agent_populate",
-            message: `Procedure '${p.id}' on ${comp.id} has 0 steps or an empty control-flow branch`,
+            message: isStub
+              ? `Procedure '${p.id}' on ${comp.id} only has placeholder execute/respond stub steps`
+              : `Procedure '${p.id}' on ${comp.id} has 0 steps or an empty control-flow branch`,
             subject: { system_id: sys.id, component_id: comp.id, entity_id: p.id },
             location: p.source_file ? { model_file: p.source_file } : undefined,
             remediation: {
@@ -1382,8 +1474,8 @@ export function buildSpaceGapLedger(args: {
           id: `gap:isolated_component:${comp.id}`,
           code: "isolated_component",
           axis: "depth",
-          severity: "error",
-          blocking: true,
+          severity: "warning",
+          blocking: false,
           tier: "red_flag_clearance",
           message: `${kind === "service" || kind === "app" ? "Runtime " : ""}${kind} '${comp.id}' has 0 inbound and 0 outbound relationships in the architecture graph`,
           subject: { system_id: sys.id, component_id: comp.id, entity_id: comp.id },
@@ -1414,8 +1506,8 @@ export function buildSpaceGapLedger(args: {
           id: `gap:dead_end_service:${comp.id}`,
           code: "dead_end_service",
           axis: "depth",
-          severity: "error",
-          blocking: true,
+          severity: "warning",
+          blocking: false,
           tier: "red_flag_clearance",
           message: `Service '${comp.id}' exposes inbound endpoints/subscriptions but has 0 outbound calls, store reads/writes, or published events`,
           subject: { system_id: sys.id, component_id: comp.id, entity_id: comp.id },
@@ -1515,16 +1607,16 @@ export function buildSpaceGapLedger(args: {
         if (routes.length && !servicesWithCallers.has(comp.id) && !isRedFlagAttested(compAtts, "no_observed_callers")) {
           entries.push({
             id: `gap:no_observed_callers:${comp.id}`, code: "no_observed_callers",
-            axis: "coverage", severity: "error", blocking: true, tier: "red_flag_clearance",
+            axis: "coverage", severity: "warning", blocking: false, tier: "red_flag_clearance",
             message: `Service '${comp.id}' has ${routes.length} runtime route observation(s) and no incoming API call from another component in the workspace graph. ${coverage}`,
             subject: { system_id: sys.id, component_id: comp.id, entity_id: comp.id, repo_key: compEvidence.evidence_key },
             remediation: { kind: "manual_review", summary: "Inspect client call sites, GitOps/config wiring, gateway routing, external consumers and caller scan coverage. Record a source-backed caller or document a verified exception with the evidence checked.", autofixable: false },
           });
         }
-        if (!hasApi && !hasBackground) {
+        if (!hasApi && !hasBackground && !isRedFlagAttested(compAtts, "no_observed_api_connections")) {
           entries.push({
             id: `gap:no_observed_api_connections:${comp.id}`, code: "no_observed_api_connections",
-            axis: "scanner", severity: "warning", blocking: false, tier: "advisory",
+            axis: "scanner", severity: "warning", blocking: false, tier: "red_flag_clearance",
             message: `No runtime API registrations or outbound API calls were observed in the scanned code for service '${comp.id}'. Check its code home, startup and integration code, or confirm that it operates without an API. ${coverage}`,
             subject: { system_id: sys.id, component_id: comp.id, entity_id: comp.id, repo_key: compEvidence.evidence_key },
             remediation: { kind: "rescan", summary: "Verify the service role and its source coverage before adding model relationships.", autofixable: false },
@@ -1578,8 +1670,8 @@ export function buildSpaceGapLedger(args: {
             id: `gap:screen_without_api_or_nav:${comp.id}:${scrTarget}`,
             code: "screen_without_api_or_nav",
             axis: "depth",
-            severity: "error",
-            blocking: true,
+            severity: "warning",
+            blocking: false,
             tier: "red_flag_clearance",
             message: `Screen '${scrTarget}' in ${comp.id} has 0 API calls and 0 navigation links`,
             subject: { system_id: sys.id, component_id: comp.id, entity_id: scrId },
@@ -1618,14 +1710,57 @@ export function buildSpaceGapLedger(args: {
         id: `gap:unused_external:${ext.id}`,
         code: "unused_external",
         axis: "depth",
-        severity: "error",
-        blocking: true,
+        severity: "warning",
+        blocking: false,
         tier: "red_flag_clearance",
         message: `External '${ext.id}' has 0 callers or references in the architecture graph`,
         subject: { entity_id: ext.id },
         remediation: {
           kind: "author_yaml",
           summary: `Link callers to '${ext.id}', remove it if obsolete, or add a verified_exception attestation`,
+          autofixable: false,
+        },
+      });
+    }
+
+    const boundary = ext.external.boundary;
+    if (!boundary || boundary === "unclassified") {
+      entries.push({
+        id: `gap:unclassified_external:${ext.id}`,
+        code: "unclassified_external",
+        axis: "depth",
+        severity: "warning",
+        blocking: false,
+        tier: "advisory",
+        message: `External '${ext.id}' (${ext.external.name}) is not classified as third_party vs internal_unmapped`,
+        subject: { entity_id: ext.id },
+        remediation: {
+          kind: "run_cli",
+          summary: `Run 'groundwork external classify --apply' for known vendors, then classify remaining externals or promote in-org systems to mapped: false`,
+          command: `npm run groundwork -- external classify --apply`,
+          autofixable: true,
+        },
+      });
+    } else if (boundary === "internal_unmapped") {
+      const access = ext.external.access ?? "scan_gap";
+      const isAcceptedEdge = access === "no_access" || access === "out_of_scope";
+      const note = ext.external.access_note ? ` — ${ext.external.access_note}` : "";
+      entries.push({
+        id: `gap:unscanned_internal_edge:${ext.id}`,
+        code: "unscanned_internal_edge",
+        axis: "depth",
+        severity: isAcceptedEdge ? "info" : "warning",
+        blocking: false,
+        tier: "advisory",
+        message: isAcceptedEdge
+          ? `Internal edge system '${ext.id}' (${ext.external.name}) is unscanned [${access.replace("_", " ")}]${note}`
+          : `Internal edge system '${ext.id}' (${ext.external.name}) is company-owned but not scanned [scan gap]${note}`,
+        subject: { entity_id: ext.id },
+        remediation: {
+          kind: "author_yaml",
+          summary: isAcceptedEdge
+            ? `Accepted boundary (${access.replace("_", " ")}). Scan and promote to systems/ when repository access becomes available.`
+            : `Either add its repo and scan it, promote it to a mapped: false system in its domain, or set access: no_access / out_of_scope in externals/${ext.slug}/external.yaml`,
           autofixable: false,
         },
       });
@@ -1678,6 +1813,19 @@ export function buildSpaceGapLedger(args: {
   for (const sys of model.systems) {
     for (const comp of sys.components) {
       compById.set(comp.id, comp);
+      const citedFiles = new Set<string>();
+      for (const h of comp.handlers.handlers) {
+        for (const st of h.steps) {
+          if (!st.call) continue;
+          for (const cite of [...(st.cites ?? []), ...(h.cites ?? [])]) {
+            const rawCite = typeof cite === "string" ? cite : "code" in cite ? cite.code : undefined;
+            if (!rawCite) continue;
+            const rel = rawCite.replace(/^[^:]+:/, "").replace(/#L\d+(?:-\d+)?$/, "");
+            if (rel) citedFiles.add(rel);
+          }
+        }
+      }
+      if (citedFiles.size > 0) modeledCallFilesByComp.set(comp.id, citedFiles);
       const ev = bindings.byComponent.get(comp.id)?.evidence;
       const rk = ev?.evidence_key ?? comp.component.home;
       if (!rk) continue;
@@ -1695,6 +1843,13 @@ export function buildSpaceGapLedger(args: {
     const surfaces = ev.inventory?.surfaces ?? [];
     const pkgRoots = ev.repository.package_roots ?? [];
     const diag = ev.repository.diagnostics;
+
+    const dynamicIssuesByPkg = new Map<string, number>();
+    for (const issue of diag?.issues ?? []) {
+      if (issue.code === "only_dynamic_api_calls") {
+        dynamicIssuesByPkg.set(issue.package_root, (dynamicIssuesByPkg.get(issue.package_root) ?? 0) + 1);
+      }
+    }
 
     for (const issue of diag?.issues ?? []) {
       const matchedComps =
@@ -1721,21 +1876,60 @@ export function buildSpaceGapLedger(args: {
           ),
         );
       if (triagedDynamic) continue;
+      const pkgDynamicCount = dynamicIssuesByPkg.get(issue.package_root) ?? 1;
       const resolvedDynamicViaGraph =
         issue.code === "only_dynamic_api_calls" &&
-        matchedComps.some((cid) => outboundApiCallers.has(cid));
+        matchedComps.some(
+          (cid) =>
+            modeledCallFilesByComp.get(cid)?.has(issue.file) ||
+            (outboundApiCallCount.get(cid) ?? 0) >= pkgDynamicCount,
+        );
+      const allMatchedAreModules =
+        matchedComps.length > 0 &&
+        matchedComps.every((cid) => compById.get(cid)?.component.kind === "module");
+      if (issue.code === "only_dynamic_api_calls" && (resolvedDynamicViaGraph || allMatchedAreModules)) {
+        continue;
+      }
+      if (
+        issue.code === "no_observed_outbound_api" &&
+        matchedComps.some(
+          (cid) =>
+            (outboundApiCallCount.get(cid) ?? 0) > 0 ||
+            isRedFlagAttested(compById.get(cid)?.component.red_flag_attestations, "no_observed_outbound_api"),
+        )
+      ) {
+        continue;
+      }
+      if (
+        issue.code === "no_observed_inbound_api" &&
+        matchedComps.some(
+          (cid) =>
+            (compById.get(cid)?.contracts.interfaces ?? []).some((i) => i.entries.length > 0) ||
+            isRedFlagAttested(compById.get(cid)?.component.red_flag_attestations, "no_observed_inbound_api"),
+        )
+      ) {
+        continue;
+      }
+      if (
+        issue.code === "empty_api_spec" &&
+        matchedComps.some(
+          (cid) =>
+            isRedFlagAttested(compById.get(cid)?.component.red_flag_attestations, "empty_api_spec", issue.file) ||
+            isRedFlagAttested(compById.get(cid)?.component.red_flag_attestations, "empty_api_spec"),
+        )
+      ) {
+        continue;
+      }
       const isScannerError =
         issue.code === "incomplete_file_walk" ||
         issue.code === "invalid_api_spec" ||
         issue.code === "unparsed_config_urls" ||
-        (issue.code === "only_dynamic_api_calls" && !resolvedDynamicViaGraph);
+        issue.code === "only_dynamic_api_calls";
       entries.push({
         id: `gap:${issue.code}:${repoKey}:${issue.package_root}:${issue.file}${issue.line ? "#L" + issue.line : ""}`,
         code: issue.code, axis: "scanner", severity: isScannerError ? "error" : "warning",
         blocking: isScannerError, tier: isScannerError ? "scanner_error" : "advisory",
-        message: resolvedDynamicViaGraph
-          ? `${issue.message} (${repoKey}:${issue.file}) — partially or fully resolved via config/GitOps wiring.`
-          : `${issue.message} (${repoKey}:${issue.file})`,
+        message: `${issue.message} (${repoKey}:${issue.file})`,
         subject: {
           repo_key: repoKey,
           ...(matchedComps.length === 1 ? { component_id: matchedComps[0] } : {}),
@@ -1817,45 +2011,55 @@ export function buildSpaceGapLedger(args: {
       const pkgsToClassify = substantialPkgs.length > 0 ? substantialPkgs : structPkgs.filter((p) => (p.source_files ?? 0) > 0);
       const isNonRuntimePkgPath = (p: string) =>
         /(?:^|\/)(?:docs?|documentation|\.github|scripts?|tools?|tests?|__tests__|e2e|examples?|benchmarks?|fixtures?)(?:\/|$)/i.test(p) ||
-        /(?:^|[/_-])(?:lib|libs|library|libraries|sdk|contracts?|pb-contracts|types|common|shared)(?:$|\/)/i.test(p);
+        /(?:^|[./_-])(?:lib|libs|library|libraries|sdk|contracts?|pb-contracts|types|common|shared|domain|models?|abstractions|dto|renderer|components|ui-kit|design-system)(?:$|\/|\.)/i.test(p);
+      const isLibraryPackageRoot = (pr: typeof pkgRoots[number] | undefined): boolean => {
+        if (!pr) return false;
+        const hasRuntimeFw = (pr.frameworks ?? []).some((fw) =>
+          /next|express|fastify|hono|nest|spring-web|aspnetcore|gin|echo|fiber|fastapi|django|flask|actix|axum|angular|streamlit|remix|expo|blazor|phoenix|azure-functions|dotnet-worker|dotnet-maui/i.test(fw.name),
+        );
+        if (hasRuntimeFw) return false;
+        if (
+          pr.manifest.endsWith(".csproj") ||
+          /(?:^|\/)(?:pom\.xml|build\.gradle(?:\.kts)?|package\.json|go\.mod|pyproject\.toml|Cargo\.toml)$/.test(pr.manifest)
+        ) {
+          return true;
+        }
+        return isNonRuntimePkgPath(pr.path);
+      };
       const allPkgsStructurallyNonRuntime =
         hasStructure &&
         pkgsToClassify.length > 0 &&
         pkgsToClassify.every((p) => {
           const pr = pkgRoots.find((r) => r.path === p.package_root);
-          const hasRuntimeFw = (pr?.frameworks ?? []).some((fw) =>
-            /next|express|fastify|hono|nest|spring-web|aspnetcore|gin|echo|fiber|fastapi|django|flask|actix|axum/i.test(fw.name),
-          );
-          return !hasRuntimeFw && isNonRuntimePkgPath(p.package_root);
+          return isLibraryPackageRoot(pr) || (!pr && isNonRuntimePkgPath(p.package_root));
         });
       const nonRuntimeRepoRx =
-        /(?:^|[-_])(?:gitops|devops|docs?|documentation|github-pages|observability|workflows?|config|configserver|sdk|librar(?:y|ies)|libs?|test-libs|e2e-tests|tests?|test-tools|examples?|cli|tools?|contracts?|pb-contracts|workspace|workspaces|agent-ops|prompt-engineering|awesome-copilot|ci|para|github-config|ado-to-notion|package-generator|validator|logging|client-registry)(?:$|[-_])/i;
+        /(?:^|[-_])(?:gitops|devops|docs?|documentation|github-pages|observability|workflows?|config|configserver|sdk|librar(?:y|ies)|libs?|test-libs|e2e-tests|tests?|test-tools|examples?|cli|tools?|contracts?|pb-contracts|workspace|workspaces|agent-ops|prompt-engineering|awesome-copilot|ci|para|github-config|ado-to-notion|package-generator|validator|logging|client-registry|domain|models?|common|shared|renderer)(?:$|[-_])/i;
       const isNonRuntime =
         nonRuntimeRepoRx.test(repoKey) ||
         allPkgsStructurallyNonRuntime ||
-        (hasStructure && totalSourceFiles <= 2);
-      entries.push({
-        id: `gap:zero_surface_repo:${repoKey}`,
-        code: "zero_surface_repo",
-        axis: "scanner",
-        severity: isNonRuntime ? "warning" : "error",
-        blocking: !isNonRuntime,
-        tier: isNonRuntime ? "advisory" : "scanner_error",
-        message: isNonRuntime
-          ? `Non-runtime or zero-code repository '${repoKey}' emitted 0 surfaces (${totalSourceFiles} source files)`
-          : pkgRoots.length === 0
-            ? `Scanned repository '${repoKey}' detected 0 package roots and 0 surfaces — layout or language may not be recognized`
-            : `Scanned repository '${repoKey}' emitted 0 surfaces across ${pkgRoots.length} package root(s)`,
-        subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
-        remediation: {
-          kind: "rescan",
-          summary: isNonRuntime
-            ? `Non-runtime repository '${repoKey}' (docs/gitops/SDK/tooling) — no runtime surfaces expected`
-            : `Fix scanner layout/framework detection for '${repoKey}' and rescan`,
-          autofixable: false,
-        },
-        meta: { package_roots: pkgRoots.length, total_surfaces: 0, source_files: totalSourceFiles, non_runtime: isNonRuntime },
-      });
+        (hasStructure && totalSourceFiles <= 3);
+      if (!isNonRuntime) {
+        entries.push({
+          id: `gap:zero_surface_repo:${repoKey}`,
+          code: "zero_surface_repo",
+          axis: "scanner",
+          severity: "error",
+          blocking: true,
+          tier: "scanner_error",
+          message:
+            pkgRoots.length === 0
+              ? `Scanned repository '${repoKey}' detected 0 package roots and 0 surfaces — layout or language may not be recognized`
+              : `Scanned repository '${repoKey}' emitted 0 surfaces across ${pkgRoots.length} package root(s)`,
+          subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
+          remediation: {
+            kind: "rescan",
+            summary: `Fix scanner layout/framework detection for '${repoKey}' and rescan`,
+            autofixable: false,
+          },
+          meta: { package_roots: pkgRoots.length, total_surfaces: 0, source_files: totalSourceFiles, non_runtime: false },
+        });
+      }
     }
 
     // zero_surface_package: web/API app packages with >=20 source files and 0 surfaces (skip shared library sub-projects like Core/Common/Abstractions/VersionHandling)
@@ -1928,7 +2132,8 @@ export function buildSpaceGapLedger(args: {
 
     // Tier 1: route_without_call_graph & call_graph_empty_logic
     const codeRoutes = surfaces.filter((s) => {
-      if (s.kind !== "route" || !["implementation", "conditional"].includes(apiObservationRole(s) ?? "")) return false;
+      if (s.kind !== "route" || !["implementation", "conditional", "router_fragment"].includes(apiObservationRole(s) ?? "")) return false;
+      if ((s.details as Record<string, unknown> | undefined)?.mount_target) return false;
       const dotIdx = s.file.lastIndexOf(".");
       const ext = dotIdx >= 0 ? s.file.slice(dotIdx).toLowerCase() : "";
       return CALL_GRAPH_CODE_EXTS.has(ext);
@@ -1973,18 +2178,31 @@ export function buildSpaceGapLedger(args: {
           const cgLogic = ev.call_graph.logic_by_symbol ?? {};
           const routeFileSet = new Set(codeRoutes.map((r) => r.file.replace(/\\/g, "/")));
           const interfaceNamesByFile = new Map<string, Set<string>>();
+          const routeInterfaceNames = new Set<string>();
           for (const sym of cgSymbols) {
             if (sym.kind === "interface") {
               const f = sym.file.replace(/\\/g, "/");
               const set = interfaceNamesByFile.get(f) ?? new Set<string>();
               set.add(sym.name);
               interfaceNamesByFile.set(f, set);
+              if (routeFileSet.has(f)) routeInterfaceNames.add(sym.name);
+            }
+          }
+          // When routes are declared on interfaces (e.g. JAX-RS `*Api` interfaces), include
+          // symbols from classes that implement those interfaces so their real handler logic is checked.
+          const implClassNames = new Set<string>();
+          if (routeInterfaceNames.size > 0) {
+            for (const sym of cgSymbols) {
+              if (sym.kind === "class" && sym.implements?.some((iface) => routeInterfaceNames.has(iface))) {
+                implClassNames.add(sym.name);
+              }
             }
           }
           const routeSymIds = new Set(
             cgSymbols
               .filter((sym) => {
                 const f = sym.file.replace(/\\/g, "/");
+                if (sym.parent_class && implClassNames.has(sym.parent_class)) return true;
                 if (!routeFileSet.has(f)) return false;
                 if (sym.kind === "interface") return false;
                 if (sym.parent_class && interfaceNamesByFile.get(f)?.has(sym.parent_class)) return false;
@@ -1995,9 +2213,20 @@ export function buildSpaceGapLedger(args: {
           const hasRouteLogic =
             cgEdges.some((e) => routeSymIds.has(e.from_symbol)) ||
             [...routeSymIds].some((id) => (cgLogic[id]?.length ?? 0) > 0);
+          const isProbeOrExampleRoute = (r: (typeof codeRoutes)[number]): boolean => {
+            const p = String((r.details as Record<string, unknown> | undefined)?.path ?? "").toLowerCase();
+            const f = r.file.replace(/\\/g, "/").toLowerCase();
+            return (
+              /(?:^|\/)(?:health|healthz|healthcheck|live|livez|liveness|ready|readyz|readiness|probes?|metrics|ping|status|version|about\/version|swagger-config)(?:\/|$)/.test(p) ||
+              /(?:^|\/)(?:examples?|templates?)\//.test(f) ||
+              /(?:^|\/)(?:metrics|probes?|health|readiness|liveness)\.(?:router|routes|controller)\.[a-z]+$/.test(f)
+            );
+          };
+          const onlyProbesOrExamples = codeRoutes.every(isProbeOrExampleRoute);
           if (
-            (cgEdges.length === 0 && Object.keys(cgLogic).length === 0 && routeSymIds.size > 0) ||
-            (routeSymIds.size > 0 && !hasRouteLogic)
+            !onlyProbesOrExamples &&
+            ((cgEdges.length === 0 && Object.keys(cgLogic).length === 0 && routeSymIds.size > 0) ||
+              (routeSymIds.size > 0 && !hasRouteLogic))
           ) {
             entries.push({
               id: `gap:call_graph_empty_logic:repo:${repoKey}`,
@@ -2020,34 +2249,35 @@ export function buildSpaceGapLedger(args: {
       (s) => s.kind === "route" && ["implementation", "conditional"].includes(apiObservationRole(s) ?? ""),
     );
     const mutatingRoutes = allImplRoutes.filter((r) => {
-      const m = String((r.details as Record<string, unknown> | undefined)?.method ?? "").toUpperCase();
+      const d = (r.details ?? {}) as Record<string, unknown>;
+      if (d.no_schema_in_signature === true) return false;
+      const m = String(d.method ?? "").toUpperCase();
       return m === "POST" || m === "PUT" || m === "PATCH";
     });
-    const hasAnyOpenApiRoute = surfaces.some((s) => s.kind === "route" && s.extractor === "openapi");
+    const hasAnyOpenApiRoute = surfaces.some(
+      (s) => s.kind === "route" && s.denominator === "declarative_spec" && /^(?:openapi|swagger)/i.test(s.extractor),
+    );
     if (mutatingRoutes.length > 0 && !hasAnyOpenApiRoute) {
       const routesWithSchemas = allImplRoutes.filter((r) => {
         const d = (r.details ?? {}) as Record<string, unknown>;
-        const rb = d.request_body as { fields?: unknown[] } | undefined;
-        const resps = Array.isArray(d.responses) ? (d.responses as Array<{ fields?: unknown[] }>) : [];
-        return Boolean(rb) || resps.some((resp) => Array.isArray(resp.fields) && resp.fields.length > 0);
+        const rb = d.request_body as { fields?: unknown[]; schema_name?: string } | undefined;
+        const resps = Array.isArray(d.responses) ? (d.responses as Array<{ fields?: unknown[]; schema_name?: string }>) : [];
+        return Boolean(rb) || resps.some((resp) => (Array.isArray(resp.fields) && resp.fields.length > 0) || Boolean(resp.schema_name));
       });
       if (routesWithSchemas.length === 0) {
         const extractors = [...new Set(mutatingRoutes.map((r) => r.extractor))];
-        const schemaCapable = extractors.some((ex) => ex === "aspnetcore");
         entries.push({
           id: `gap:route_missing_contract_schema:repo:${repoKey}`,
           code: "route_missing_contract_schema",
           axis: "scanner",
-          severity: schemaCapable ? "error" : "warning",
-          blocking: schemaCapable,
+          severity: "error",
+          blocking: true,
           tier: "scanner_error",
           message: `Repository '${repoKey}' scanned ${allImplRoutes.length} route(s) (${mutatingRoutes.length} POST/PUT/PATCH via ${extractors.join(", ")}) with 0 request/response schemas extracted`,
           subject: { repo_key: repoKey, entity_id: `repo:${repoKey}` },
           remediation: {
             kind: "rescan",
-            summary: schemaCapable
-              ? `Rescan '${repoKey}' or fix DTO/contract schema extraction in the ${extractors.join(", ")} scanner`
-              : `Add an OpenAPI spec or DTO contract extraction for ${extractors.join(", ")} in '${repoKey}'`,
+            summary: `Rescan '${repoKey}' or fix DTO/contract schema extraction in the ${extractors.join(", ")} scanner`,
             autofixable: false,
           },
           meta: {
@@ -2059,21 +2289,32 @@ export function buildSpaceGapLedger(args: {
       }
     }
 
-    // Scanner quality flag: collapsed_api_surface (too many routes sharing the exact same path — e.g. unexpanded [action] or prefix-only extraction)
-    const allRepoRoutes = surfaces.filter((s) => s.kind === "route");
-    if (allRepoRoutes.length >= 8) {
-      const byExactPath = new Map<string, number>();
-      for (const r of allRepoRoutes) {
-        const rawPath = String((r.details as Record<string, unknown> | undefined)?.path ?? r.surface_id)
-          .trim()
-          .replace(/\/+$/, "") || "/";
-        byExactPath.set(rawPath, (byExactPath.get(rawPath) ?? 0) + 1);
+    // Scanner quality flag: collapsed_api_surface (too many implementation routes sharing the exact same method+path
+    // within one package — e.g. unexpanded [action] or missing method-level route suffixes).
+    // Excludes declarative spec twins (swagger.json + swagger.yaml) and groups by (package_root, method, path)
+    // so multi-package monorepos and standard CRUD verbs (GET/POST/PUT/DELETE on one resource) do not false-positive.
+    const allImplRepoRoutes = surfaces.filter(
+      (s) =>
+        s.kind === "route" &&
+        s.denominator === "source_heuristic" &&
+        !(s.details as Record<string, unknown> | undefined)?.mount_target,
+    );
+    if (allImplRepoRoutes.length >= 8) {
+      const byPkgMethodPath = new Map<string, { path: string; method: string; count: number }>();
+      for (const r of allImplRepoRoutes) {
+        const d = r.details as Record<string, unknown> | undefined;
+        const rawPath = String(d?.path ?? r.surface_id).trim().replace(/\/+$/, "") || "/";
+        const method = String(d?.method ?? "ANY").toUpperCase();
+        const key = `${r.package_root}::${method}::${rawPath}`;
+        const prev = byPkgMethodPath.get(key);
+        if (prev) prev.count += 1;
+        else byPkgMethodPath.set(key, { path: rawPath, method, count: 1 });
       }
-      const hotspots = [...byExactPath.entries()]
-        .filter(([, count]) => count >= 8)
-        .sort((a, b) => b[1] - a[1]);
+      const hotspots = [...byPkgMethodPath.values()]
+        .filter((h) => h.count >= 8)
+        .sort((a, b) => b.count - a.count);
       if (hotspots.length > 0) {
-        const summary = hotspots.slice(0, 3).map(([p, c]) => `'${p}' (${c})`).join(", ");
+        const summary = hotspots.slice(0, 3).map((h) => `'${h.method} ${h.path}' (${h.count})`).join(", ");
         entries.push({
           id: `gap:collapsed_api_surface:repo:${repoKey}`,
           code: "collapsed_api_surface",
@@ -2088,7 +2329,7 @@ export function buildSpaceGapLedger(args: {
             summary: `Inspect route extractor for '${repoKey}' to ensure method-level route paths and action tokens are resolved`,
             autofixable: false,
           },
-          meta: { hotspots: hotspots.slice(0, 5).map(([path, count]) => ({ path, count })) },
+          meta: { hotspots: hotspots.slice(0, 5).map(({ path, count }) => ({ path, count })) },
         });
       }
     }

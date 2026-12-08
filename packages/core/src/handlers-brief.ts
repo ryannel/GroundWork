@@ -130,7 +130,7 @@ export function evaluateComponentHandlers(
     bindingTable ??
     buildComponentBindings(model, sys, comp, buildStepGraph(model), new Map());
   const resolved = table.evidence;
-  const handlerByOn = new Map(comp.handlers.handlers.map((h) => [h.on, h.id]));
+  const handlerByOn = new Map(comp.handlers.handlers.map((h) => [h.on, h]));
   const triageRules = comp.component.triage ?? [];
   const isTriaged = (candidates: readonly (string | undefined)[]): boolean =>
     triageRules.some(
@@ -169,16 +169,17 @@ export function evaluateComponentHandlers(
       const normKey = fullPath ? `${method} ${normalizePathForMatch(fullPath)}` : undefined;
 
       const scanned = (ep.surface ? scannedById.get(ep.surface) : undefined) ?? (normKey ? scannedByRoute.get(normKey) : undefined);
-      const handlerId = handlerByOn.get(ep.id);
-      const triaged = !handlerId && isTriaged([ep.surface, synthRoute, ep.id]);
+      const handler = handlerByOn.get(ep.id);
+      const handled = Boolean(handler && !isStubOrEmptyHandler(handler));
+      const triaged = !handled && isTriaged([ep.surface, synthRoute, ep.id]);
 
       triggers.push({
         id: ep.id,
         kind,
         label: fullPath ? `${method} ${fullPath}` : ep.id,
         group: kind === "websocket" ? "realtime" : deriveGroupFromPath(fullPath, iface.id),
-        handled: Boolean(handlerId),
-        ...(handlerId ? { handler_id: handlerId } : {}),
+        handled,
+        ...(handler ? { handler_id: handler.id } : {}),
         triaged,
         ...(scanned ? { file: scanned.file, lines: scanned.lines, symbol: scanned.symbol } : {}),
       });
@@ -187,15 +188,16 @@ export function evaluateComponentHandlers(
 
   for (const sub of comp.contracts.subscriptions ?? []) {
     const scanned = sub.surface ? scannedById.get(sub.surface) : undefined;
-    const handlerId = handlerByOn.get(sub.id);
-    const triaged = !handlerId && isTriaged([sub.surface, sub.id]);
+    const handler = handlerByOn.get(sub.id);
+    const handled = Boolean(handler && !isStubOrEmptyHandler(handler));
+    const triaged = !handled && isTriaged([sub.surface, sub.id]);
     triggers.push({
       id: sub.id,
       kind: "subscription",
       label: `SUB ${sub.message}`,
       group: "subscriptions",
-      handled: Boolean(handlerId),
-      ...(handlerId ? { handler_id: handlerId } : {}),
+      handled,
+      ...(handler ? { handler_id: handler.id } : {}),
       triaged,
       ...(scanned ? { file: scanned.file, lines: scanned.lines, symbol: scanned.symbol } : {}),
     });
@@ -203,30 +205,32 @@ export function evaluateComponentHandlers(
 
   for (const job of comp.contracts.jobs ?? []) {
     const scanned = job.surface ? scannedById.get(job.surface) : undefined;
-    const handlerId = handlerByOn.get(job.id);
-    const triaged = !handlerId && isTriaged([job.surface, job.id]);
+    const handler = handlerByOn.get(job.id);
+    const handled = Boolean(handler && !isStubOrEmptyHandler(handler));
+    const triaged = !handled && isTriaged([job.surface, job.id]);
     triggers.push({
       id: job.id,
       kind: "job",
       label: `JOB ${job.cron ?? job.every ?? job.trigger ?? job.id}`,
       group: "jobs",
-      handled: Boolean(handlerId),
-      ...(handlerId ? { handler_id: handlerId } : {}),
+      handled,
+      ...(handler ? { handler_id: handler.id } : {}),
       triaged,
       ...(scanned ? { file: scanned.file, lines: scanned.lines, symbol: scanned.symbol } : {}),
     });
   }
 
   for (const inter of comp.contracts.interactions ?? []) {
-    const handlerId = handlerByOn.get(inter.id);
-    const triaged = !handlerId && isTriaged([inter.id]);
+    const handler = handlerByOn.get(inter.id);
+    const handled = Boolean(handler && !isStubOrEmptyHandler(handler));
+    const triaged = !handled && isTriaged([inter.id]);
     triggers.push({
       id: inter.id,
       kind: "interaction",
       label: `${inter.action} (${inter.on})`,
       group: "interactions",
-      handled: Boolean(handlerId),
-      ...(handlerId ? { handler_id: handlerId } : {}),
+      handled,
+      ...(handler ? { handler_id: handler.id } : {}),
       triaged,
     });
   }
@@ -235,15 +239,16 @@ export function evaluateComponentHandlers(
     const scanned =
       (scr.surface ? scannedById.get(scr.surface) : undefined) ??
       (scr.route ? scannedById.get(`screen:${scr.route}`) : undefined);
-    const handlerId = handlerByOn.get(scr.id);
-    const triaged = !handlerId && isTriaged([scr.surface, scr.route ? `screen:${scr.route}` : undefined, scr.id]);
+    const handler = handlerByOn.get(scr.id);
+    const handled = Boolean(handler && !isStubOrEmptyHandler(handler));
+    const triaged = !handled && isTriaged([scr.surface, scr.route ? `screen:${scr.route}` : undefined, scr.id]);
     triggers.push({
       id: scr.id,
       kind: "screen",
       label: `SCREEN ${scr.route ?? scr.name ?? scr.id}`,
       group: deriveGroupFromPath(scr.route, "screens"),
-      handled: Boolean(handlerId),
-      ...(handlerId ? { handler_id: handlerId } : {}),
+      handled,
+      ...(handler ? { handler_id: handler.id } : {}),
       triaged,
       ...(scanned ? { file: scanned.file, lines: scanned.lines, symbol: scanned.symbol } : {}),
     });
@@ -400,6 +405,20 @@ export function buildHandlersBrief(
   return null;
 }
 
+export type ScaffoldSkipReason =
+  | "no_call_graph"
+  | "trigger_symbol_not_found"
+  | "empty_synthesized_steps";
+
+export interface ScaffoldSkippedTrigger {
+  readonly trigger_id: string;
+  readonly label: string;
+  readonly reason: ScaffoldSkipReason;
+  readonly file?: string;
+  readonly lines?: readonly [number, number];
+  readonly symbol?: string;
+}
+
 export interface ScaffoldHandlersResult {
   readonly component_id: string;
   readonly written: boolean;
@@ -407,6 +426,7 @@ export interface ScaffoldHandlersResult {
   readonly promoted_contracts: number;
   readonly promoted_screens: number;
   readonly created_count: number;
+  readonly skipped_untraced: readonly ScaffoldSkippedTrigger[];
   readonly files: readonly {
     readonly file: string;
     readonly handlers_added: readonly string[];
@@ -473,16 +493,28 @@ export function isPlaceholderStubSteps(steps: readonly HandlerStep[] | undefined
       return false;
     }
     const id = typeof s.id === "string" ? s.id.toLowerCase() : "";
+    const idLeaf = id.includes("/") ? id.slice(id.lastIndexOf("/") + 1) : id;
     const kind = typeof s.kind === "string" ? s.kind.toLowerCase() : "";
-    const label = String(s.label ?? s.say ?? "").trim();
+    const label = String(s.label ?? s.say ?? s.does ?? "").trim();
+    const hasCite = Boolean(s.cite || (Array.isArray(s.cites) && s.cites.length > 0));
     const isExecStub =
-      id === "execute" ||
+      idLeaf === "execute" ||
+      idLeaf === "process" ||
+      idLeaf === "process-request" ||
+      idLeaf === "handle" ||
+      idLeaf === "handle-request" ||
+      (!hasCite &&
+        (idLeaf === "load-view-data" ||
+          idLeaf === "render-screen" ||
+          idLeaf === "parse-event" ||
+          idLeaf === "process-event")) ||
       /^Execute\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|WS)\b/i.test(label) ||
-      /^Handle\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|WS)\b/i.test(label);
+      /^Handles?\s+(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|WS)\b/i.test(label) ||
+      (steps.length === 1 && !hasCite && s.return === undefined);
     const isRespondStub =
-      id === "respond" ||
+      idLeaf === "respond" ||
       kind === "respond" ||
-      (s.return !== undefined && !s.call && !s.read && !s.write);
+      (s.return !== undefined && !hasCite && !s.call && !s.read && !s.write);
     if (isExecStub) {
       hasMechanicalExecute = true;
     } else if (!isRespondStub) {
@@ -490,6 +522,194 @@ export function isPlaceholderStubSteps(steps: readonly HandlerStep[] | undefined
     }
   }
   return hasMechanicalExecute;
+}
+
+function hasEmptyControlFlowBranch(steps: readonly HandlerStep[] | undefined): boolean {
+  if (!Array.isArray(steps)) return false;
+  for (const s of steps) {
+    if (s.if !== undefined && (!Array.isArray(s.then) || s.then.length === 0)) return true;
+    if (s.each !== undefined && (!Array.isArray(s.steps) || s.steps.length === 0)) return true;
+    if (s.try !== undefined && (!Array.isArray(s.try) || s.try.length === 0)) return true;
+    if (s.parallel !== undefined && (!Array.isArray(s.parallel) || s.parallel.length === 0 || s.parallel.some((l: { steps?: readonly HandlerStep[] }) => !Array.isArray(l.steps) || l.steps.length === 0))) return true;
+    if (hasEmptyControlFlowBranch(s.then) || hasEmptyControlFlowBranch(s.else) || hasEmptyControlFlowBranch(s.steps) || hasEmptyControlFlowBranch(s.try) || hasEmptyControlFlowBranch(s.catch) || hasEmptyControlFlowBranch(s.finally)) return true;
+    if (Array.isArray(s.parallel) && s.parallel.some((l: { steps?: readonly HandlerStep[] }) => hasEmptyControlFlowBranch(l.steps))) return true;
+  }
+  return false;
+}
+
+function sanitizeEmptyControlFlowSteps(steps: readonly HandlerStep[] | undefined): HandlerStep[] {
+  if (!Array.isArray(steps)) return [];
+  const out: HandlerStep[] = [];
+  for (const s of steps) {
+    if (s.try !== undefined) {
+      const trySteps = sanitizeEmptyControlFlowSteps(s.try);
+      const catchSteps = s.catch ? sanitizeEmptyControlFlowSteps(s.catch) : [];
+      const finSteps = s.finally ? sanitizeEmptyControlFlowSteps(s.finally) : [];
+      if (trySteps.length > 0) {
+        const { catch: _c, finally: _f, ...rest } = s;
+        out.push({
+          ...rest,
+          try: trySteps,
+          ...(catchSteps.length > 0 ? { catch: catchSteps } : {}),
+          ...(finSteps.length > 0 ? { finally: finSteps } : {}),
+        });
+      } else if (catchSteps.length > 0 || finSteps.length > 0) {
+        out.push(...catchSteps, ...finSteps);
+      }
+      continue;
+    }
+    if (s.if !== undefined) {
+      const thenSteps = sanitizeEmptyControlFlowSteps(s.then);
+      const elseSteps = s.else ? sanitizeEmptyControlFlowSteps(s.else) : [];
+      if (thenSteps.length > 0) {
+        const { else: _e, ...rest } = s;
+        out.push({
+          ...rest,
+          then: thenSteps,
+          ...(elseSteps.length > 0 ? { else: elseSteps } : {}),
+        });
+      } else if (elseSteps.length > 0) {
+        const { else: _e, ...rest } = s;
+        out.push({ ...rest, if: `!(${s.if})`, then: elseSteps });
+      }
+      continue;
+    }
+    if (s.each !== undefined) {
+      const bodySteps = sanitizeEmptyControlFlowSteps(s.steps);
+      if (bodySteps.length > 0) out.push({ ...s, steps: bodySteps });
+      continue;
+    }
+    if (s.transaction !== undefined && Array.isArray(s.steps)) {
+      const txSteps = sanitizeEmptyControlFlowSteps(s.steps);
+      if (txSteps.length > 0) out.push({ ...s, steps: txSteps });
+      continue;
+    }
+    if (s.parallel !== undefined) {
+      const lanes = s.parallel
+        .map((l: { lane: string; steps?: readonly HandlerStep[] }) => ({ ...l, steps: sanitizeEmptyControlFlowSteps(l.steps) }))
+        .filter((l: { steps: HandlerStep[] }) => l.steps.length > 0);
+      if (lanes.length > 0) out.push({ ...s, parallel: lanes });
+      continue;
+    }
+    out.push(s);
+  }
+  return out;
+}
+
+function countUnresolvedCallSteps(steps: readonly HandlerStep[] | undefined): number {
+  if (!Array.isArray(steps)) return 0;
+  let count = 0;
+  for (const s of steps) {
+    if (!s || typeof s !== "object") continue;
+    if ("unresolved_call" in s && s.unresolved_call) count++;
+    if ("then" in s && Array.isArray(s.then)) count += countUnresolvedCallSteps(s.then);
+    if ("else" in s && Array.isArray(s.else)) count += countUnresolvedCallSteps(s.else);
+    if ("steps" in s && Array.isArray(s.steps)) count += countUnresolvedCallSteps(s.steps);
+    if ("parallel" in s && Array.isArray(s.parallel)) {
+      for (const lane of s.parallel) {
+        count += countUnresolvedCallSteps(lane.steps);
+      }
+    }
+  }
+  return count;
+}
+
+/**
+ * Returns true when a handler carries no real traced execution logic
+ * (explicit `status: "scaffold"`, 0 steps, mechanical 1-2 step execute/respond stubs,
+ * or a synthesized `status: "traced"` handler with an empty control-flow branch).
+ */
+export function isStubOrEmptyHandler(
+  handler: Pick<HandlerDef, "status" | "steps"> | null | undefined,
+): boolean {
+  if (!handler) return true;
+  if (handler.status === "scaffold") return true;
+  if (!Array.isArray(handler.steps) || handler.steps.length === 0) return true;
+  if (handler.status === "traced" && hasEmptyControlFlowBranch(handler.steps)) return true;
+  return isPlaceholderStubSteps(handler.steps);
+}
+
+function synthesizeScreenSteps(
+  t: { id: string; label: string; file?: string; lines?: readonly [number, number] },
+  comp: LoadedComponent,
+  resolved: ReturnType<typeof resolveComponentEvidence>,
+): HandlerStep[] {
+  const screenSlug = t.id.includes("/") ? t.id.slice(t.id.lastIndexOf("/") + 1) : t.id;
+  const modeledScreen = (comp.screens.screens ?? []).find(
+    (s) => s.id === screenSlug || `screen:${comp.slug}/${s.id}` === t.id,
+  );
+  const routeFromLabel = t.label.replace(/^SCREEN\s+/i, "").trim();
+  const targetRoute = modeledScreen?.route ?? routeFromLabel;
+  const targetSurface = modeledScreen?.surface ?? (targetRoute ? `screen:${targetRoute}` : undefined);
+
+  const blueprints = resolved?.evidence?.screens?.screens ?? [];
+  const bp = blueprints.find(
+    (b) =>
+      (targetSurface && b.surface_id === targetSurface) ||
+      (targetRoute && b.route === targetRoute) ||
+      (t.file && b.file === t.file),
+  );
+
+  const steps: HandlerStep[] = [];
+
+  if (bp) {
+    const pageCite = `${buildCiteBase(bp.file, resolved, comp.slug)}#L1`;
+    const childNames = (bp.child_components ?? [])
+      .map((c) => c.name)
+      .filter((n) => n && !/^(Paper|Box|Grid|Stack|Container|Typography|Skeleton|Divider|Icon|Fragment|Suspense)$/i.test(n));
+    const uniqueChildren = [...new Set(childNames)].slice(0, 6);
+    const renderMode = bp.rendering && bp.rendering !== "unknown" ? `${bp.rendering} ` : "";
+    const titleLabel = bp.title || modeledScreen?.name || bp.route;
+    const withClause = uniqueChildren.length > 0 ? ` using ${uniqueChildren.join(", ")}` : "";
+    steps.push({
+      id: "render-screen",
+      say: `Render ${titleLabel} (${renderMode}${bp.framework} route ${bp.route})${withClause}`,
+      cites: [pageCite],
+    });
+
+    const seenApi = new Set<string>();
+    for (const api of bp.api_calls ?? []) {
+      const key = `${api.method ?? "GET"} ${api.path}`;
+      if (seenApi.has(key)) continue;
+      seenApi.add(key);
+      const citeFile = api.file || bp.file;
+      const cite = `${buildCiteBase(citeFile, resolved, comp.slug)}#L${api.line ?? 1}`;
+      steps.push({
+        id: `fetch-${steps.length}`,
+        say: `Call ${key}`,
+        cites: [cite],
+      });
+      if (seenApi.size >= 8) break;
+    }
+
+    const seenNav = new Set<string>();
+    for (const nav of bp.nav_links ?? []) {
+      if (!nav.target_route || seenNav.has(nav.target_route)) continue;
+      seenNav.add(nav.target_route);
+      const citeFile = nav.file || bp.file;
+      const cite = `${buildCiteBase(citeFile, resolved, comp.slug)}#L${nav.line ?? 1}`;
+      steps.push({
+        id: `nav-${steps.length}`,
+        say: `Navigate to ${nav.target_route} via ${nav.via}`,
+        cites: [cite],
+      });
+      if (seenNav.size >= 6) break;
+    }
+    return steps;
+  }
+
+  if (modeledScreen && (modeledScreen.cites?.length || t.file)) {
+    const cite =
+      modeledScreen.cites?.[0] ??
+      (t.file ? `${buildCiteBase(t.file, resolved, comp.slug)}${t.lines ? `#L${t.lines[0]}` : ""}` : undefined);
+    steps.push({
+      id: "render-screen",
+      say: `Render ${modeledScreen.name || modeledScreen.id} screen (${modeledScreen.route || targetRoute || "/"})`,
+      ...(cite ? { cites: [cite] } : {}),
+    });
+  }
+
+  return steps;
 }
 
 export function scaffoldComponentHandlers(
@@ -755,22 +975,20 @@ export function scaffoldComponentHandlers(
       fs.writeFileSync(screensPath, yaml.dump(screensDoc, { lineWidth: 120, noRefs: true }), "utf8");
     }
 
-    const missing = [...check.triggers.filter((t) => !t.handled && !t.triaged), ...promotedTriggers];
     const existingHandlerByTrigger = new Map<string, (typeof comp.handlers.handlers)[number]>();
     for (const h of comp.handlers.handlers) {
       const trig = h.trigger ?? h.on;
       if (trig) existingHandlerByTrigger.set(trig, h);
     }
+    const missing = [
+      ...check.triggers.filter((t) => !existingHandlerByTrigger.has(t.id) && !t.triaged),
+      ...promotedTriggers,
+    ];
     const upgradeable = check.triggers.filter((t) => {
-      if (!t.handled || t.triaged) return false;
+      if (t.triaged) return false;
       const existing = existingHandlerByTrigger.get(t.id);
       if (!existing || existing.status === "verified") return false;
-      return (
-        !Array.isArray(existing.steps) ||
-        existing.steps.length === 0 ||
-        existing.status === "scaffold" ||
-        isPlaceholderStubSteps(existing.steps)
-      );
+      return isStubOrEmptyHandler(existing) || countUnresolvedCallSteps(existing.steps) > 0;
     });
     const byGroup = new Map<string, HandlerDef[]>();
     const targetEndpointsByRoute = buildTargetEndpointMap(model, comp.id);
@@ -791,8 +1009,84 @@ export function scaffoldComponentHandlers(
 
     const triggerSymbolByTriggerId = new Map<string, string>();
     if (callGraph) {
+      // Index code-extracted route surfaces by normalized "METHOD /path" so OpenAPI-cited endpoints can resolve to their controller symbol.
+      const codeRouteByNorm = new Map<string, { file: string; lines?: readonly [number, number]; symbol?: string; normPath: string; method: string }>();
+      for (const s of resolved.surfaces) {
+        if (s.kind !== "route" || /\.(?:json|ya?ml)$/i.test(s.file)) continue;
+        const d = (s.details ?? {}) as Record<string, unknown>;
+        const m = typeof d.method === "string" ? d.method.toUpperCase() : undefined;
+        let p = typeof d.path === "string" ? d.path : undefined;
+        if (!m || !p) continue;
+        // Expand ASP.NET Core [controller] token from the controller filename.
+        // ASP.NET Core strips a trailing "Controller" suffix (keeping e.g. "ControllerV2" verbatim),
+        // so register both the exact ASP.NET expansion and the version-stripped variant.
+        const expandedPaths: string[] = [];
+        if (/\[controller\]/i.test(p)) {
+          const rawBase = path.basename(s.file).replace(/\.[^.]+$/, "").toLowerCase();
+          const candidates = new Set<string>();
+          const aspNetBase = rawBase.replace(/controller$/i, "");
+          const strippedBase = rawBase.replace(/controller(?:v\d+)?$/i, "");
+          if (aspNetBase) candidates.add(aspNetBase);
+          if (strippedBase) candidates.add(strippedBase);
+          for (const base of candidates) {
+            expandedPaths.push(p.replace(/\[controller\]/gi, base));
+          }
+        } else {
+          expandedPaths.push(p);
+          // Also register a variant with ASP.NET "ControllerV2" suffixes stripped from path segments
+          // (e.g. /v2/{siteSlug}/configurationcontrollerv2/... -> /v2/{siteSlug}/configuration/...)
+          if (/controllerv\d+/i.test(p)) {
+            expandedPaths.push(p.replace(/controllerv\d+/gi, ""));
+          }
+        }
+        for (const ep of expandedPaths) {
+          const normPath = ep.toLowerCase().replace(/\{[^}]+\}/g, "{}").replace(/:[a-z0-9_]+/g, "{}").replace(/\/+$/, "") || "/";
+          const key = `${m} ${normPath}`;
+          if (!codeRouteByNorm.has(key)) {
+            codeRouteByNorm.set(key, { file: s.file, lines: s.lines, symbol: s.symbol, normPath, method: m });
+          }
+        }
+      }
+
       for (const t of [...missing, ...upgradeable]) {
-        const sym = findTriggerSymbol(callGraph, t.file, t.lines, t.symbol);
+        let sym = findTriggerSymbol(callGraph, t.file, t.lines, t.symbol);
+        if (!sym && t.kind === "http" && (!t.file || /\.(?:json|ya?ml)$/i.test(t.file))) {
+          const meta = triggerMeta.get(t.id);
+          const m = meta?.method?.toUpperCase() ?? t.label.split(/\s+/)[0]?.toUpperCase();
+          const p = meta?.path ?? t.label.split(/\s+/)[1];
+          if (m && p) {
+            const normPath = p.toLowerCase().replace(/\{[^}]+\}/g, "{}").replace(/:[a-z0-9_]+/g, "{}").replace(/\/+$/, "") || "/";
+            let fallback = codeRouteByNorm.get(`${m} ${normPath}`);
+            if (!fallback) {
+              // Handle gateway/APIM prefix differences (e.g. OpenAPI /api/forms-backend/v1/{}/foo vs controller /v1/{}/foo)
+              const candidates = [...codeRouteByNorm.values()].filter(
+                (cr) =>
+                  cr.method === m &&
+                  cr.normPath.length > 1 &&
+                  (normPath.endsWith(cr.normPath) || cr.normPath.endsWith(normPath)),
+              );
+              if (candidates.length === 1) fallback = candidates[0];
+            }
+            if (fallback) {
+              sym = findTriggerSymbol(callGraph, fallback.file, fallback.lines, fallback.symbol);
+            }
+          }
+        }
+        // Fallback for gRPC RPC endpoints whose cites point to .proto definitions: match the RPC method name
+        // against C#/Go/Java/TS gRPC service implementation methods in call-graph.json.
+        if (!sym && (/grpc-/i.test(t.id) || (t.file && /\.proto$/i.test(t.file)))) {
+          const slug = t.id.includes("/") ? t.id.slice(t.id.lastIndexOf("/") + 1) : t.id;
+          const rpcMethod = slug.split("-").pop()?.toLowerCase();
+          if (rpcMethod && rpcMethod.length >= 3) {
+            const grpcMatches = callGraph.symbols.filter(
+              (s) =>
+                s.kind === "method" &&
+                s.name.toLowerCase() === rpcMethod &&
+                (/grpc/i.test(s.file) || /grpc/i.test(s.parent_class ?? "")),
+            );
+            if (grpcMatches.length === 1) sym = grpcMatches[0];
+          }
+        }
         if (sym) triggerSymbolByTriggerId.set(t.id, sym.id);
       }
     }
@@ -806,21 +1100,42 @@ export function scaffoldComponentHandlers(
       sharedProcMap = sharedRes.sharedMap;
     }
 
+    const skipped_untraced: ScaffoldSkippedTrigger[] = [];
+
     for (const t of missing) {
       const meta = triggerMeta.get(t.id);
       const slug = meta?.slug ?? t.id.replace(/[^a-z0-9-]+/gi, "-").toLowerCase();
+      const triggerSymId = triggerSymbolByTriggerId.get(t.id);
+
       let steps: HandlerStep[] = [];
       let failures: HandlerDef["failures"] | undefined;
-      let status: "scaffold" | "traced" = "scaffold";
 
-      const triggerSymId = triggerSymbolByTriggerId.get(t.id);
       if (synthCtx && triggerSymId) {
         const synth = synthesizeHandlerLogic(synthCtx, triggerSymId, sharedProcMap);
-        if (synth.steps.length > 0) {
+        if (synth.steps.length > 0 && !isPlaceholderStubSteps(synth.steps)) {
           steps = [...synth.steps];
-          status = "traced";
-          if (synth.failures.length > 0) failures = synth.failures;
+          failures = synth.failures.length > 0 ? synth.failures : undefined;
         }
+      }
+
+      if (steps.length === 0 && t.kind === "screen") {
+        steps = synthesizeScreenSteps(t, comp, resolved);
+      }
+
+      if (steps.length === 0) {
+        skipped_untraced.push({
+          trigger_id: t.id,
+          label: t.label,
+          reason: !synthCtx
+            ? "no_call_graph"
+            : !triggerSymId
+              ? "trigger_symbol_not_found"
+              : "empty_synthesized_steps",
+          ...(t.file ? { file: t.file } : {}),
+          ...(t.lines ? { lines: t.lines } : {}),
+          ...(t.symbol ? { symbol: t.symbol } : {}),
+        });
+        continue;
       }
 
       const fullCite = t.file
@@ -830,7 +1145,7 @@ export function scaffoldComponentHandlers(
       const handler = {
         id: slug,
         trigger: t.id,
-        status,
+        status: "traced" as const,
         summary: meta?.summary ?? `Handles ${t.label}.`,
         ...(fullCite ? { cites: [fullCite] } : {}),
         steps,
@@ -845,27 +1160,25 @@ export function scaffoldComponentHandlers(
     const files: Array<{ file: string; handlers_added: string[] }> = [];
     const handlersDir = path.join(comp.dir, "handlers");
 
-    if (opts.write && sharedProcedures.length > 0) {
-      const procFile = path.join(handlersDir, "procedures.yaml");
-      let existingProcs: ProcedureDef[] = [];
-      let existingHandlers: HandlerDef[] = [];
-      if (fs.existsSync(procFile)) {
-        const parsed = yaml.load(fs.readFileSync(procFile, "utf8")) as HandlersFile | null;
-        if (parsed && typeof parsed === "object") {
-          existingProcs = [...(parsed.procedures ?? [])];
-          existingHandlers = [...(parsed.handlers ?? [])];
+    const collectReferencedProcedures = (steps: readonly HandlerStep[], out: Set<string>): void => {
+      for (const st of steps) {
+        if (st.procedure) out.add(st.procedure);
+        if (st.then) collectReferencedProcedures(st.then, out);
+        if (st.else) collectReferencedProcedures(st.else, out);
+        if (st.cases) {
+          for (const branch of Object.values(st.cases)) {
+            if (Array.isArray(branch)) collectReferencedProcedures(branch, out);
+          }
         }
+        if (st.steps) collectReferencedProcedures(st.steps, out);
       }
-      const existingIds = new Set(existingProcs.map((p) => p.id));
-      const toAdd = sharedProcedures.filter((p) => !existingIds.has(p.id));
-      if (toAdd.length > 0) {
-        fs.mkdirSync(handlersDir, { recursive: true });
-        fs.writeFileSync(
-          procFile,
-          yaml.dump({ procedures: [...existingProcs, ...toAdd], handlers: existingHandlers }, { lineWidth: 120, noRefs: true }),
-          "utf8",
-        );
-      }
+    };
+    const referencedProcedureIds = new Set<string>();
+    for (const h of comp.handlers.handlers ?? []) {
+      collectReferencedProcedures(h.steps ?? [], referencedProcedureIds);
+    }
+    for (const newHandlers of byGroup.values()) {
+      for (const h of newHandlers) collectReferencedProcedures(h.steps ?? [], referencedProcedureIds);
     }
 
     for (const [group, newHandlers] of [...byGroup.entries()].sort(([a], [b]) => a.localeCompare(b))) {
@@ -907,18 +1220,62 @@ export function scaffoldComponentHandlers(
     }
 
     // Upgrade existing unverified placeholder/empty/scaffold handlers when richer call-graph logic is now available
-    if (synthCtx && upgradeable.length > 0) {
+    if (upgradeable.length > 0) {
       const upgradesByFile = new Map<string, Map<string, { steps: HandlerStep[]; failures?: HandlerDef["failures"] }>>();
       for (const t of upgradeable) {
         const existing = existingHandlerByTrigger.get(t.id);
         const triggerSymId = triggerSymbolByTriggerId.get(t.id);
-        if (!existing?.source_file || !triggerSymId) continue;
-        const synth = synthesizeHandlerLogic(synthCtx, triggerSymId, sharedProcMap);
-        if (synth.steps.length === 0) continue;
+        if (!existing?.source_file) {
+          skipped_untraced.push({
+            trigger_id: t.id,
+            label: t.label,
+            reason: "trigger_symbol_not_found",
+            ...(t.file ? { file: t.file } : {}),
+            ...(t.lines ? { lines: t.lines } : {}),
+            ...(t.symbol ? { symbol: t.symbol } : {}),
+          });
+          continue;
+        }
+        let upgradedSteps: HandlerStep[] = [];
+        let upgradedFailures: HandlerDef["failures"] | undefined;
+        if (synthCtx && triggerSymId) {
+          const synth = synthesizeHandlerLogic(synthCtx, triggerSymId, sharedProcMap);
+          if (synth.steps.length > 0 && !isPlaceholderStubSteps(synth.steps)) {
+            upgradedSteps = [...synth.steps];
+            upgradedFailures = synth.failures.length > 0 ? synth.failures : undefined;
+          }
+        }
+        if (upgradedSteps.length === 0 && t.kind === "screen") {
+          upgradedSteps = synthesizeScreenSteps(t, comp, resolved);
+        }
+        if (upgradedSteps.length === 0) {
+          if (isStubOrEmptyHandler(existing)) {
+            skipped_untraced.push({
+              trigger_id: t.id,
+              label: t.label,
+              reason: !synthCtx
+                ? "no_call_graph"
+                : !triggerSymId
+                  ? "trigger_symbol_not_found"
+                  : "empty_synthesized_steps",
+              ...(t.file ? { file: t.file } : {}),
+              ...(t.lines ? { lines: t.lines } : {}),
+              ...(t.symbol ? { symbol: t.symbol } : {}),
+            });
+          }
+          continue;
+        }
+        // For non-stub traced handlers with unresolved_call steps, only replace when synthesis strictly reduces unresolved calls
+        if (!isStubOrEmptyHandler(existing)) {
+          const prevUnresolved = countUnresolvedCallSteps(existing.steps);
+          const nextUnresolved = countUnresolvedCallSteps(upgradedSteps);
+          if (nextUnresolved >= prevUnresolved) continue;
+        }
+        collectReferencedProcedures(upgradedSteps, referencedProcedureIds);
         const perFile = upgradesByFile.get(existing.source_file) ?? new Map();
         perFile.set(t.id, {
-          steps: [...synth.steps],
-          ...(synth.failures.length > 0 ? { failures: synth.failures } : {}),
+          steps: upgradedSteps,
+          ...(upgradedFailures && upgradedFailures.length > 0 ? { failures: upgradedFailures } : {}),
         });
         upgradesByFile.set(existing.source_file, perFile);
       }
@@ -953,6 +1310,56 @@ export function scaffoldComponentHandlers(
       }
     }
 
+    const procFile = path.join(handlersDir, "procedures.yaml");
+    if (opts.write && (sharedProcedures.length > 0 || fs.existsSync(procFile))) {
+      // Include transitive procedure references inside referenced shared procedures
+      const procById = new Map(sharedProcedures.map((p) => [p.id, p]));
+      const isProcReferenced = (pid: string): boolean =>
+        referencedProcedureIds.has(pid) ||
+        referencedProcedureIds.has(`procedure:${comp.slug}/${pid}`);
+      let grew = true;
+      while (grew) {
+        grew = false;
+        for (const [pid, proc] of procById.entries()) {
+          if (!isProcReferenced(pid)) continue;
+          const before = referencedProcedureIds.size;
+          collectReferencedProcedures(proc.steps ?? [], referencedProcedureIds);
+          if (referencedProcedureIds.size > before) grew = true;
+        }
+      }
+      let existingProcs: ProcedureDef[] = [];
+      let existingHandlers: HandlerDef[] = [];
+      if (fs.existsSync(procFile)) {
+        const parsed = yaml.load(fs.readFileSync(procFile, "utf8")) as HandlersFile | null;
+        if (parsed && typeof parsed === "object") {
+          existingProcs = [...(parsed.procedures ?? [])];
+          existingHandlers = [...(parsed.handlers ?? [])];
+        }
+      }
+      let procDirty = false;
+      const cleanedProcs: ProcedureDef[] = [];
+      for (const p of existingProcs) {
+        if (hasEmptyControlFlowBranch(p.steps)) {
+          const cleaned = sanitizeEmptyControlFlowSteps(p.steps);
+          procDirty = true;
+          if (cleaned.length > 0) cleanedProcs.push({ ...p, steps: cleaned });
+          else cleanedProcs.push(p);
+        } else {
+          cleanedProcs.push(p);
+        }
+      }
+      const existingIds = new Set(cleanedProcs.map((p) => p.id));
+      const toAdd = sharedProcedures.filter((p) => !existingIds.has(p.id) && isProcReferenced(p.id));
+      if (toAdd.length > 0 || procDirty) {
+        fs.mkdirSync(handlersDir, { recursive: true });
+        fs.writeFileSync(
+          procFile,
+          yaml.dump({ procedures: [...cleanedProcs, ...toAdd], handlers: existingHandlers }, { lineWidth: 120, noRefs: true }),
+          "utf8",
+        );
+      }
+    }
+
     return {
       component_id: comp.id,
       written: Boolean(opts.write),
@@ -960,6 +1367,7 @@ export function scaffoldComponentHandlers(
       promoted_contracts: promotedContractsCount,
       promoted_screens: promotedScreensCount,
       created_count: files.reduce((n, f) => n + f.handlers_added.length, 0),
+      skipped_untraced,
       files,
     };
   }

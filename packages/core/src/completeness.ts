@@ -122,13 +122,25 @@ export function computeCompleteness(
   const unclaimed_repos = [...declaredRepos].filter((r) => !claimedRepos.has(r)).sort();
 
   // Level 2: package roots present in evidence vs claimed
+  const nonProdPkgRx =
+    /(?:^|\/)(?:tests?|__tests__|e2e|specs?|mocks?|fixtures?|examples?|samples?|benchmarks?|standins?)(?:\/|$)|(?:^|[./_-])(?:[a-z0-9]*tests?|testing|specs?|mocks?|standins?)$/i;
+  const isPackageClaimed = (repoKey: string, pkgPath: string): boolean => {
+    if (claimedPackageRoots.has(`${repoKey}:.`)) return true;
+    if (claimedPackageRoots.has(`${repoKey}:${pkgPath}`)) return true;
+    for (const claimed of claimedPackageRoots) {
+      if (!claimed.startsWith(`${repoKey}:`)) continue;
+      const parent = claimed.slice(repoKey.length + 1);
+      if (parent && parent !== "." && pkgPath.startsWith(`${parent}/`)) return true;
+    }
+    return false;
+  };
   const unclaimed_package_roots: string[] = [];
   for (const [repoKey, ev] of Object.entries(model.evidence)) {
     for (const pkg of ev.repository.package_roots) {
       if (pkg.path === ".") continue;
-      const key = `${repoKey}:${pkg.path}`;
-      if (!claimedPackageRoots.has(key)) {
-        unclaimed_package_roots.push(key);
+      if (nonProdPkgRx.test(pkg.path)) continue;
+      if (!isPackageClaimed(repoKey, pkg.path)) {
+        unclaimed_package_roots.push(`${repoKey}:${pkg.path}`);
       }
     }
   }

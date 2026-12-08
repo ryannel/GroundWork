@@ -216,7 +216,7 @@ steps: []
     expect(authoredEmptyTbl?.tier).toBe("agent_populate");
   });
 
-  it("blocks on all Tier 3 red flags until cleared by fix or cited verified_exception attestation", () => {
+  it("flags all Tier 3 anomalies as reviewable warnings until cleared by fix or cited verified_exception attestation", () => {
     const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-tier3-"));
     tmpDirs.push(ws);
 
@@ -346,11 +346,10 @@ messages:
 
     writeFiles(ws, baseFiles);
     const before = evaluateWorkspace(ws);
-    const tier3Codes = new Set(
-      before.ledger.entries
-        .filter((e) => e.blocking && e.tier === "red_flag_clearance")
-        .map((e) => e.code),
-    );
+    const tier3Entries = before.ledger.entries.filter((e) => e.tier === "red_flag_clearance");
+    const tier3Codes = new Set(tier3Entries.map((e) => e.code));
+    // All anomalies are uniformly reviewable warnings (non-blocking), never an arbitrary severity split
+    expect(tier3Entries.every((e) => e.severity === "warning" && !e.blocking)).toBe(true);
 
     expect(tier3Codes.has("isolated_component")).toBe(true);
     expect(tier3Codes.has("dead_end_service")).toBe(true);
@@ -473,7 +472,7 @@ messages:
     });
 
     const after = evaluateWorkspace(ws);
-    const remainingTier3 = after.ledger.entries.filter((e) => e.blocking && e.tier === "red_flag_clearance");
+    const remainingTier3 = after.ledger.entries.filter((e) => e.tier === "red_flag_clearance");
     expect(remainingTier3.map((e) => e.id)).toEqual([]);
   });
 
@@ -612,17 +611,103 @@ homes:
     // 2. cpam-facade has no `no_observed_callers` gap now that its caller is observed
     expect(ledger.entries.some((e) => e.code === "no_observed_callers" && e.subject.component_id === "service:cpam-facade")).toBe(false);
 
-    // 3. car-spec-adapter's `only_dynamic_api_calls` is downgraded to non-blocking because GitOps resolved its target
+    // 3. car-spec-adapter's `only_dynamic_api_calls` is cleared once GitOps resolves its target
     const adapterDyn = ledger.entries.find((e) => e.code === "only_dynamic_api_calls" && e.subject.repo_key === "car-spec-adapter");
-    expect(adapterDyn?.blocking).toBe(false);
+    expect(adapterDyn).toBeUndefined();
 
-    // 4. orphan-api (runtime route, 0 callers) gets a BLOCKING Tier 3 `no_observed_callers` red flag
+    // 4. orphan-api (runtime route, 0 callers) gets a Tier 3 `no_observed_callers` anomaly warning
     const orphanNoCallers = ledger.entries.find((e) => e.code === "no_observed_callers" && e.subject.component_id === "service:orphan-api");
-    expect(orphanNoCallers).toMatchObject({ blocking: true, severity: "error", tier: "red_flag_clearance" });
+    expect(orphanNoCallers).toMatchObject({ blocking: false, severity: "warning", tier: "red_flag_clearance" });
 
     // 5. orphan-api (only dynamic calls, 0 resolved edges) gets a BLOCKING Tier 1 `only_dynamic_api_calls` scanner error
     const orphanDyn = ledger.entries.find((e) => e.code === "only_dynamic_api_calls" && e.subject.repo_key === "orphan-api");
     expect(orphanDyn).toMatchObject({ blocking: true, severity: "error", tier: "scanner_error" });
+  });
+
+  it("flags prefixed /execute stub handlers and non-ASP.NET Core routes missing contract schemas", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-stub-schema-"));
+    tmpDirs.push(ws);
+    writeFiles(ws, {
+      "workspace.yaml": `schema_version: 1\nid: stub-schema-demo\nname: Stub Schema Demo\nrepos:\n  bank-api:\n    path: ./repos/bank-api\n`,
+      "domains.yaml": `domains:\n  - id: domain:finance\n    name: Finance\n`,
+      "systems/fin/system.yaml": `id: fin\nname: Finance\npurpose: Bank calculations\ndomain: domain:finance\nmapped: true\nhomes:\n  bank-api:\n    repo: bank-api\n`,
+      "systems/fin/components/bank-api/component.yaml": `id: bank-api\nname: Bank API\nkind: service\ndepth: full\ndoes: Runs bank calculations.\nhome: bank-api\n`,
+      "systems/fin/components/bank-api/contracts.yaml": `interfaces:\n  - id: interface:bank-api/http\n    kind: rest\n    known_from: implementation\n    entries:\n      - id: endpoint:bank-api/post-v1-calculations\n        method: POST\n        path: /v1/calculations/\n        summary: Creates a calculation.\n      - id: endpoint:bank-api/get-health\n        method: GET\n        path: /health\n        summary: Health probe.\n`,
+      "systems/fin/components/bank-api/handlers/handlers.yaml": `handlers:\n  - id: handler:bank-api/post-v1-calculations\n    trigger: endpoint:bank-api/post-v1-calculations\n    summary: Creates a calculation.\n    steps:\n      - id: step:bank-api/post-v1-calculations/execute\n        does: Creates a calculation.\n  - id: handler:bank-api/get-health\n    trigger: endpoint:bank-api/get-health\n    summary: Returns 200 OK.\n    steps:\n      - id: return-200\n        return: 200\n        cites: ["bank-api:HealthController.java#L12"]\n`,
+      "evidence/bank-api/repository.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "bank-api",
+        commit: "abc1234",
+        branch: "main",
+        dirty: false,
+        scanned_at: "2026-12-05T00:00:00.000Z",
+        scanner_version: "0.7.0",
+        package_roots: [{ path: ".", name: "bank-api", language: "java", manifest: "pom.xml", frameworks: [{ name: "spring-web", facet: "interfaces", support: "supported", source: "manifest" }], capabilities: { interfaces: "supported", stores: "unsupported", messages_published: "unsupported", messages_consumed: "unsupported", jobs: "unsupported", screens: "unsupported", outbound_calls: "unsupported" }, key_dependencies: [] }],
+      }),
+      "evidence/bank-api/inventory.json": JSON.stringify({
+        schema_version: 1,
+        repo_name: "bank-api",
+        commit: "abc1234",
+        scanned_at: "2026-12-05T00:00:00.000Z",
+        summary: { total_surfaces: 1, by_kind: { route: 1 }, by_denominator: { declarative_spec: 0, source_heuristic: 1, infra_manifest: 0 }, by_package: { ".": 1 } },
+        surfaces: [
+          {
+            surface_id: "route:POST:/v1/calculations/",
+            kind: "route",
+            facet: "interfaces",
+            package_root: ".",
+            denominator: "source_heuristic",
+            extractor: "spring-web",
+            file: "src/main/java/PricingController.java",
+            lines: [31, 31],
+            details: { method: "POST", path: "/v1/calculations/", api_role: "implementation" },
+          },
+        ],
+        cross_checks: [],
+      }),
+    });
+
+    const { ledger } = evaluateWorkspace(ws);
+    const emptyLogic = ledger.entries.filter((e) => e.code === "empty_handler_logic");
+    expect(emptyLogic.map((e) => e.subject.entity_id)).toEqual(["handler:bank-api/post-v1-calculations"]);
+    const missingSchema = ledger.entries.find((e) => e.code === "route_missing_contract_schema");
+    expect(missingSchema).toMatchObject({
+      tier: "scanner_error",
+      severity: "error",
+      subject: { repo_key: "bank-api" },
+    });
+  });
+
+  it("flags stale mapped: false stubs shadowed by already-mapped components without false positives", () => {
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-shadow-stub-"));
+    tmpDirs.push(ws);
+    writeFiles(ws, {
+      "workspace.yaml": `schema_version: 1\nid: shadow-demo\nname: Shadow Demo\nrepos: {}\n`,
+      "domains.yaml": `domains:\n  - id: domain:commerce\n    name: Commerce\n`,
+      "systems/commerce-core/system.yaml": `id: commerce-core\nname: Commerce Core\npurpose: Core commerce services\ndomain: domain:commerce\nmapped: true\n`,
+      "systems/commerce-core/components/disco/component.yaml": `id: disco\nname: Disco\nkind: service\ndepth: module-boundary\ndoes: Manages discounts.\n`,
+      "systems/commerce-core/components/product-catalog-api/component.yaml": `id: product-catalog-api\nname: Product Catalog API\nkind: service\ndepth: module-boundary\ndoes: Serves product catalog.\n`,
+      "systems/commerce-core/components/cds-om-order-manager/component.yaml": `id: cds-om-order-manager\nname: Order Manager\nkind: service\ndepth: module-boundary\ndoes: Manages orders.\n`,
+      "systems/commerce-core/components/order-fulfillment-resources/component.yaml": `id: order-fulfillment-resources\nname: Order Fulfillment Resources\nkind: module\ndepth: module-boundary\ndoes: Deployment manifests.\n`,
+      // Stale stubs that should be flagged:
+      "systems/disco/system.yaml": `id: disco\nname: Disco\npurpose: Stub\ndomain: domain:commerce\nmapped: false\n`,
+      "systems/product-catalog/system.yaml": `id: product-catalog\nname: Product Catalog\npurpose: Stub\ndomain: domain:commerce\nmapped: false\n`,
+      "systems/order-manager/system.yaml": `id: order-manager\nname: Order Manager\npurpose: Stub\ndomain: domain:commerce\nmapped: false\n`,
+      // Distinct unmapped systems that should NOT be flagged:
+      "systems/order-fulfillment/system.yaml": `id: order-fulfillment\nname: Order Fulfillment\npurpose: Upstream API\ndomain: domain:commerce\nmapped: false\n`,
+      "systems/payments-gateway/system.yaml": `id: payments-gateway\nname: Payments Gateway\npurpose: Upstream API\ndomain: domain:commerce\nmapped: false\n`,
+    });
+
+    const { ledger } = evaluateWorkspace(ws);
+    const shadowed = ledger.entries
+      .filter((e) => e.code === "unmapped_system_shadows_mapped")
+      .map((e) => e.subject.entity_id)
+      .sort();
+    expect(shadowed).toEqual([
+      "system:disco",
+      "system:order-manager",
+      "system:product-catalog",
+    ]);
   });
 });
 
@@ -975,5 +1060,94 @@ describe("Dogfooding root-cause fixes (binding, screen widgets, non-prod filteri
     expect(blockingCodes.has("empty_handler_logic")).toBe(true);
     expect(blockingCodes.has("route_missing_contract_schema")).toBe(true);
     expect(blockingCodes.has("call_graph_empty_logic")).toBe(true);
+  });
+
+  it("supports attesting no_observed_outbound_api, no_observed_inbound_api, and no_observed_api_connections", async () => {
+    const { scanRepository } = await import("@groundwork/scanner");
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-attest-api-"));
+    tmpDirs.push(ws);
+    writeFiles(ws, {
+      "workspace.yaml": "schema_version: 1\nid: attest-api\nname: Attest API\nrepos:\n  svc:\n    path: ./repo\n",
+      "domains.yaml": "domains:\n  - id: domain:core\n    name: Core\n",
+      "systems/core/system.yaml": "id: core\nname: Core\npurpose: Core\ndomain: domain:core\nmapped: true\nhomes:\n  svc:\n    repo: svc\n",
+      "systems/core/components/svc/component.yaml": "id: svc\nname: Svc\nkind: service\ndepth: full\ndoes: Worker.\nhome: svc\ninvariants: []\n",
+      "repo/package.json": '{"name":"svc","scripts":{"start":"node index.js"},"dependencies":{"express":"4.0.0","axios":"1.0.0"}}',
+      "repo/index.js": 'export const run = () => true;\n',
+    });
+    await scanRepository(path.join(ws, "repo"), { outDir: path.join(ws, "evidence/svc") });
+    const repoJsonPath = path.join(ws, "evidence/svc/repository.json");
+    const repoJson = JSON.parse(fs.readFileSync(repoJsonPath, "utf8"));
+    repoJson.diagnostics = repoJson.diagnostics ?? { issues: [] };
+    repoJson.diagnostics.issues = [
+      ...(repoJson.diagnostics.issues ?? []),
+      { code: "no_observed_outbound_api", package_root: ".", file: "package.json", message: "No outbound API calls observed." },
+    ];
+    fs.writeFileSync(repoJsonPath, JSON.stringify(repoJson, null, 2));
+    const beforeCodes = new Set(evaluateWorkspace(ws).ledger.entries.map((e) => e.code));
+    expect(beforeCodes.has("no_observed_api_connections")).toBe(true);
+    expect(beforeCodes.has("no_observed_inbound_api")).toBe(true);
+    expect(beforeCodes.has("no_observed_outbound_api")).toBe(true);
+
+    writeFiles(ws, {
+      "systems/core/components/svc/component.yaml": `id: svc
+name: Svc
+kind: service
+depth: full
+does: Worker.
+home: svc
+invariants: []
+red_flag_attestations:
+  - code: no_observed_api_connections
+    state: verified_exception
+    checked: ["repo/index.js"]
+    reason: Pure batch worker without HTTP APIs.
+  - code: no_observed_inbound_api
+    state: verified_exception
+    checked: ["repo/index.js"]
+    reason: Express is used only for static dev preview.
+  - code: no_observed_outbound_api
+    state: verified_exception
+    checked: ["repo/index.js"]
+    reason: Does not perform outbound REST calls.
+`,
+    });
+    const afterCodes = new Set(evaluateWorkspace(ws).ledger.entries.map((e) => e.code));
+    expect(afterCodes.has("no_observed_api_connections")).toBe(false);
+    expect(afterCodes.has("no_observed_inbound_api")).toBe(false);
+    expect(afterCodes.has("no_observed_outbound_api")).toBe(false);
+  });
+
+  it("resolves interface->Impl, receiver-qualified Go handlers, inline Hono arrows, and consumer Process methods in findTriggerSymbol", async () => {
+    const { buildCallGraphLookup, findTriggerSymbol } = await import("../src/call-graph-synthesis.js");
+    const callGraph: any = {
+      schema_version: 1,
+      repo_name: "demo",
+      commit: "abc",
+      scanned_at: "2026-12-05T00:00:00.000Z",
+      symbols: [
+        { id: "v1/PricingController.java::PricingController.calculate", name: "calculate", parent_class: "PricingController", kind: "method", file: "v1/PricingController.java", package_root: ".", lines: [30, 34] },
+        { id: "v1/impl/PricingControllerImpl.java::PricingControllerImpl.calculate", name: "calculate", parent_class: "PricingControllerImpl", kind: "method", file: "v1/impl/PricingControllerImpl.java", package_root: ".", lines: [20, 40] },
+        { id: "v2/impl/PricingControllerImpl.java::PricingControllerImpl.calculate", name: "calculate", parent_class: "PricingControllerImpl", kind: "method", file: "v2/impl/PricingControllerImpl.java", package_root: ".", lines: [20, 40] },
+        { id: "http/carts.go::handler.removeCartLine", name: "removeCartLine", parent_class: "handler", kind: "method", file: "http/carts.go", package_root: ".", lines: [10, 25] },
+        { id: "routes/apps.ts::arrow#331", name: "<arrow>", kind: "arrow", file: "routes/apps.ts", package_root: ".", lines: [331, 350] },
+        { id: "Consumers/TaxConsumer.cs::TaxConsumer.Process", name: "Process", parent_class: "TaxConsumer", kind: "method", file: "Consumers/TaxConsumer.cs", package_root: ".", lines: [15, 30] },
+      ],
+      edges: [
+        { from_symbol: "v1/impl/PricingControllerImpl.java::PricingControllerImpl.calculate", to_symbol: "svc.calc", callee_raw: "svc.calc", line: 25 },
+        { from_symbol: "v2/impl/PricingControllerImpl.java::PricingControllerImpl.calculate", to_symbol: "svc.calcV2", callee_raw: "svc.calcV2", line: 25 },
+        { from_symbol: "Consumers/TaxConsumer.cs::TaxConsumer.Process", to_symbol: "notifier.Notify", callee_raw: "notifier.Notify", line: 20 },
+      ],
+      wrappers: [],
+    };
+    const lookup = buildCallGraphLookup(callGraph);
+
+    expect(findTriggerSymbol(callGraph, "v1/PricingController.java", [31, 31], "calculate", lookup)?.id)
+      .toBe("v1/impl/PricingControllerImpl.java::PricingControllerImpl.calculate");
+    expect(findTriggerSymbol(callGraph, "http/router.go", [42, 42], "h.removeCartLine", lookup)?.id)
+      .toBe("http/carts.go::handler.removeCartLine");
+    expect(findTriggerSymbol(callGraph, "routes/apps.ts", [331, 331], "updateRoute", lookup)?.id)
+      .toBe("routes/apps.ts::arrow#331");
+    expect(findTriggerSymbol(callGraph, "Consumers/TaxConsumer.cs", [10, 10], "TaxConsumer", lookup)?.id)
+      .toBe("Consumers/TaxConsumer.cs::TaxConsumer.Process");
   });
 });

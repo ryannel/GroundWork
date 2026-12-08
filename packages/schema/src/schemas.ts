@@ -120,6 +120,10 @@ export const repositoryPinSchema: AnySchema = {
             type: "array",
             items: { type: "string" },
           },
+          declared_dependencies: {
+            type: "array",
+            items: { type: "string" },
+          },
         },
       },
     },

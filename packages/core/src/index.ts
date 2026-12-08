@@ -29,5 +29,6 @@ export * from "./capability-revision.js";
 export * from "./plain-english.js";
 export * from "./design-tokens.js";
 export * from "./id-move.js";
+export * from "./external-classifier.js";
 
 export * from "./store/map-view.js";

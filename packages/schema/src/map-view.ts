@@ -54,7 +54,15 @@ export interface MapSystem {
 
 export interface MapExternal {
   readonly id: string;
-  readonly external: { readonly name: string; readonly summary: string };
+  readonly external: {
+    readonly name: string;
+    readonly summary: string;
+    readonly boundary?: import("./model-types.js").ExternalBoundary;
+    readonly vendor?: string;
+    readonly role?: import("./model-types.js").ExternalRole;
+    readonly access?: import("./model-types.js").ExternalAccessStatus;
+    readonly access_note?: string;
+  };
 }
 
 export interface MapDomain {
@@ -62,6 +70,7 @@ export interface MapDomain {
   readonly name: string;
   readonly parent?: string;
   readonly purpose?: string;
+  readonly org_scope?: "in_org" | "other_org";
 }
 
 export interface MapEdge {

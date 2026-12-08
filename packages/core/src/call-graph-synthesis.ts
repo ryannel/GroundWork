@@ -35,13 +35,23 @@ function isNoisyMethodName(name: string): boolean {
   return leaf.length <= 2 || NOISY_CALL_METHOD_RX.test(leaf);
 }
 
-function isMeaningfulExternalCall(target: string): boolean {
+const DOMAIN_RECEIVER_SUFFIX_RX =
+  /(?:Service|Repository|Repo|Client|Manager|Handler|Provider|Store|Adapter|Gateway|Facade|Mediator|Bus|Publisher|Producer|Engine|Processor|Controller)$/i;
+
+const DOMAIN_CRUD_VERB_RX = /^(?:add|remove|get|put|set|update|delete|create|save|find|list|fetch|load|send|publish|emit|run|execute|start|stop)$/i;
+
+function isMeaningfulExternalCall(target: string, callerSym?: CallGraphSymbol): boolean {
   if (!target.includes(".")) return false;
   const parts = target.split(".");
-  const receiver = parts[0]!.replace(/^this\./, "").replace(/^_/, "");
+  const rawReceiver = parts[0]!.replace(/^this\./, "");
+  const receiver = rawReceiver.replace(/^_/, "");
   const method = parts[parts.length - 1]!;
   if (!receiver || !method) return false;
   if (NOISY_CALL_RECEIVER_RX.test(receiver)) return false;
+  const isDomainReceiver =
+    DOMAIN_RECEIVER_SUFFIX_RX.test(receiver) ||
+    Boolean(callerSym?.di_fields && (callerSym.di_fields[rawReceiver] || callerSym.di_fields[receiver]));
+  if (isDomainReceiver && DOMAIN_CRUD_VERB_RX.test(method)) return true;
   if (NOISY_CALL_METHOD_RX.test(method)) return false;
   // Keep async/domain service calls (PascalCase or camelCase method names > 3 chars)
   return /^[A-Za-z][A-Za-z0-9_]{3,}$/.test(method);
@@ -164,31 +174,94 @@ export function findTriggerSymbol(
   const inFile = lookup?.symbolsByFile.get(file) ?? (lookup ? [] : callGraph.symbols.filter(
     (s) => s.file === file && (s.kind === "function" || s.kind === "method" || s.kind === "arrow"),
   ));
-  if (inFile.length === 0) return undefined;
+
+  const hasSymbolBody = (s: CallGraphSymbol): boolean => {
+    const edges = lookup
+      ? lookup.edgesByFrom.get(s.id)
+      : callGraph.edges.filter((e) => e.from_symbol === s.id);
+    return (edges?.length ?? 0) > 0 || (s.logic_tree?.length ?? 0) > 0;
+  };
+
+  const maybeResolveInterfaceImpl = (cand: CallGraphSymbol | undefined): CallGraphSymbol | undefined => {
+    if (!cand) return undefined;
+    // If the matched symbol is an abstract/interface method (no outgoing edges and no logic_tree),
+    // resolve to its concrete `*Impl` / implementing-class method in the same call graph
+    // (e.g. Spring `PricingController.calculate` -> `PricingControllerImpl.calculate`).
+    if (hasSymbolBody(cand) || !cand.parent_class) return cand;
+    const parent = cand.parent_class;
+    const implCandidates = callGraph.symbols.filter(
+      (s) =>
+        s.id !== cand.id &&
+        s.name === cand.name &&
+        hasSymbolBody(s) &&
+        Boolean(s.parent_class) &&
+        (s.parent_class === `${parent}Impl` ||
+          s.parent_class === `${parent}ControllerImpl` ||
+          s.parent_class!.toLowerCase() === `${parent}impl`.toLowerCase() ||
+          (parent.startsWith("I") && s.parent_class === parent.slice(1))),
+    );
+    if (implCandidates.length === 1) return implCandidates[0];
+    if (implCandidates.length > 1) {
+      const candDir = cand.file.includes("/") ? cand.file.slice(0, cand.file.lastIndexOf("/") + 1) : "";
+      const sameSubtree = candDir ? implCandidates.filter((s) => s.file.startsWith(candDir)) : [];
+      if (sameSubtree.length === 1) return sameSubtree[0];
+    }
+    return cand;
+  };
 
   if (symbolName) {
     const exact = inFile.filter(s => s.name === symbolName || (s.parent_class && `${s.parent_class}.${s.name}` === symbolName));
-    if (exact.length === 1) return exact[0];
-    if (exact.length && lines) return exact.find(s => s.lines[0] <= lines[0] && lines[0] <= s.lines[1]);
-    // Class-level job triggers expose a framework-defined entry method.
+    if (exact.length === 1) return maybeResolveInterfaceImpl(exact[0]);
+    if (exact.length && lines) {
+      const atLine = exact.find(s => s.lines[0] <= lines[0] && lines[0] <= s.lines[1]);
+      if (atLine) return maybeResolveInterfaceImpl(atLine);
+    }
+    // Receiver-qualified handler reference (e.g. Go `h.removeCartLine`, TS `ctrl.update`): match leaf method name
+    if (symbolName.includes(".")) {
+      const leaf = symbolName.slice(symbolName.lastIndexOf(".") + 1);
+      if (leaf) {
+        const inFileLeaf = inFile.filter((s) => s.name === leaf);
+        if (inFileLeaf.length === 1) return maybeResolveInterfaceImpl(inFileLeaf[0]);
+        const dir = file.includes("/") ? file.slice(0, file.lastIndexOf("/") + 1) : "";
+        const repoLeaf = callGraph.symbols.filter(
+          (s) => (s.kind === "function" || s.kind === "method") && s.name === leaf,
+        );
+        if (repoLeaf.length === 1) return maybeResolveInterfaceImpl(repoLeaf[0]);
+        const sameDirLeaf = dir ? repoLeaf.filter((s) => s.file.startsWith(dir)) : [];
+        if (sameDirLeaf.length === 1) return maybeResolveInterfaceImpl(sameDirLeaf[0]);
+      }
+    }
+    // Class-level job/consumer triggers expose a framework-defined entry method.
     const methods = inFile.filter(s => s.parent_class?.toLowerCase() === symbolName.toLowerCase());
-    const entries = methods.filter(s => s.name.toLowerCase() === "execute");
-    if (entries.length === 1) return entries[0];
-    const starts = methods.filter(s => s.name.toLowerCase() === "start");
-    return starts.length === 1 ? starts[0] : undefined;
+    for (const entryName of ["execute", "executeasync", "consume", "consumeasync", "process", "processasync", "handle", "handleasync", "start", "run", "runasync"]) {
+      const entries = methods.filter(s => s.name.toLowerCase() === entryName);
+      if (entries.length === 1) return maybeResolveInterfaceImpl(entries[0]);
+    }
+    // Do NOT return undefined yet — fall through to line-based lookup for inline arrow handlers
+    // (e.g. Hono `.openapi(updateRoute, async (c) => { ... })` where symbolName is the route config var).
   }
+  if (inFile.length === 0) return undefined;
   if (lines) {
     // Prefer tightest enclosing function/method around the trigger line
     const containing = inFile
       .filter((s) => lines[0] >= s.lines[0] && lines[0] <= s.lines[1])
       .sort((a, b) => (a.lines[1] - a.lines[0]) - (b.lines[1] - b.lines[0]));
-    if (containing[0]) return containing[0];
+    if (containing[0]) return maybeResolveInterfaceImpl(containing[0]);
+    // File-level screen/page citation (e.g. Next.js `page.tsx#L1`): resolve to the default export or sole exported component
+    if (lines[0] === 1 && /\.(?:tsx|jsx|ts|js)$/i.test(file)) {
+      const defSym = inFile.find((s) => s.name === "default");
+      if (defSym) return defSym;
+      const exported = inFile.filter((s) => s.exported);
+      if (exported.length === 1) return exported[0];
+      const pascalExported = exported.filter((s) => /^[A-Z]/.test(s.name));
+      if (pascalExported.length === 1) return pascalExported[0];
+    }
     // Or closest function starting right after an attribute/decorator line (e.g. C# [HttpGet] above method)
     if (!/\.(?:cs|java|kt|py)$/i.test(file)) return undefined;
     const nearby = inFile
       .filter((s) => s.lines[0] >= lines[0] && s.lines[0] <= lines[0] + 6)
       .sort((a, b) => a.lines[0] - b.lines[0]);
-    if (nearby[0]) return nearby[0];
+    if (nearby[0]) return maybeResolveInterfaceImpl(nearby[0]);
   }
   return undefined;
 }
@@ -450,7 +523,7 @@ export function synthesizeHandlerLogic(
               say: formatCallStepLabel(calleeSym, node.target),
               ...(cite ? { cites: [cite] } : {}),
             });
-          } else if (!calleeSym && depth <= 2 && isMeaningfulExternalCall(node.target)) {
+          } else if (!calleeSym && depth <= 2 && isMeaningfulExternalCall(node.target, sym)) {
             steps.push({
               id: nextUniqueId(node.target.split(".").pop() ?? "call", usedStepIds),
               say: formatCallStepLabel(undefined, node.target),
@@ -464,12 +537,20 @@ export function synthesizeHandlerLogic(
       if (node.kind === "if") {
         const thenSteps = node.then ? convertNodes(symId, node.then, visited, depth) : [];
         const elseSteps = node.else ? convertNodes(symId, node.else, visited, depth) : [];
-        if (thenSteps.length > 0 || elseSteps.length > 0) {
+        if (thenSteps.length > 0) {
           steps.push({
             id: nextUniqueId(`if-${node.condition ?? "branch"}`, usedStepIds),
             if: node.condition ?? "condition",
-            ...(thenSteps.length > 0 ? { then: thenSteps } : {}),
+            then: thenSteps,
             ...(elseSteps.length > 0 ? { else: elseSteps } : {}),
+            ...(cite ? { cites: [cite] } : {}),
+          });
+        } else if (elseSteps.length > 0) {
+          const cond = node.condition ?? "condition";
+          steps.push({
+            id: nextUniqueId(`if-not-${cond}`, usedStepIds),
+            if: `!(${cond})`,
+            then: elseSteps,
             ...(cite ? { cites: [cite] } : {}),
           });
         }
@@ -480,7 +561,7 @@ export function synthesizeHandlerLogic(
         const trySteps = node.then ? convertNodes(symId, node.then, visited, depth) : [];
         const catchSteps = node.else ? convertNodes(symId, node.else, visited, depth) : [];
         const finSteps = node.finally ? convertNodes(symId, node.finally, visited, depth) : [];
-        if (trySteps.length > 0 || catchSteps.length > 0 || finSteps.length > 0) {
+        if (trySteps.length > 0) {
           steps.push({
             id: nextUniqueId("try-block", usedStepIds),
             try: trySteps,
@@ -488,6 +569,8 @@ export function synthesizeHandlerLogic(
             ...(finSteps.length > 0 ? { finally: finSteps } : {}),
             ...(cite ? { cites: [cite] } : {}),
           });
+        } else if (finSteps.length > 0) {
+          steps.push(...finSteps);
         }
         continue;
       }
@@ -714,12 +797,14 @@ export function computeTriggerReachability(
       for (const n of nodes) {
         if (n.kind === "http_call") {
           const m = n.target?.match(/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|ANY)\s+(\S+)$/i);
-          if (m) {
+          if (m && (m[2]!.startsWith("/") || /^https?:\/\//i.test(m[2]!))) {
             const method = m[1]!.toUpperCase();
             const np = normalizeRoutePath(m[2]!);
             reachableHttpKeys.add(`${method} ${np}`);
             const stripped = np.replace(/^\/[^/]+(?=\/api\/)/, "");
             if (stripped !== np) reachableHttpKeys.add(`${method} ${stripped}`);
+            const withoutBaseVar = np.replace(/^\/(?::[^/]+|\{[^}]+\})(?=\/)/, "");
+            if (withoutBaseVar !== np) reachableHttpKeys.add(`${method} ${withoutBaseVar}`);
           } else {
             hasDynamicHttpCall = true;
           }

@@ -545,21 +545,25 @@ describe("packages/core", () => {
     expect(ifaceFacet.bound).toBe(2); // GET /items, ws:/ws
     expect(ifaceFacet.unaccounted).toEqual(["route:GET:/me"]);
 
-    // Now run deterministic scaffold --write -> promotes GET /me & /settings and scaffolds all 3 missing handlers
+    // Now run deterministic scaffold --write -> promotes GET /me & /settings, and refuses to write empty stub handlers without a call-graph!
     const scaffolded = scaffoldComponentHandlers(before, "service:api", { write: true })!;
     expect(scaffolded.promoted_contracts).toBe(1);
     expect(scaffolded.promoted_screens).toBe(1);
-    expect(scaffolded.created_count).toBe(3);
+    expect(scaffolded.created_count).toBe(0);
+    expect(scaffolded.skipped_untraced).toHaveLength(3);
+    expect(scaffolded.skipped_untraced.every((s) => s.reason === "no_call_graph")).toBe(true);
 
-    // Reload and verify 0 errors and 100% trigger coverage!
+    // Reload and verify unmodeled_trigger is cleared while missing_handler errors remain explicit (no silent stubs)
     const after = loadSpace(tmpDir);
     const afterIdx = buildIndex(after);
-    expect(afterIdx.problems.filter((p) => p.severity === "error")).toEqual([]);
+    const afterErrors = afterIdx.problems.filter((p) => p.severity === "error");
+    expect(afterErrors.every((p) => p.code === "missing_handler")).toBe(true);
+    expect(afterErrors).toHaveLength(3);
     const checkAfter = evaluateComponentHandlers(after, after.systems[0]!, after.systems[0]!.components[0]!);
-    expect(checkAfter.handled_triggers).toBe(5);
+    expect(checkAfter.handled_triggers).toBe(2);
     expect(checkAfter.total_triggers).toBe(5);
-    expect(checkAfter.missing_triggers).toBe(0);
-    expect(checkAfter.coverage_pct).toBe(100);
+    expect(checkAfter.missing_triggers).toBe(3);
+    expect(checkAfter.coverage_pct).toBe(40);
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -684,21 +688,27 @@ describe("packages/core", () => {
     expect(beforeCodes.has("unmodeled_connection")).toBe(true);
     expect(beforeErrors.filter((e) => e.code === "unmodeled_connection")).toHaveLength(2); // external HTTP + WS
 
-    // 2. Deterministic sync clears tables, topics, triggers, subscription links, and handlers with zero LLM!
+    // 2. Deterministic sync clears tables, topics, triggers, and subscription links without writing fake stub handlers!
     const syncRes = syncSpaceFromEvidence(before, { write: true });
     expect(syncRes).toHaveLength(1);
     expect(syncRes[0]!.tables_added).toEqual(["orders"]);
     expect(syncRes[0]!.topic_messages_added).toEqual(["orders-created-v1"]);
     expect(syncRes[0]!.promoted_contracts).toBe(2); // route + subscription
     expect(syncRes[0]!.subscriptions_linked).toBe(1);
-    expect(syncRes[0]!.handlers_created).toBe(2);
+    expect(syncRes[0]!.handlers_created).toBe(0);
+    expect(syncRes[0]!.handlers_skipped_untraced).toHaveLength(2);
 
-    // 3. After deterministic sync: ONLY the 2 outbound_call connections remain for the LLM to wire!
+    // 3. After deterministic sync: the 2 outbound_call connections AND 2 missing_handler errors remain explicit!
     const mid = loadSpace(tmpDir);
     const midErrors = buildIndex(mid).problems.filter((p) => p.severity === "error");
-    expect(midErrors.map((e) => e.code)).toEqual(["unmodeled_connection", "unmodeled_connection"]);
+    expect(midErrors.map((e) => e.code).sort()).toEqual([
+      "missing_handler",
+      "missing_handler",
+      "unmodeled_connection",
+      "unmodeled_connection",
+    ]);
 
-    // 4. Wire the external OTLP API + call step & triage the WS client -> 0 errors!
+    // 4. Wire the external OTLP API + real traced handlers & triage the WS client -> 0 errors!
     fs.mkdirSync(path.join(tmpDir, "externals/otel"), { recursive: true });
     fs.writeFileSync(
       path.join(tmpDir, "externals/otel/external.yaml"),
@@ -708,9 +718,10 @@ describe("packages/core", () => {
       path.join(tmpDir, "externals/otel/contracts.yaml"),
       `interfaces:\n  - id: otlp\n    kind: rest\n    known_from: vendor-doc\n    entries:\n      - { id: ingest-metrics, method: POST, path: /v1/metrics }\n`,
     );
+    fs.mkdirSync(path.join(compDir, "handlers"), { recursive: true });
     fs.writeFileSync(
       path.join(compDir, "handlers/orders.yaml"),
-      `handlers:\n  - id: post-orders\n    on: endpoint:orders/post-orders\n    summary: Creates order\n    steps:\n      - { id: write-orders, say: Insert order, write: schema:orders-db/orders, to: store:orders-db }\n      - { id: emit-metric, say: Emit OTLP metric, call: endpoint:otel/ingest-metrics }\n      - { id: respond, say: Return 201, return: 201 }\n`,
+      `handlers:\n  - id: post-orders\n    on: endpoint:orders/post-orders\n    summary: Creates order\n    steps:\n      - { id: write-orders, say: Insert order, write: schema:orders-db/orders, to: store:orders-db }\n      - { id: emit-metric, say: Emit OTLP metric, call: endpoint:otel/ingest-metrics }\n      - { id: respond, say: Return 201, return: 201 }\n  - id: on-orders-created\n    on: subscription:orders/orders-created-v1\n    summary: Processes created order event\n    steps:\n      - { id: read-order, say: Load order record, read: schema:orders-db/orders, from: store:orders-db }\n`,
     );
     fs.writeFileSync(
       path.join(compDir, "component.yaml"),
@@ -1192,6 +1203,145 @@ describe("packages/core", () => {
       expect(callEdges).toHaveLength(1);
       expect(callEdges[0]!.to).toBe("svc:volvo-orders-api");
       expect(callEdges[0]!.label).toContain("GET /v1/orders (scanned)");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("normalizes env/cloud config hosts to workspace components & externals, derives evidence-backed store edges, and reports unmatched hosts at module-boundary", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-config-host-norm-"));
+    try {
+      fs.mkdirSync(path.join(tmpDir, "systems/grip/components/grip-metrics-fn"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "systems/grip/components/grip-management-logic"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "systems/grip/stores"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "externals/azure-cosmos-db"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "evidence/grip-metrics-fn"), { recursive: true });
+
+      fs.writeFileSync(
+        path.join(tmpDir, "workspace.yaml"),
+        `schema_version: 1\nid: test\nname: Test\nrepos:\n  grip-metrics-fn:\n    path: ./grip-metrics-fn\n`,
+      );
+      fs.writeFileSync(path.join(tmpDir, "domains.yaml"), `domains:\n  - id: domain:ops\n    name: Ops\n`);
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/grip/system.yaml"),
+        `id: grip\nname: GRIP\npurpose: Ops\ndomain: domain:ops\nmapped: true\nhomes:\n  grip-metrics-fn:\n    repo: grip-metrics-fn\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "externals/azure-cosmos-db/external.yaml"),
+        `id: azure-cosmos-db\nname: Azure Cosmos DB\nsummary: Managed NoSQL database\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/grip/components/grip-metrics-fn/component.yaml"),
+        `id: grip-metrics-fn\nname: Metrics Fn\nkind: service\ndepth: module-boundary\ndoes: Collects metrics\nhome: grip-metrics-fn\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/grip/components/grip-management-logic/component.yaml"),
+        `id: grip-management-logic\nname: Management Logic\nkind: service\ndepth: module-boundary\ndoes: Manages GRIP state\nhome: grip-management-logic\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/grip/stores/metrics-db.yaml"),
+        `id: metrics-db\nname: Metrics DB\nform: database\nowner: service:grip-metrics-fn\nrecords:\n  - id: schema:metrics-db/api_metrics\n    kind: record\n    table: api_metrics\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/grip-metrics-fn/repository.json"),
+        JSON.stringify({ schema_version: 1, repo_name: "grip-metrics-fn", scanned_at: "2026-01-01T00:00:00Z", package_roots: [] }),
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/grip-metrics-fn/inventory.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "grip-metrics-fn",
+          scanned_at: "2026-01-01T00:00:00Z",
+          surfaces: [
+            {
+              surface_id: "outbound:HTTP:config:logic-management-prod",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "declarative_spec",
+              extractor: "config-service-url",
+              package_root: ".",
+              file: "appsettings.prod.json",
+              details: {
+                method: "HTTP",
+                path: "/",
+                host: "logic-management-prod.azurewebsites.net",
+                config_key: "management.apiendpoint",
+                target_service: "logic-management-prod",
+                client_kind: "config-service-url",
+              },
+            },
+            {
+              surface_id: "outbound:HTTP:config:cosmos-metrics-prod",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "declarative_spec",
+              extractor: "config-service-url",
+              package_root: ".",
+              file: "appsettings.prod.json",
+              details: {
+                method: "HTTP",
+                path: "/",
+                host: "cosmos-metrics-prod.documents.azure.com",
+                config_key: "cosmos.accountendpoint",
+                target_service: "cosmos-metrics-prod",
+                client_kind: "config-service-url",
+              },
+            },
+            {
+              surface_id: "outbound:HTTP:config:mystery-gw",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "declarative_spec",
+              extractor: "config-service-url",
+              package_root: ".",
+              file: "appsettings.prod.json",
+              details: {
+                method: "HTTP",
+                path: "/",
+                host: "mystery-gw.example.net",
+                config_key: "mystery.endpoint",
+                target_service: "mystery-gw",
+                client_kind: "config-service-url",
+              },
+            },
+            {
+              surface_id: "table:api_metrics",
+              kind: "table",
+              facet: "stores",
+              denominator: "source_heuristic",
+              extractor: "cosmos-dotnet",
+              package_root: ".",
+              file: "MetricsRepo.cs",
+              details: { table: "api_metrics" },
+            },
+          ],
+          cross_checks: [],
+          summary: { total_surfaces: 4, by_kind: { outbound_call: 3, table: 1 }, by_denominator: { declarative_spec: 3, source_heuristic: 1, infra_manifest: 0 }, by_package: { ".": 4 } },
+        }),
+      );
+
+      const idx = buildIndex(loadSpace(tmpDir));
+      expect(idx.problems.filter((p) => p.severity === "error")).toEqual([]);
+      // 1. Env-stripped + role-swapped host matches workspace component
+      expect(idx.edges).toContainEqual(
+        expect.objectContaining({ from: "service:grip-metrics-fn", to: "service:grip-management-logic", kind: "observed" }),
+      );
+      // 2. Azure Cosmos host matches declared external
+      expect(idx.edges).toContainEqual(
+        expect.objectContaining({ from: "service:grip-metrics-fn", to: "external:azure-cosmos-db", kind: "observed" }),
+      );
+      // 3. Evidence-backed table matches owned store
+      expect(idx.edges).toContainEqual(
+        expect.objectContaining({ from: "service:grip-metrics-fn", to: "store:metrics-db", kind: "write" }),
+      );
+      // 4. Unmatched configured host is surfaced as an unmodeled_connection gap
+      expect(idx.gaps).toContainEqual(
+        expect.objectContaining({
+          kind: "unmodeled_connection",
+          entity_id: "service:grip-metrics-fn",
+          detail: expect.stringContaining("mystery-gw.example.net"),
+        }),
+      );
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

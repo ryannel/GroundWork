@@ -3,14 +3,23 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  GapClass,
+  GapClassCounts,
   GapLedger,
   SurfaceKey,
 } from "@groundwork/schema";
-import { computeSurfaceKey } from "@groundwork/schema";
+import {
+  classifyGapClass,
+  computeSurfaceKey,
+  EXPECTED_GAP_CODES,
+  POSSIBLE_PATTERN_GAP_CODES,
+  UNEXPECTED_SCANNER_GAP_CODES,
+} from "@groundwork/schema";
 import { buildSpaceBindings, type SpaceBindingIndex } from "../binding.js";
 import { collectSpaceCitations, type IndexedCitation } from "../cites.js";
 import { computeCompleteness } from "../completeness.js";
 import { buildSpaceGapLedger } from "../gap-ledger.js";
+import { isStubOrEmptyHandler } from "../handlers-brief.js";
 import { buildIndex, type SpaceIndex } from "../index-builder.js";
 import { loadSpace } from "../loader.js";
 import type { SpaceModel } from "../model.js";
@@ -1110,6 +1119,31 @@ export class SpaceStore {
           }
         }
 
+        // Stub contracts for mapped: false systems
+        for (const iface of sys.stub_contracts?.interfaces ?? []) {
+          for (const ep of iface.entries) {
+            const fullPath = ep.path ? `${iface.base_path ?? ""}${ep.path}` : undefined;
+            const sk =
+              ep.method && fullPath
+                ? computeSurfaceKey({ kind: "route", method: ep.method, path: fullPath })
+                : undefined;
+            recordEntity({
+              id: ep.id,
+              kind: "endpoint",
+              name: ep.method && fullPath ? `${ep.method} ${fullPath}` : ep.id,
+              system_id: sys.id,
+              component_id: sys.id,
+              summary: ep.summary ?? null,
+              surface_key: sk?.surface_key ?? null,
+              match_keys: sk?.match_keys,
+              file_path: `systems/${sys.slug}/contracts.yaml`,
+              line: null,
+              payload: { ...ep, interface_kind: iface.kind, stub: true },
+              body: [ep.method, fullPath].filter(Boolean).join(" "),
+            });
+          }
+        }
+
         for (const comp of sys.components) {
           const compPath = `systems/${sys.slug}/components/${comp.slug}`;
           const orientation = comp.orientation;
@@ -1252,7 +1286,7 @@ export class SpaceStore {
               component_id: comp.id,
               summary: h.summary ?? null,
               surface_key: null,
-              status: h.status ?? "traced",
+              status: isStubOrEmptyHandler(h) ? "scaffold" : (h.status ?? "traced"),
               file_path: h.source_file ?? `${compPath}/handlers.yaml`,
               line: null,
               payload: h,
@@ -1291,7 +1325,16 @@ export class SpaceStore {
           file_path: `externals/${ext.slug}/external.yaml`,
           line: null,
           payload: ext.external,
-          body: [...(ext.external.aka ?? []), ext.external.organisation, ext.external.doc_root, ext.external.same_as].filter(Boolean).join(" "),
+          body: [
+            ...(ext.external.aka ?? []),
+            ext.external.organisation,
+            ext.external.boundary,
+            ext.external.vendor,
+            ext.external.access,
+            ext.external.access_note,
+            ext.external.doc_root,
+            ext.external.same_as,
+          ].filter(Boolean).join(" "),
         });
         for (const iface of ext.contracts.interfaces ?? []) {
           for (const ep of iface.entries) {
@@ -1522,7 +1565,7 @@ export class SpaceStore {
           const compGaps = gapLedger.by_component[comp.id];
           const blockingGapCount = compGaps?.blocking ?? 0;
           const warningGapCount = compGaps?.by_severity.warning ?? 0;
-          const modeledHandlerCount = comp.handlers.handlers.filter((h) => h.status !== "scaffold").length;
+          const modeledHandlerCount = comp.handlers.handlers.filter((h) => !isStubOrEmptyHandler(h)).length;
           const scaffoldHandlerCount = comp.handlers.handlers.length - modeledHandlerCount;
           insertMetrics.run(
             comp.id,
@@ -2140,11 +2183,54 @@ export class SpaceStore {
       .all(componentId) as unknown as StoredScreenBlueprintRow[];
   }
 
+  private buildGapClassFilter(gapClass: GapClass): { clause: string; params: string[] } {
+    const ph = (arr: readonly string[]) => arr.map(() => "?").join(", ");
+    if (gapClass === "expected") {
+      return { clause: `code IN (${ph(EXPECTED_GAP_CODES)})`, params: [...EXPECTED_GAP_CODES] };
+    }
+    if (gapClass === "unexpected_scanner") {
+      return {
+        clause: `(code IN (${ph(UNEXPECTED_SCANNER_GAP_CODES)}) OR (code = 'empty_table_schema' AND axis = 'scanner'))`,
+        params: [...UNEXPECTED_SCANNER_GAP_CODES],
+      };
+    }
+    if (gapClass === "possible_pattern") {
+      return { clause: `code IN (${ph(POSSIBLE_PATTERN_GAP_CODES)})`, params: [...POSSIBLE_PATTERN_GAP_CODES] };
+    }
+    // unexpected_llm: everything not in expected, unexpected_scanner, or possible_pattern
+    const excluded = [...EXPECTED_GAP_CODES, ...UNEXPECTED_SCANNER_GAP_CODES, ...POSSIBLE_PATTERN_GAP_CODES];
+    return {
+      clause: `(code NOT IN (${ph(excluded)}) AND NOT (code = 'empty_table_schema' AND axis = 'scanner'))`,
+      params: excluded,
+    };
+  }
+
+  getGapClassCounts(): GapClassCounts {
+    const counts: GapClassCounts = {
+      expected: { total: 0, blocking: 0 },
+      unexpected_scanner: { total: 0, blocking: 0 },
+      unexpected_llm: { total: 0, blocking: 0 },
+      possible_pattern: { total: 0, blocking: 0 },
+    };
+    const rows = this.db
+      .prepare("SELECT code, axis, blocking, COUNT(*) AS cnt FROM gaps GROUP BY code, axis, blocking")
+      .all() as unknown as Array<{ code: string; axis: string; blocking: number; cnt: number }>;
+    for (const r of rows) {
+      const cls = classifyGapClass(r.code, r.axis);
+      counts[cls].total += r.cnt;
+      if (r.blocking) counts[cls].blocking += r.cnt;
+    }
+    return counts;
+  }
+
   queryGaps(filter?: {
     readonly offset?: number;
     readonly layer?: string;
+    readonly gap_class?: GapClass;
     readonly axis?: string;
     readonly severity?: string;
+    readonly code?: string;
+    readonly q?: string;
     readonly blocking?: boolean;
     readonly system_id?: string;
     readonly component_id?: string;
@@ -2156,6 +2242,11 @@ export class SpaceStore {
       clauses.push("layer = ?");
       params.push(filter.layer);
     }
+    if (filter?.gap_class) {
+      const gf = this.buildGapClassFilter(filter.gap_class);
+      clauses.push(gf.clause);
+      params.push(...gf.params);
+    }
     if (filter?.axis) {
       clauses.push("axis = ?");
       params.push(filter.axis);
@@ -2163,6 +2254,15 @@ export class SpaceStore {
     if (filter?.severity) {
       clauses.push("severity = ?");
       params.push(filter.severity);
+    }
+    if (filter?.code) {
+      clauses.push("code = ?");
+      params.push(filter.code);
+    }
+    if (filter?.q?.trim()) {
+      const like = `%${filter.q.trim().toLowerCase()}%`;
+      clauses.push("(LOWER(message) LIKE ? OR LOWER(subject_id) LIKE ? OR LOWER(code) LIKE ? OR LOWER(COALESCE(component_id, '')) LIKE ?)");
+      params.push(like, like, like, like);
     }
     if (filter?.blocking !== undefined) {
       clauses.push("blocking = ?");
@@ -2181,6 +2281,53 @@ export class SpaceStore {
     return this.db
       .prepare(`SELECT * FROM gaps ${where} ORDER BY blocking DESC, severity ASC, axis ASC, id ASC LIMIT ? OFFSET ?`)
       .all(...params, limit, filter?.offset ?? 0) as unknown as StoredGapRow[];
+  }
+
+  getGapSummary(filter?: {
+    readonly layer?: string;
+    readonly gap_class?: GapClass;
+    readonly axis?: string;
+    readonly severity?: string;
+    readonly code?: string;
+    readonly q?: string;
+    readonly blocking?: boolean;
+    readonly system_id?: string;
+    readonly component_id?: string;
+  }): { total_matching: number; by_code: Array<{ code: string; total: number; blocking: number }> } {
+    const buildWhere = (includeCode: boolean): { where: string; params: (string | number)[] } => {
+      const clauses: string[] = [];
+      const params: (string | number)[] = [];
+      if (filter?.layer) { clauses.push("layer = ?"); params.push(filter.layer); }
+      if (filter?.gap_class) {
+        const gf = this.buildGapClassFilter(filter.gap_class);
+        clauses.push(gf.clause);
+        params.push(...gf.params);
+      }
+      if (filter?.axis) { clauses.push("axis = ?"); params.push(filter.axis); }
+      if (filter?.severity) { clauses.push("severity = ?"); params.push(filter.severity); }
+      if (includeCode && filter?.code) { clauses.push("code = ?"); params.push(filter.code); }
+      if (filter?.q?.trim()) {
+        const like = `%${filter.q.trim().toLowerCase()}%`;
+        clauses.push("(LOWER(message) LIKE ? OR LOWER(subject_id) LIKE ? OR LOWER(code) LIKE ? OR LOWER(COALESCE(component_id, '')) LIKE ?)");
+        params.push(like, like, like, like);
+      }
+      if (filter?.blocking !== undefined) { clauses.push("blocking = ?"); params.push(filter.blocking ? 1 : 0); }
+      if (filter?.system_id) { clauses.push("system_id = ?"); params.push(filter.system_id); }
+      if (filter?.component_id) { clauses.push("component_id = ?"); params.push(filter.component_id); }
+      return { where: clauses.length > 0 ? `WHERE ${clauses.join(" AND ")}` : "", params };
+    };
+    const exact = buildWhere(true);
+    const totalRow = this.db
+      .prepare(`SELECT COUNT(*) AS c FROM gaps ${exact.where}`)
+      .get(...exact.params) as { c: number } | undefined;
+    const grouped = buildWhere(false);
+    const byCode = this.db
+      .prepare(`SELECT code, COUNT(*) AS total, SUM(CASE WHEN blocking = 1 THEN 1 ELSE 0 END) AS blocking FROM gaps ${grouped.where} GROUP BY code ORDER BY blocking DESC, total DESC, code ASC`)
+      .all(...grouped.params) as unknown as Array<{ code: string; total: number; blocking: number }>;
+    return {
+      total_matching: totalRow?.c ?? 0,
+      by_code: byCode,
+    };
   }
 
   getComponentMetrics(): Array<{

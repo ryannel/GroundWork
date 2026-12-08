@@ -11,7 +11,7 @@ export interface MapScope {
   readonly selected?: string;
 }
 
-export const MAX_EXPANDED_SYSTEMS = 12;
+export const MAX_EXPANDED_SYSTEMS = 100;
 
 interface SystemRow {
   id: string;
@@ -204,7 +204,9 @@ export function readIndexedMap(spaceDir: string, scope: MapScope): {
     const stores = listAssets(db, "store", filter);
     const topics = listAssets(db, "topic", filter);
     const domains = db.prepare(`
-      SELECT id, name, domain_id AS parent, COALESCE(payload_json ->> '$.purpose', summary) AS purpose
+      SELECT id, name, domain_id AS parent,
+             COALESCE(payload_json ->> '$.purpose', summary) AS purpose,
+             payload_json ->> '$.org_scope' AS org_scope
         FROM entities
        WHERE kind = 'domain'
        ORDER BY id
@@ -213,9 +215,30 @@ export function readIndexedMap(spaceDir: string, scope: MapScope): {
       name: String(row.name),
       ...(typeof row.parent === "string" && row.parent ? { parent: row.parent } : {}),
       ...(typeof row.purpose === "string" && row.purpose ? { purpose: row.purpose } : {}),
+      ...(row.org_scope === "in_org" || row.org_scope === "other_org" ? { org_scope: row.org_scope } : {}),
     }));
-    const externals = db.prepare("SELECT id, name, summary FROM entities WHERE kind = 'external' ORDER BY id").all()
-      .map(row => ({ id: String(row.id), external: { name: String(row.name), summary: String(row.summary ?? "") } }));
+    const externals = db.prepare(`
+      SELECT id, name, summary,
+             payload_json ->> '$.boundary' AS boundary,
+             payload_json ->> '$.vendor' AS vendor,
+             payload_json ->> '$.role' AS role,
+             payload_json ->> '$.access' AS access,
+             payload_json ->> '$.access_note' AS access_note
+        FROM entities
+       WHERE kind = 'external'
+       ORDER BY id
+    `).all().map((row): MapExternal => ({
+      id: String(row.id),
+      external: {
+        name: String(row.name),
+        summary: String(row.summary ?? ""),
+        ...(typeof row.boundary === "string" && row.boundary ? { boundary: row.boundary as MapExternal["external"]["boundary"] } : {}),
+        ...(typeof row.vendor === "string" && row.vendor ? { vendor: row.vendor } : {}),
+        ...(row.role === "business" || row.role === "infrastructure" ? { role: row.role } : {}),
+        ...(typeof row.access === "string" && row.access ? { access: row.access as MapExternal["external"]["access"] } : {}),
+        ...(typeof row.access_note === "string" && row.access_note ? { access_note: row.access_note } : {}),
+      },
+    }));
     return {
       revision,
       selected_system: selectedSystem,
@@ -258,6 +281,7 @@ export function readMapCatalogue(spaceDir: string): MapGraph {
           name: dom.name,
           ...(parent ? { parent } : {}),
           ...(typeof dom.purpose === "string" && dom.purpose ? { purpose: dom.purpose } : {}),
+          ...(dom.org_scope === "in_org" || dom.org_scope === "other_org" ? { org_scope: dom.org_scope } : {}),
         });
       }
     } catch {
