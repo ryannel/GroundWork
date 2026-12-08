@@ -813,4 +813,218 @@ public class RedisPriceProvider(IConnectionMultiplexer redis) : IPriceProvider
     );
     expect(astIssues).toHaveLength(0);
   });
+
+  it("resolves Python monorepo submodule imports, Go package imports, TS .bind()/NextResponse.json, C# Minimal API + SwaggerResponse, and Java JAX-RS Response.ok", async () => {
+    const repo = makeTmpDir();
+    const writeFile = (rel: string, content: string) => {
+      const full = path.join(repo, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+    };
+
+    // Python monorepo submodule import (`from mypkg import svc` -> `services/api/src/mypkg/svc.py`)
+    writeFile("services/api/src/mypkg/__init__.py", "");
+    writeFile("services/api/src/mypkg/svc.py", `def fetch_health():\n    return {"ok": True}\n`);
+    writeFile(
+      "services/api/src/mypkg/routes.py",
+      `from fastapi import APIRouter\nfrom mypkg import svc\nrouter = APIRouter()\n@router.get("/health")\ndef health():\n    return svc.fetch_health()\n`,
+    );
+
+    // Go package directory import (`config.GetDb`)
+    writeFile("go.mod", "module example.com/acme\n\ngo 1.22\n");
+    writeFile("config/db.go", `package config\nfunc GetDb() string { return "pg" }\n`);
+    writeFile(
+      "routes/health.go",
+      `package routes\nimport "example.com/acme/config"\nfunc HealthHandler() string { return config.GetDb() }\n`,
+    );
+
+    // TS Express `.bind()` + container.resolve + NextResponse.json + export type skip
+    writeFile("package.json", JSON.stringify({ name: "ts-app", dependencies: { express: "4.19.0", next: "15.0.0" } }));
+    writeFile("src/types.ts", `export interface Foo { id: string }\n`);
+    writeFile("src/reexport.ts", `export type { Foo } from "./types";\n`);
+    writeFile("src/ctrl.ts", `export class OfferCtrl {\n  async list() { return []; }\n}\n`);
+    writeFile(
+      "src/router.ts",
+      `import express from "express";\nimport { OfferCtrl } from "./ctrl";\nconst router = express.Router();\nconst ctrl = container.resolve(OfferCtrl);\nrouter.get("/offers", ctrl.list.bind(ctrl));\n`,
+    );
+    writeFile(
+      "src/app/api/ping/route.ts",
+      `import { NextResponse } from "next/server";\nexport async function GET() {\n  return NextResponse.json({ status: "ok" });\n}\n`,
+    );
+
+    // C# Minimal API Program.cs + multi-line [SwaggerOperation] + [SwaggerResponse(HttpStatusCode.OK, typeof(...))] + expression-bodied => Ok(...)
+    writeFile("Api/Api.csproj", `<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>`);
+    writeFile("Api/Program.cs", `var app = WebApplication.CreateBuilder(args).Build();\napp.MapGet("/health", () => "ok");\napp.Run();\n`);
+    writeFile(
+      "Api/Controllers/ProductController.cs",
+      `using System.Net;
+using Microsoft.AspNetCore.Mvc;
+using Swashbuckle.AspNetCore.Annotations;
+
+namespace Api.Controllers;
+[ApiController]
+[Route("api/products")]
+public class ProductController : ControllerBase
+{
+    [HttpPost]
+    [SwaggerOperation(
+        Summary = "Create product",
+        Description = "Creates a product")]
+    [SwaggerResponse(HttpStatusCode.OK, typeof(bool), Description = "Success")]
+    public IActionResult Create(CreateProductRequest request) => Ok(true);
+}
+`,
+    );
+
+    // Java JAX-RS Response.ok()
+    writeFile(
+      "src/main/java/com/acme/HealthResource.java",
+      `package com.acme;
+import javax.ws.rs.GET;
+import javax.ws.rs.Path;
+import javax.ws.rs.core.Response;
+@Path("/health")
+public class HealthResource {
+    @GET
+    public Response check() {
+        return Response.ok("ok").build();
+    }
+}
+`,
+    );
+
+    const res = await scanRepository(repo);
+
+    // Python monorepo submodule import resolved
+    expect(res.callGraph.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          from_symbol: "services/api/src/mypkg/routes.py::health",
+          to_symbol: "services/api/src/mypkg/svc.py::fetch_health",
+        }),
+      ]),
+    );
+
+    // Go package directory import resolved
+    expect(res.callGraph.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          from_symbol: "routes/health.go::HealthHandler",
+          to_symbol: "config/db.go::GetDb",
+        }),
+      ]),
+    );
+
+    // TS .bind() + container.resolve + NextResponse.json + export type skipped
+    expect(res.callGraph.symbols.some((s) => s.file === "src/reexport.ts" && s.name === "Foo")).toBe(false);
+    const tsRouteSym = res.callGraph.symbols.find((s) => s.file === "src/router.ts" && s.name === "GET /offers");
+    expect(tsRouteSym).toBeDefined();
+    expect(res.callGraph.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          from_symbol: tsRouteSym!.id,
+          to_symbol: "src/ctrl.ts::OfferCtrl.list",
+        }),
+      ]),
+    );
+    expect(res.callGraph.logic_by_symbol["src/app/api/ping/route.ts::GET"]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "return", target: "200" })]),
+    );
+
+    // C# Program.cs MapGet + expression-bodied Ok + multi-line SwaggerOperation/SwaggerResponse
+    expect(res.callGraph.logic_by_symbol["Api/Program.cs::Program.Main"]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "return", target: "200" })]),
+    );
+    expect(res.callGraph.logic_by_symbol["Api/Controllers/ProductController.cs::ProductController.Create"]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "return", target: "200" })]),
+    );
+    const prodRoute = res.inventory.surfaces.find((s) => s.kind === "route" && s.extractor === "aspnetcore" && s.file === "Api/Controllers/ProductController.cs");
+    expect((prodRoute?.details?.request_body as { schema_name?: string })?.schema_name).toBe("CreateProductRequest");
+    expect((prodRoute?.details?.responses as Array<{ status: string; schema_name?: string }>)?.[0]).toEqual(
+      expect.objectContaining({ status: "200", schema_name: "boolean" }),
+    );
+
+    // Java JAX-RS Response.ok()
+    expect(res.callGraph.logic_by_symbol["src/main/java/com/acme/HealthResource.java::HealthResource.check"]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "return", target: "200" })]),
+    );
+  });
+
+  it("extracts @hono/zod-openapi createRoute + .openapi() routes and marks 0-param untyped ASP.NET Core actions", async () => {
+    const repo = makeTmpDir();
+    const writeFile = (rel: string, content: string) => {
+      const full = path.join(repo, rel);
+      fs.mkdirSync(path.dirname(full), { recursive: true });
+      fs.writeFileSync(full, content);
+    };
+
+    writeFile("package.json", JSON.stringify({ name: "bastion", dependencies: { "@hono/zod-openapi": "0.18.0" } }));
+    writeFile(
+      "src/routes.ts",
+      [
+        'import { OpenAPIHono, createRoute } from "@hono/zod-openapi";',
+        'const listOrdersRoute = createRoute({ method: "get", path: "/v1/orders", responses: { 200: { description: "ok" } } });',
+        "export const app = new OpenAPIHono();",
+        "app.openapi(listOrdersRoute, async (c) => {",
+        '  await fetch("https://orders.internal/v1/list");',
+        "  return c.json({ items: [] }, 200);",
+        "});",
+      ].join("\n"),
+    );
+
+    writeFile("Api/Api.csproj", `<Project Sdk="Microsoft.NET.Sdk.Web"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>`);
+    writeFile(
+      "Api/Controllers/SeedController.cs",
+      `using Microsoft.AspNetCore.Mvc;
+namespace Api.Controllers;
+[ApiController]
+[Route("api/seed")]
+public class SeedController : ControllerBase
+{
+    [HttpPost]
+    public async Task<IActionResult> Create() => Ok();
+}
+`,
+    );
+
+    const res = await scanRepository(repo);
+    const honoRoute = res.inventory.surfaces.find((s) => s.kind === "route" && s.surface_id === "route:GET:/v1/orders");
+    expect(honoRoute).toBeDefined();
+    const honoSym = res.callGraph.symbols.find((s) => s.file === "src/routes.ts" && s.name === "GET /v1/orders");
+    expect(honoSym).toBeDefined();
+    expect(res.callGraph.logic_by_symbol[honoSym!.id]).toEqual(
+      expect.arrayContaining([expect.objectContaining({ kind: "http_call" })]),
+    );
+
+    const csRoute = res.inventory.surfaces.find((s) => s.kind === "route" && s.extractor === "aspnetcore");
+    expect(csRoute?.details?.no_schema_in_signature).toBe(true);
+  });
+
+  it("discovers Angular Router and Streamlit multi-page screens", async () => {
+    const ngRepo = makeTmpDir();
+    fs.writeFileSync(path.join(ngRepo, "angular.json"), "{}");
+    fs.mkdirSync(path.join(ngRepo, "src/app/features"), { recursive: true });
+    fs.writeFileSync(
+      path.join(ngRepo, "src/app/features/home.component.ts"),
+      `export class HomeComponent {}\n`,
+    );
+    fs.writeFileSync(
+      path.join(ngRepo, "src/app/app-routing.module.ts"),
+      `import { Routes } from "@angular/router";
+import { HomeComponent } from "./features/home.component";
+const routes: Routes = [{ path: "dashboard", component: HomeComponent }];
+`,
+    );
+    const ngRes = await scanRepository(ngRepo);
+    expect(ngRes.inventory.surfaces.some((s) => s.kind === "screen" && s.surface_id === "screen:/dashboard")).toBe(true);
+
+    const stRepo = makeTmpDir();
+    fs.mkdirSync(path.join(stRepo, ".streamlit"), { recursive: true });
+    fs.mkdirSync(path.join(stRepo, "pages"), { recursive: true });
+    fs.writeFileSync(path.join(stRepo, "Home.py"), `import streamlit as st\nst.title("Pricing Tool")\n`);
+    fs.writeFileSync(path.join(stRepo, "pages/1_Price_Ladders.py"), `import streamlit as st\nst.header("Ladders")\nst.plotly_chart(fig)\n`);
+    const stRes = await scanRepository(stRepo);
+    expect(stRes.inventory.surfaces.some((s) => s.kind === "screen" && s.surface_id === "screen:/")).toBe(true);
+    expect(stRes.inventory.surfaces.some((s) => s.kind === "screen" && s.surface_id === "screen:/price_ladders")).toBe(true);
+  });
 });

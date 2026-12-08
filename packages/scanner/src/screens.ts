@@ -629,7 +629,7 @@ interface DiscoveredScreenEntry {
   readonly file: string;
   readonly package_root: string;
   readonly framework: ScreenBlueprint["framework"];
-  readonly kind: "ts" | "blazor" | "phoenix";
+  readonly kind: "ts" | "blazor" | "phoenix" | "streamlit";
   readonly layout_group?: string;
   readonly extra_layout_files?: readonly string[];
   readonly rendering_hint?: ScreenBlueprint["rendering"];
@@ -1315,6 +1315,233 @@ function buildPhoenixBlueprint(
   };
 }
 
+// ── Angular Router discovery ────────────────────────────────────────────────
+
+function discoverAngularScreens(
+  absRepo: string,
+  relFiles: readonly string[],
+  fileSet: ReadonlySet<string>,
+  manifestDirs: readonly string[],
+  existingKeys: ReadonlySet<string>,
+  readFile: (absPath: string) => string | undefined,
+): DiscoveredScreenEntry[] {
+  const hasAngularJson = relFiles.some((f) => /(?:^|\/)angular\.json$/.test(f));
+  const routingCandidates = relFiles.filter(
+    (f) =>
+      f.endsWith(".ts") &&
+      !f.endsWith(".spec.ts") &&
+      !f.endsWith(".d.ts") &&
+      /(?:rout(?:e|es|ing)|app\.config|app\.module)\b/i.test(path.basename(f)),
+  );
+  if (!hasAngularJson && routingCandidates.length === 0) return [];
+
+  const entries: DiscoveredScreenEntry[] = [];
+  const seenPkgRoute = new Set<string>(existingKeys);
+
+  for (const relFile of routingCandidates) {
+    const text = readFile(path.join(absRepo, relFile));
+    if (!text || !text.includes("@angular/router")) continue;
+    const pkgRoot = inferPackageRoot(relFile, manifestDirs);
+    const sf = ts.createSourceFile(relFile, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+
+    const importMap = new Map<string, string>();
+    for (const stmt of sf.statements) {
+      if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier) && stmt.importClause) {
+        const spec = stmt.moduleSpecifier.text;
+        if (!spec.startsWith(".")) continue;
+        const resolved = resolveImportToRepoFile(spec, relFile, fileSet, new Map());
+        if (!resolved) continue;
+        if (stmt.importClause.name) importMap.set(stmt.importClause.name.text, resolved);
+        if (stmt.importClause.namedBindings && ts.isNamedImports(stmt.importClause.namedBindings)) {
+          for (const el of stmt.importClause.namedBindings.elements) {
+            importMap.set(el.name.text, resolved);
+          }
+        }
+      }
+    }
+
+    const walkRoutes = (node: ts.Node, prefix: string): void => {
+      if (ts.isObjectLiteralExpression(node)) {
+        let routePath: string | undefined;
+        let compName: string | undefined;
+        let hasRedirect = false;
+        let childrenExpr: ts.Expression | undefined;
+        let loadTargetFile: string | undefined;
+
+        for (const prop of node.properties) {
+          if (!ts.isPropertyAssignment(prop)) continue;
+          const propName = ts.isIdentifier(prop.name) || ts.isStringLiteral(prop.name) ? prop.name.text : undefined;
+          if (!propName) continue;
+          if (propName === "path") {
+            routePath = extractStringLiteral(prop.initializer);
+          } else if (propName === "redirectTo") {
+            hasRedirect = true;
+          } else if (propName === "component" && ts.isIdentifier(prop.initializer)) {
+            compName = prop.initializer.text;
+          } else if (propName === "children") {
+            childrenExpr = prop.initializer;
+          } else if (propName === "loadComponent" || propName === "loadChildren") {
+            const m = prop.initializer.getText(sf).match(/import\s*\(\s*['"]([^'"]+)['"]\s*\)/);
+            if (m?.[1]) loadTargetFile = resolveImportToRepoFile(m[1], relFile, fileSet, new Map());
+          }
+        }
+
+        if (routePath !== undefined && routePath !== "**" && !hasRedirect) {
+          const joined = [prefix.replace(/\/+$/, ""), routePath.replace(/^\/+/, "")].filter(Boolean).join("/");
+          const fullRoute = "/" + joined;
+          if (compName || loadTargetFile) {
+            const targetFile = (compName ? importMap.get(compName) : undefined) ?? loadTargetFile ?? relFile;
+            const key = `${pkgRoot}|${fullRoute}`;
+            if (!seenPkgRoute.has(key)) {
+              seenPkgRoute.add(key);
+              entries.push({
+                surface_id: `screen:${fullRoute}`,
+                route: fullRoute,
+                file: targetFile,
+                package_root: pkgRoot,
+                framework: "other",
+                kind: "ts",
+                rendering_hint: "client",
+              });
+            }
+          }
+          if (childrenExpr) {
+            walkRoutes(childrenExpr, fullRoute === "/" ? "" : fullRoute);
+            return;
+          }
+        }
+      }
+      ts.forEachChild(node, (child) => walkRoutes(child, prefix));
+    };
+
+    walkRoutes(sf, "");
+  }
+
+  return entries;
+}
+
+// ── Streamlit multi-page app discovery ──────────────────────────────────────
+
+function discoverStreamlitScreens(
+  absRepo: string,
+  relFiles: readonly string[],
+  manifestDirs: readonly string[],
+  existingKeys: ReadonlySet<string>,
+  readFile: (absPath: string) => string | undefined,
+): DiscoveredScreenEntry[] {
+  const hasStreamlitDir = relFiles.some((f) => /(?:^|\/)\.streamlit\//.test(f));
+  const rootEntryFiles = relFiles.filter((f) => /^(?:[^/]+\/)?(?:Home|app|main|streamlit_app)\.py$/i.test(f));
+  const verifiedRoots: string[] = [];
+  for (const rf of rootEntryFiles) {
+    const txt = readFile(path.join(absRepo, rf));
+    if (txt && /\bimport\s+streamlit\b|\bfrom\s+streamlit\b/.test(txt)) {
+      verifiedRoots.push(rf);
+    }
+  }
+  if (!hasStreamlitDir && verifiedRoots.length === 0) return [];
+
+  const entries: DiscoveredScreenEntry[] = [];
+  const seenPkgRoute = new Set<string>(existingKeys);
+
+  for (const rf of verifiedRoots) {
+    const pkgRoot = inferPackageRoot(rf, manifestDirs);
+    const key = `${pkgRoot}|/`;
+    if (!seenPkgRoute.has(key)) {
+      seenPkgRoute.add(key);
+      entries.push({
+        surface_id: "screen:/",
+        route: "/",
+        file: rf,
+        package_root: pkgRoot,
+        framework: "other",
+        kind: "streamlit",
+        rendering_hint: "server",
+      });
+    }
+  }
+
+  for (const f of relFiles) {
+    const m = f.match(/(?:^|\/)pages\/(.+)\.py$/);
+    if (!m?.[1] || path.basename(f).startsWith("__")) continue;
+    const slug = m[1]
+      .split("/")
+      .map((seg) => seg.replace(/^\d+[_-]?/, "").replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase())
+      .filter(Boolean)
+      .join("/");
+    if (!slug) continue;
+    const route = `/${slug}`;
+    const pkgRoot = inferPackageRoot(f, manifestDirs);
+    const key = `${pkgRoot}|${route}`;
+    if (!seenPkgRoute.has(key)) {
+      seenPkgRoute.add(key);
+      entries.push({
+        surface_id: `screen:${route}`,
+        route,
+        file: f,
+        package_root: pkgRoot,
+        framework: "other",
+        kind: "streamlit",
+        rendering_hint: "server",
+      });
+    }
+  }
+
+  return entries;
+}
+
+function buildStreamlitScreenBlueprint(
+  entry: DiscoveredScreenEntry,
+  absRepo: string,
+  readFile: (absPath: string) => string | undefined,
+): ScreenBlueprint {
+  const content = readFile(path.join(absRepo, entry.file)) ?? "";
+  const lines = content.split("\n");
+  const blocks: ScreenBlueprint["blocks"][number][] = [];
+  let title: string | undefined;
+
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]!;
+    const titleM = l.match(/\bst\.(?:title|header|subheader|set_page_config)\s*\(\s*(?:page_title\s*=\s*)?['"]([^'"]+)['"]/);
+    if (titleM?.[1]) {
+      if (!title) title = titleM[1];
+      if (blocks.length < 30) {
+        blocks.push({ kind: "section", label: titleM[1], component: "StreamlitSection", line: i + 1 });
+      }
+      continue;
+    }
+    const widgetM = l.match(/\bst\.(dataframe|table|plotly_chart|pyplot|altair_chart|line_chart|bar_chart|form|tabs)\s*\(/);
+    if (widgetM?.[1] && blocks.length < 30) {
+      const kind: ScreenBlueprint["blocks"][number]["kind"] =
+        widgetM[1] === "dataframe" || widgetM[1] === "table"
+          ? "table"
+          : widgetM[1] === "form"
+            ? "form"
+            : widgetM[1] === "tabs"
+              ? "tabs"
+              : "component";
+      blocks.push({ kind, label: widgetM[1], component: `st.${widgetM[1]}`, line: i + 1 });
+    }
+  }
+
+  if (blocks.length === 0) {
+    blocks.push({ kind: "section", label: humanizeRoute(entry.route), component: "StreamlitPage", line: 1 });
+  }
+
+  return {
+    surface_id: entry.surface_id,
+    route: entry.route,
+    file: entry.file,
+    package_root: entry.package_root,
+    framework: "other",
+    rendering: "server",
+    title: title || humanizeRoute(entry.route),
+    blocks,
+    nav_links: [],
+    api_calls: [],
+    child_components: [],
+  };
+}
+
 // ── Main entry point ────────────────────────────────────────────────────────
 
 export function buildScreenBlueprints(
@@ -1348,6 +1575,12 @@ export function buildScreenBlueprints(
   for (const e of blazorEntries) existingKeys.add(`${e.package_root}|${e.route}`);
 
   const phoenixEntries = discoverPhoenixLiveViewScreens(absRepo, relFiles, manifestDirs, existingKeys, readFile);
+  for (const e of phoenixEntries) existingKeys.add(`${e.package_root}|${e.route}`);
+
+  const angularEntries = discoverAngularScreens(absRepo, relFiles, fileSet, manifestDirs, existingKeys, readFile);
+  for (const e of angularEntries) existingKeys.add(`${e.package_root}|${e.route}`);
+
+  const streamlitEntries = discoverStreamlitScreens(absRepo, relFiles, manifestDirs, existingKeys, readFile);
 
   const tsEntries: DiscoveredScreenEntry[] = [
     ...existingScreenSurfaces.map((s): DiscoveredScreenEntry => {
@@ -1372,9 +1605,10 @@ export function buildScreenBlueprints(
     }),
     ...remixEntries,
     ...expoEntries,
+    ...angularEntries,
   ];
 
-  const allEntries = [...tsEntries, ...blazorEntries, ...phoenixEntries];
+  const allEntries = [...tsEntries, ...blazorEntries, ...phoenixEntries, ...streamlitEntries];
   if (allEntries.length === 0) {
     return {
       schema_version: 1,
@@ -1540,6 +1774,9 @@ export function buildScreenBlueprints(
   for (const entry of phoenixEntries) {
     const pkgCandidates = routesByPkg.get(entry.package_root) ?? [];
     screens.push(buildPhoenixBlueprint(entry, absRepo, relFiles, pkgCandidates, readFile));
+  }
+  for (const entry of streamlitEntries) {
+    screens.push(buildStreamlitScreenBlueprint(entry, absRepo, readFile));
   }
 
   // Process TS/JSX screens (Next.js App/Pages, Remix/React Router, Expo Router)

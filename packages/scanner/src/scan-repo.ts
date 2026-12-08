@@ -37,7 +37,13 @@ import {
   enrichSurfacesWithConfig,
   extractConfigServiceUrlSurfaces,
 } from "./declarative-config.js";
-import { readGitPin, resolveSubmodule } from "./git-pin.js";
+import {
+  ArchivedRepositoryError,
+  isGitHubRepoArchived,
+  parseGitHubRepoSlug,
+  readGitPin,
+  resolveSubmodule,
+} from "./git-pin.js";
 import { extractHeuristicSurfaces } from "./heuristics.js";
 import { detectPackageRoots, walkFiles } from "./package-roots.js";
 import { buildScreenBlueprints } from "./screens.js";
@@ -59,6 +65,10 @@ export interface ScanResult {
 
 export interface ScanOptions {
   readonly outDir?: string;
+  /** Skip checking whether the repository is archived on GitHub (not recommended outside tests). */
+  readonly skipArchivedCheck?: boolean;
+  /** Optional override for archived-repo detection (primarily for testing). */
+  readonly checkArchived?: (remote: string) => boolean;
 }
 
 function sortSurfaces(surfaces: SurfaceRecord[]): SurfaceRecord[] {
@@ -195,6 +205,12 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
 
   const scanned_at = new Date().toISOString();
   const git = readGitPin(absRepo);
+  if (!options.skipArchivedCheck && git.remote) {
+    const checker = options.checkArchived ?? isGitHubRepoArchived;
+    if (checker(git.remote)) {
+      throw new ArchivedRepositoryError(git.remote, parseGitHubRepoSlug(git.remote) ?? git.remote);
+    }
+  }
   if (!fs.statSync(absRepo).isDirectory()) throw new Error(`Repository path is not a directory: ${absRepo}`);
   const issues: ScanIssue[] = [];
   const allFiles = walkFiles(absRepo, 20, (dir, reason) => {
@@ -239,8 +255,9 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
         const base = path.basename(absPath).toLowerCase();
         const rel = path.relative(absRepo, absPath).replace(/\\/g, "/");
         const isGeneratedOrTest =
-          /(?:^|\/)(?:\.storybook|mocks?|fixtures?|tests?|__tests__|generated|staticresources|assets|vendor|inmemory|federated-graph-types)\//i.test(rel) ||
+          /(?:^|\/)(?:\.storybook|mocks?|fixtures?|tests?|__tests__|generated|staticresources|assets|vendor|inmemory|federated-graph-types|static\/docs)\//i.test(rel) ||
           /(?:mock|generated|proxy|_tests?|tests?|-types|-env)\.[a-z0-9]+$/i.test(base) ||
+          base.startsWith("swagger-ui") ||
           base.endsWith(".min.js") ||
           base.endsWith(".bundle.js") ||
           base.endsWith(".d.ts") ||
@@ -260,7 +277,9 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
   };
 
   const declarative = extractDeclarativeSurfaces(absRepo, allFiles, package_roots, (file, pkg, empty) => {
-    issues.push({ code: empty ? "empty_api_spec" : "invalid_api_spec", package_root: pkg, file, message: empty ? "API specification contains no operations or document content." : "API specification could not be parsed as a JSON or YAML object. Check its syntax and rescan." });
+    issues.push(empty
+      ? { code: "empty_api_spec", package_root: pkg, file, message: "API specification file is empty or contains only comments. Populate or remove it and rescan." }
+      : { code: "invalid_api_spec", package_root: pkg, file, message: "API specification could not be parsed as a JSON or YAML object. Check its syntax and rescan." });
   });
   const declarativeOutboundKeys = new Set(
     declarative

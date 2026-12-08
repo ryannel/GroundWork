@@ -176,6 +176,11 @@ function extractTsStatusCode(node: ts.Expression, sf: ts.SourceFile): string | u
   if (statusOpt?.[1]) return statusOpt[1];
   const resStatus = txt.match(/\.status\(\s*(\d{3})\s*\)/);
   if (resStatus?.[1]) return resStatus[1];
+  const sendStatus = txt.match(/\.sendStatus\(\s*(\d{3})\s*\)/);
+  if (sendStatus?.[1]) return sendStatus[1];
+  // Implicit 200 HTTP response builders (Next.js App Router, Fetch API, Express, Hono)
+  if (/\b(?:NextResponse|Response)\.(?:json|redirect)\s*\(/.test(txt)) return "200";
+  if (/\b(?:res|reply|c|ctx)\.(?:json|send|text|html|end)\s*\(/.test(txt)) return "200";
   return undefined;
 }
 
@@ -243,6 +248,23 @@ function extractTsFile(
     "options",
   ]);
   const seenRouteSymbolIds = new Set<string>();
+
+  // Track top-level DI / constructor bindings (`const ctrl = container.resolve(Ctrl)` or `new Ctrl()`)
+  const fileVarTypes: Record<string, string> = {};
+  for (const stmt of sf.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+      if (ts.isNewExpression(decl.initializer) && ts.isIdentifier(decl.initializer.expression)) {
+        fileVarTypes[decl.name.text] = decl.initializer.expression.text;
+      } else if (ts.isCallExpression(decl.initializer)) {
+        const fn = tsCalleeName(decl.initializer.expression);
+        if (fn && /(?:^|\.)(?:resolve|get|inject)$/i.test(fn) && decl.initializer.arguments[0] && ts.isIdentifier(decl.initializer.arguments[0])) {
+          fileVarTypes[decl.name.text] = decl.initializer.arguments[0].text;
+        }
+      }
+    }
+  }
 
   const analyzeFunctionBody = (
     symbolId: string,
@@ -507,6 +529,32 @@ function extractTsFile(
     }
   };
 
+  const honoOpenApiRoutes = new Map<string, { method: string; path: string }>();
+  const extractCreateRouteSpec = (call: ts.Expression): { method: string; path: string } | undefined => {
+    if (!ts.isCallExpression(call)) return undefined;
+    const callee = tsCalleeName(call.expression);
+    if (callee !== "createRoute" && !callee?.endsWith(".createRoute")) return undefined;
+    const arg0 = call.arguments[0];
+    if (!arg0 || !ts.isObjectLiteralExpression(arg0)) return undefined;
+    let routeMethod: string | undefined;
+    let routePath: string | undefined;
+    for (const prop of arg0.properties) {
+      if (!ts.isPropertyAssignment(prop) || !ts.isIdentifier(prop.name)) continue;
+      const val = tsExprToLiteral(prop.initializer);
+      if (prop.name.text === "method" && val) routeMethod = val.toUpperCase();
+      if (prop.name.text === "path" && val) routePath = val;
+    }
+    return routeMethod && routePath ? { method: routeMethod, path: routePath } : undefined;
+  };
+  for (const stmt of sf.statements) {
+    if (!ts.isVariableStatement(stmt)) continue;
+    for (const decl of stmt.declarationList.declarations) {
+      if (!ts.isIdentifier(decl.name) || !decl.initializer) continue;
+      const spec = extractCreateRouteSpec(decl.initializer);
+      if (spec) honoOpenApiRoutes.set(decl.name.text, spec);
+    }
+  }
+
   const extractRouteRegistrationCalls = (expr: ts.Expression) => {
     if (!ts.isCallExpression(expr) || !ts.isPropertyAccessExpression(expr.expression)) return;
     // Walk chained calls first so registrations are emitted in source order
@@ -514,14 +562,25 @@ function extractTsFile(
       extractRouteRegistrationCalls(expr.expression.expression);
     }
     const method = expr.expression.name.text.toLowerCase();
-    if (!ROUTE_REGISTRATION_METHODS.has(method) || expr.arguments.length < 2) return;
-    const firstArg = tsExprToLiteral(expr.arguments[0]!);
-    if (!firstArg || (!firstArg.startsWith("/") && !firstArg.startsWith("*"))) return;
+    let verb: string | undefined;
+    let routePath: string | undefined;
+    if (method === "openapi" && expr.arguments.length >= 2) {
+      const first = expr.arguments[0]!;
+      const spec = ts.isIdentifier(first) ? honoOpenApiRoutes.get(first.text) : extractCreateRouteSpec(first);
+      if (!spec) return;
+      verb = spec.method === "ALL" ? "ANY" : spec.method;
+      routePath = spec.path;
+    } else {
+      if (!ROUTE_REGISTRATION_METHODS.has(method) || expr.arguments.length < 2) return;
+      const firstArg = tsExprToLiteral(expr.arguments[0]!);
+      if (!firstArg || (!firstArg.startsWith("/") && !firstArg.startsWith("*"))) return;
+      verb = method === "all" || method === "use" ? "ANY" : method.toUpperCase();
+      routePath = firstArg;
+    }
 
     const callLine = getTsLine(sf, expr.expression.name.getStart(sf));
     const callEndLine = getTsLine(sf, expr.getEnd());
-    const verb = method === "all" || method === "use" ? "ANY" : method.toUpperCase();
-    const symName = `${verb} ${firstArg}`;
+    const symName = `${verb} ${routePath}`;
     const baseId = `${relFile}::${symName}`;
     const id = seenRouteSymbolIds.has(baseId) ? `${baseId}@L${callLine}` : baseId;
     seenRouteSymbolIds.add(id);
@@ -533,6 +592,7 @@ function extractTsFile(
       file: relFile,
       package_root: pkgRoot,
       lines: [callLine, callEndLine],
+      ...(Object.keys(fileVarTypes).length > 0 ? { di_fields: fileVarTypes } : {}),
     });
 
     let inlineHandler: ts.ArrowFunction | ts.FunctionExpression | undefined;
@@ -547,8 +607,25 @@ function extractTsFile(
       analyzeFunctionBody(id, symName, inlineHandler.parameters, inlineHandler.body);
     } else {
       const lastArg = expr.arguments[expr.arguments.length - 1]!;
-      if (ts.isIdentifier(lastArg)) {
+      // Unwrap `controller.method.bind(controller)` -> `controller.method`
+      const bindTarget =
+        ts.isCallExpression(lastArg) &&
+        ts.isPropertyAccessExpression(lastArg.expression) &&
+        lastArg.expression.name.text === "bind"
+          ? tsCalleeName(lastArg.expression.expression)
+          : undefined;
+      if (bindTarget) {
+        edges.push({ from_symbol: id, to_name: bindTarget, file: relFile, line: callLine });
+        logic[id] = [{ kind: "call", line: callLine, target: bindTarget }];
+      } else if (ts.isIdentifier(lastArg)) {
         edges.push({ from_symbol: id, to_name: lastArg.text, file: relFile, line: callLine });
+        logic[id] = [{ kind: "call", line: callLine, target: lastArg.text }];
+      } else if (ts.isPropertyAccessExpression(lastArg)) {
+        const target = tsCalleeName(lastArg);
+        if (target) {
+          edges.push({ from_symbol: id, to_name: target, file: relFile, line: callLine });
+          logic[id] = [{ kind: "call", line: callLine, target }];
+        }
       } else if (ts.isCallExpression(lastArg)) {
         analyzeFunctionBody(id, symName, [], lastArg);
       }
@@ -691,13 +768,14 @@ function extractTsFile(
       }
     } else if (ts.isExpressionStatement(stmt)) {
       extractRouteRegistrationCalls(stmt.expression);
-    } else if (ts.isExportDeclaration(stmt) && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
-      // Re-exported handlers: e.g. `export { GET, POST } from "./handler"`
+    } else if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly && stmt.exportClause && ts.isNamedExports(stmt.exportClause)) {
+      // Re-exported handlers: e.g. `export { GET, POST } from "./handler"` (skip type-only exports)
       const fromSpec =
         stmt.moduleSpecifier && ts.isStringLiteral(stmt.moduleSpecifier)
           ? stmt.moduleSpecifier.text
           : undefined;
       for (const el of stmt.exportClause.elements) {
+        if (el.isTypeOnly) continue;
         const expName = el.name.text;
         const origName = el.propertyName?.text ?? expName;
         const id = `${relFile}::${expName}`;

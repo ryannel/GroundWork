@@ -8,7 +8,7 @@ import type {
   SurfaceRecord,
 } from "@groundwork/schema";
 import { resolvePackageRoot } from "./package-roots.js";
-import { extToTreeSitterLang, parseWithTreeSitter } from "./tree-sitter.js";
+import { MAX_AST_BYTES, extToTreeSitterLang, parseWithTreeSitter } from "./tree-sitter.js";
 import { apexCallGraphExtractor } from "./call-graph/extract-apex.js";
 import { csharpCallGraphExtractor } from "./call-graph/extract-csharp.js";
 import { goCallGraphExtractor } from "./call-graph/extract-go.js";
@@ -76,8 +76,10 @@ export function buildCallGraphEvidence(
 
     const tree = parseWithTreeSitter(ext, content);
     try {
-      if (extToTreeSitterLang(ext) && (!tree || tree.rootNode.hasError())) onPartialParse?.(pkgRoot, relFile);
       const res = extractor.extract({ relFile, content, pkgRoot, fileSet, surfaceIdx, tree });
+      if (extToTreeSitterLang(ext) && content.length <= MAX_AST_BYTES && (!tree || (tree.rootNode.hasError() && res.symbols.length === 0))) {
+        onPartialParse?.(pkgRoot, relFile);
+      }
       symbols.push(...res.symbols);
       rawEdges.push(...res.edges);
       wrappers.push(...res.wrappers);

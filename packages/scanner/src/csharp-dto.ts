@@ -449,6 +449,28 @@ function unwrapReturnType(rawReturnType: string): { typeName?: string; isCollect
   return { typeName: norm.baseTypeName ?? simple, isCollection: norm.isCollection };
 }
 
+const HTTP_STATUS_NAME_MAP: Readonly<Record<string, string>> = {
+  ok: "200",
+  created: "201",
+  accepted: "202",
+  nocontent: "204",
+  badrequest: "400",
+  unauthorized: "401",
+  forbidden: "403",
+  notfound: "404",
+  conflict: "409",
+  unprocessableentity: "422",
+  internalservererror: "500",
+};
+
+function parseCSharpStatusCode(raw: string): string | undefined {
+  const numM = raw.match(/(?:StatusCodes\.Status)?(\d{3})/);
+  if (numM?.[1]) return numM[1];
+  const enumM = raw.match(/HttpStatusCode\.([A-Za-z]+)/);
+  if (enumM?.[1]) return HTTP_STATUS_NAME_MAP[enumM[1].toLowerCase()];
+  return undefined;
+}
+
 const HTTP_STATUS_DESCRIPTIONS: Readonly<Record<string, string>> = {
   "200": "OK",
   "201": "Created",
@@ -485,11 +507,33 @@ export function extractAspNetActionContract(
   }
 
   let sigStartIdx = -1;
-  for (let j = attrLineIdx; j < Math.min(lines.length, attrLineIdx + 16); j++) {
+  let attrBracketDepth = 0;
+  let currentAttr = "";
+  for (let j = attrLineIdx; j < Math.min(lines.length, attrLineIdx + 35); j++) {
     const t = lines[j]!.trim();
     if (!t || t.startsWith("//") || t.startsWith("///")) continue;
+    if (attrBracketDepth > 0) {
+      currentAttr += " " + t;
+      for (const ch of t.replace(/"(?:\\.|[^"\\])*"/g, '""')) {
+        if (ch === "[") attrBracketDepth++;
+        else if (ch === "]") attrBracketDepth = Math.max(0, attrBracketDepth - 1);
+      }
+      if (attrBracketDepth === 0) {
+        attrBlockLines.push(currentAttr);
+        currentAttr = "";
+      }
+      continue;
+    }
     if (t.startsWith("[")) {
-      attrBlockLines.push(t);
+      currentAttr = t;
+      for (const ch of t.replace(/"(?:\\.|[^"\\])*"/g, '""')) {
+        if (ch === "[") attrBracketDepth++;
+        else if (ch === "]") attrBracketDepth = Math.max(0, attrBracketDepth - 1);
+      }
+      if (attrBracketDepth === 0) {
+        attrBlockLines.push(currentAttr);
+        currentAttr = "";
+      }
       continue;
     }
     sigStartIdx = j;
@@ -562,7 +606,7 @@ export function extractAspNetActionContract(
       const isRequired = hasRequiredAttr || (!norm.isNullable && !hasDefault);
       const desc = paramDocs.get(pName);
 
-      if (hasFromBody || (!hasFromQuery && !hasFromHeader && !hasFromRoute && isApiController && methodAllowsBody && !CS_NON_BODY_TYPES.has(simpleLower))) {
+      if (hasFromBody || (!hasFromQuery && !hasFromHeader && !hasFromRoute && methodAllowsBody && !CS_NON_BODY_TYPES.has(simpleLower) && (isApiController || Boolean(norm.baseTypeName)))) {
         if (!requestBody) {
           const dto = resolveDto(dtoIndex, norm.baseTypeName, usingNamespaces);
           requestBody = {
@@ -614,60 +658,74 @@ export function extractAspNetActionContract(
 
   for (const attr of attrBlockLines) {
     // [SwaggerResponse(200, "Success", typeof(CalculateCartResponse))]
-    // [SwaggerResponse(StatusCodes.Status200OK, "Success", typeof(Foo))]
-    const swM = attr.match(
-      /\[SwaggerResponse\s*\(\s*(?:StatusCodes\.Status)?(\d{3})[A-Za-z]*\s*(?:,\s*(?:Description\s*:\s*)?"([^"]*)")?\s*(?:,\s*(?:Type\s*:\s*)?typeof\s*\(\s*([^)]+?)\s*\))?/,
-    );
-    if (swM?.[1]) {
-      const status = swM[1];
-      const desc = swM[2]?.trim() || HTTP_STATUS_DESCRIPTIONS[status] || "Response";
-      const rawType = swM[3]?.trim();
-      const norm = rawType ? normalizeCSharpType(rawType) : undefined;
-      const dto = norm?.baseTypeName ? resolveDto(dtoIndex, norm.baseTypeName, usingNamespaces) : undefined;
-      responsesByStatus.set(status, {
-        status,
-        description: desc,
-        ...(rawType ? { content_type: "application/json" } : {}),
-        ...(norm?.baseTypeName ? { schema_name: norm.baseTypeName } : {}),
-        fields: dto ? [...dto.fields] : [],
-      });
-      continue;
+    // [SwaggerResponse(StatusCodes.Status200OK, type: typeof(bool))]
+    // [SwaggerResponse(HttpStatusCode.OK, typeof(UploadPricesResponse), Description = "Success")]
+    // [SwaggerResponse(200, Type = typeof(MyDto))]
+    const swCallM = attr.match(/\[SwaggerResponse\s*\(([\s\S]*)\)\s*\]/);
+    if (swCallM?.[1]) {
+      const inner = swCallM[1];
+      const status = parseCSharpStatusCode(inner);
+      if (status) {
+        const typeM = inner.match(/\btypeof\s*\(\s*([^)]+?)\s*\)/);
+        const descM =
+          inner.match(/\bDescription\s*(?:=|:)\s*"([^"]*)"/i) ??
+          inner.match(/(?:^|,)\s*"([^"]*)"/);
+        const desc = descM?.[1]?.trim() || HTTP_STATUS_DESCRIPTIONS[status] || "Response";
+        const rawType = typeM?.[1]?.trim();
+        const norm = rawType ? normalizeCSharpType(rawType) : undefined;
+        const schemaName = norm?.baseTypeName ?? (norm ? norm.display : undefined);
+        const dto = norm?.baseTypeName ? resolveDto(dtoIndex, norm.baseTypeName, usingNamespaces) : undefined;
+        responsesByStatus.set(status, {
+          status,
+          description: desc,
+          ...(rawType ? { content_type: "application/json" } : {}),
+          ...(schemaName ? { schema_name: schemaName } : {}),
+          fields: dto ? [...dto.fields] : [],
+        });
+        continue;
+      }
     }
 
     // [ProducesResponseType<CalculateCartResponse>(200)]
     const prGenM = attr.match(
-      /\[ProducesResponseType\s*<\s*([^>]+)\s*>\s*\(\s*(?:StatusCodes\.Status)?(\d{3})[A-Za-z]*/,
+      /\[ProducesResponseType\s*<\s*([^>]+)\s*>\s*\(([\s\S]*?)\)\s*\]/,
     );
     if (prGenM?.[1] && prGenM[2]) {
-      const status = prGenM[2];
-      const norm = normalizeCSharpType(prGenM[1].trim());
-      const dto = norm.baseTypeName ? resolveDto(dtoIndex, norm.baseTypeName, usingNamespaces) : undefined;
-      responsesByStatus.set(status, {
-        status,
-        description: HTTP_STATUS_DESCRIPTIONS[status] || "Response",
-        content_type: "application/json",
-        ...(norm.baseTypeName ? { schema_name: norm.baseTypeName } : {}),
-        fields: dto ? [...dto.fields] : [],
-      });
-      continue;
+      const status = parseCSharpStatusCode(prGenM[2]);
+      if (status) {
+        const norm = normalizeCSharpType(prGenM[1].trim());
+        const schemaName = norm.baseTypeName ?? norm.display;
+        const dto = norm.baseTypeName ? resolveDto(dtoIndex, norm.baseTypeName, usingNamespaces) : undefined;
+        responsesByStatus.set(status, {
+          status,
+          description: HTTP_STATUS_DESCRIPTIONS[status] || "Response",
+          content_type: "application/json",
+          ...(schemaName ? { schema_name: schemaName } : {}),
+          fields: dto ? [...dto.fields] : [],
+        });
+        continue;
+      }
     }
 
-    // [ProducesResponseType(typeof(CalculateCartResponse), 200)] or [ProducesResponseType(204)]
-    const prM = attr.match(
-      /\[ProducesResponseType\s*\(\s*(?:typeof\s*\(\s*([^)]+?)\s*\)\s*,\s*)?(?:StatusCodes\.Status)?(\d{3})[A-Za-z]*/,
-    );
-    if (prM?.[2]) {
-      const status = prM[2];
-      const rawType = prM[1]?.trim();
-      const norm = rawType ? normalizeCSharpType(rawType) : undefined;
-      const dto = norm?.baseTypeName ? resolveDto(dtoIndex, norm.baseTypeName, usingNamespaces) : undefined;
-      responsesByStatus.set(status, {
-        status,
-        description: HTTP_STATUS_DESCRIPTIONS[status] || "Response",
-        ...(rawType ? { content_type: "application/json" } : {}),
-        ...(norm?.baseTypeName ? { schema_name: norm.baseTypeName } : {}),
-        fields: dto ? [...dto.fields] : [],
-      });
+    // [ProducesResponseType(typeof(CalculateCartResponse), 200)] or [ProducesResponseType(StatusCodes.Status204NoContent)]
+    const prCallM = attr.match(/\[ProducesResponseType\s*\(([\s\S]*)\)\s*\]/);
+    if (prCallM?.[1]) {
+      const inner = prCallM[1];
+      const status = parseCSharpStatusCode(inner);
+      if (status) {
+        const typeM = inner.match(/\btypeof\s*\(\s*([^)]+?)\s*\)/);
+        const rawType = typeM?.[1]?.trim();
+        const norm = rawType ? normalizeCSharpType(rawType) : undefined;
+        const schemaName = norm?.baseTypeName ?? (norm ? norm.display : undefined);
+        const dto = norm?.baseTypeName ? resolveDto(dtoIndex, norm.baseTypeName, usingNamespaces) : undefined;
+        responsesByStatus.set(status, {
+          status,
+          description: HTTP_STATUS_DESCRIPTIONS[status] || "Response",
+          ...(rawType ? { content_type: "application/json" } : {}),
+          ...(schemaName ? { schema_name: schemaName } : {}),
+          fields: dto ? [...dto.fields] : [],
+        });
+      }
     }
   }
 

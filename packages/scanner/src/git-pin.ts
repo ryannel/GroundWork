@@ -64,6 +64,75 @@ export function resolveSubmodule(
   return best;
 }
 
+export class ArchivedRepositoryError extends Error {
+  readonly remote: string;
+  readonly repo_slug: string;
+
+  constructor(remote: string, repoSlug: string) {
+    super(
+      `Refusing to scan archived repository '${repoSlug}'. Archived repositories are not live and must not be part of the scan or service map.`,
+    );
+    this.name = "ArchivedRepositoryError";
+    this.remote = remote;
+    this.repo_slug = repoSlug;
+  }
+}
+
+const archivedRepoCache = new Map<string, boolean>();
+
+/**
+ * Extracts `owner/repo` from a GitHub remote URL or shorthand slug.
+ * Returns `undefined` for non-GitHub remotes or local paths.
+ */
+export function parseGitHubRepoSlug(remote: string | undefined): string | undefined {
+  if (!remote) return undefined;
+  const trimmed = remote.trim().replace(/\/+$/, "");
+  if (!trimmed) return undefined;
+
+  // Shorthand: owner/repo (no scheme, no colon, no leading dot/slash)
+  if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(trimmed) && !trimmed.startsWith(".")) {
+    return trimmed.replace(/\.git$/i, "");
+  }
+
+  // https://github.com/owner/repo(.git) or http://github.com/owner/repo(.git)
+  const httpsMatch = trimmed.match(/^https?:\/\/(?:[^/@]+@)?github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?$/i);
+  if (httpsMatch?.[1]) return httpsMatch[1];
+
+  // git@github.com:owner/repo(.git) or ssh://git@github.com/owner/repo(.git)
+  const sshMatch = trimmed.match(/^(?:ssh:\/\/)?git@github\.com[:/]([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?$/i);
+  if (sshMatch?.[1]) return sshMatch[1];
+
+  return undefined;
+}
+
+/**
+ * Checks whether a GitHub repository is archived via `gh api`.
+ * Fails open (`false`) when `gh` is unavailable, unauthenticated, offline, or the remote is not GitHub.
+ */
+export function isGitHubRepoArchived(remote: string | undefined): boolean {
+  const slug = parseGitHubRepoSlug(remote);
+  if (!slug) return false;
+  const cacheKey = slug.toLowerCase();
+  const cached = archivedRepoCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  try {
+    const out = execFileSync("gh", ["api", `repos/${slug}`, "--jq", ".archived"], {
+      encoding: "utf8",
+      timeout: 5_000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (out === "true" || out === "false") {
+      const archived = out === "true";
+      archivedRepoCache.set(cacheKey, archived);
+      return archived;
+    }
+  } catch {
+    // Fail open when offline, unauthenticated, or gh CLI is unavailable
+  }
+  return false;
+}
+
 export function readGitPin(repoDir: string): GitPinInfo {
   const absDir = path.resolve(repoDir);
   const repo_name = path.basename(absDir);

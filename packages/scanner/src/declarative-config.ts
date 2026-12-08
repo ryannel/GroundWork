@@ -15,6 +15,13 @@ const SERVICE_CONFIG_KEY_RX =
 export const NON_SERVICE_CONFIG_KEY_RX =
   /(?:schema|swagger|openapi|cors|origin|allowedorigin|redirect|callback|logout|authority|issuer|jwks|metadata|telemetry|otlp|otel|sentry|datadog|appinsights|instrumentation|logging|serilog|license|homepage|repository|docs|documentation|health|liveness|readiness|elastic_apm|apm_api)/i;
 
+function setConfigValue(out: Map<string, string>, key: string, str: string): void {
+  const k = key.toLowerCase();
+  const prev = out.get(k);
+  if (prev && !prev.includes("${") && str.includes("${")) return;
+  out.set(k, str);
+}
+
 function flattenObject(
   node: unknown,
   prefix: string,
@@ -26,7 +33,7 @@ function flattenObject(
     const key = prefix ? `${prefix}.${k}` : k;
     if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
       const str = String(v).trim();
-      if (str) out.set(key.toLowerCase(), str);
+      if (str) setConfigValue(out, key, str);
     } else if (v && typeof v === "object") {
       flattenObject(v, key, out);
     }
@@ -39,7 +46,7 @@ function parsePropertiesFlat(raw: string, out: Map<string, string>): void {
     if (!line || line.startsWith("#") || line.startsWith("!")) continue;
     const m = line.match(/^([^=:\s]+)\s*[=:]\s*(.+)$/);
     if (!m?.[1] || !m[2]) continue;
-    out.set(m[1].trim().toLowerCase(), m[2].trim());
+    setConfigValue(out, m[1].trim(), m[2].trim());
   }
 }
 
@@ -121,8 +128,19 @@ export function buildRepoConfigIndex(
       if (doc) flattenObject(doc, "", index);
     } else if (ext === ".yml" || ext === ".yaml") {
       try {
-        const doc = yaml.load(raw);
-        if (doc && typeof doc === "object") flattenObject(doc, "", index);
+        const docs: unknown[] = [];
+        yaml.loadAll(raw, (doc) => {
+          if (doc && typeof doc === "object") docs.push(doc);
+        });
+        // Load profile-gated documents first so base (unconditional) documents win on conflicts.
+        const isProfileDoc = (d: unknown): boolean => {
+          const spring = (d as Record<string, unknown>)?.spring as Record<string, unknown> | undefined;
+          const config = spring?.config as Record<string, unknown> | undefined;
+          const activate = config?.activate as Record<string, unknown> | undefined;
+          return Boolean(activate?.["on-profile"] ?? spring?.profiles);
+        };
+        const ordered = [...docs.filter(isProfileDoc), ...docs.filter((d) => !isProfileDoc(d))];
+        for (const doc of ordered) flattenObject(doc, "", index);
       } catch {
         // ignore invalid yaml
       }
@@ -131,7 +149,7 @@ export function buildRepoConfigIndex(
   return index;
 }
 
-/** Resolve channel names only when the package's base and profile files agree. */
+/** Resolve channel names only when the package's (or repo's) non-test config files agree. */
 export function resolveSpringChannels(
   repoDir: string, allFiles: readonly string[], packages: readonly PackageRoot[],
   observations: readonly SurfaceRecord[], issues: ScanIssue[],
@@ -139,32 +157,145 @@ export function resolveSpringChannels(
   const hasExpression = (s: SurfaceRecord) => s.extractor === "spring-kafka" &&
     typeof s.details?.channel === "string" && /[#$]\{/.test(s.details.channel);
   if (!observations.some(hasExpression)) return [...observations];
-  const settings = new Map<string, { base: boolean; values: Set<string> }>();
+
+  type ChannelSetting = { authoritative: boolean; values: Set<string> };
+  const pkgSettings = new Map<string, ChannelSetting>();
+  const repoSettings = new Map<string, ChannelSetting>();
+
+  const recordSetting = (
+    map: Map<string, ChannelSetting>,
+    id: string,
+    value: string,
+    authoritative: boolean,
+  ): void => {
+    const setting = map.get(id) ?? { authoritative: false, values: new Set<string>() };
+    setting.authoritative ||= authoritative;
+    setting.values.add(value);
+    map.set(id, setting);
+  };
+
   for (const file of allFiles) {
+    const rel = path.relative(repoDir, file).replace(/\\/g, "/");
+    if (TEST_DIR_RX.test(rel)) continue;
     const name = path.basename(file);
-    if (!/^application(?:-[\w-]+)?\.(?:ya?ml|properties)$/i.test(name)) continue;
-    const pkg = resolvePackageRoot(path.relative(repoDir, file), packages);
+    if (!/^(?:application|bootstrap)(?:-[\w-]+)?\.(?:ya?ml|properties)$/i.test(name)) continue;
+    if (/-(?:test[\w-]*|local[\w-]*|debug[\w-]*|example|sample|template)\b/i.test(name)) continue;
+    // Base application.*, application-prod*, or domain-specific profile files (e.g. application-interface.yaml)
+    // are authoritative; dev/qa/stg-only files cannot resolve a channel on their own.
+    const authoritative = !/-(?:dev|it|qa|stg|stage)\b/i.test(name);
+    const pkg = resolvePackageRoot(rel, packages);
     for (const [key, value] of buildRepoConfigIndex(repoDir, [file])) {
-      const id = pkg + ":" + key;
-      const setting = settings.get(id) ?? { base: false, values: new Set<string>() };
-      setting.base ||= /^application\./i.test(name);
-      setting.values.add(value);
-      settings.set(id, setting);
+      recordSetting(pkgSettings, `${pkg}:${key}`, value, authoritative);
+      recordSetting(repoSettings, key, value, authoritative);
     }
   }
+
+  const lookupSetting = (pkgRoot: string, prop: string): ChannelSetting | undefined => {
+    const key = prop.toLowerCase();
+    const direct = pkgSettings.get(`${pkgRoot}:${key}`) ?? repoSettings.get(key);
+    if (direct) return direct;
+    // Fallback: match suffixed variant keys in the same package (e.g. `integration.interfaces.int714-vcc1922.inbound-queue` for `integration.interfaces.int714.inbound-queue`)
+    const parts = key.split(".");
+    if (parts.length >= 2) {
+      const last = parts[parts.length - 1]!;
+      const prefix = parts.slice(0, -1).join(".");
+      const matches: ChannelSetting[] = [];
+      for (const [k, v] of pkgSettings) {
+        if (!k.startsWith(`${pkgRoot}:${prefix}-`) || !k.endsWith(`.${last}`)) continue;
+        matches.push(v);
+      }
+      if (matches.length === 1) return matches[0];
+    }
+    return undefined;
+  };
+
+  // Lazy lookup for Spring bean property SpEL expressions like `#{@searchConsumerProperties.requestQueue}`
+  const resolveBeanField = (beanName: string, fieldName: string): string | undefined => {
+    const className = beanName.charAt(0).toUpperCase() + beanName.slice(1);
+    const fieldRx = new RegExp(`\\b${fieldName}\\s*=\\s*["']([^"']+)["']`);
+    for (const f of allFiles) {
+      const base = path.basename(f);
+      if (base !== `${className}.java` && base !== `${className}.kt`) continue;
+      try {
+        const content = fs.readFileSync(f, "utf8");
+        const m = content.match(fieldRx);
+        if (m?.[1]) return m[1];
+      } catch {
+        // ignore unreadable file
+      }
+    }
+    return undefined;
+  };
+
   return observations.flatMap(s => {
     if (!hasExpression(s)) return [s];
     const expression = String(s.details?.channel);
-    const list = expression.match(/^#\{'(\$\{[^}]+\})'\.split\(','\)\}$/);
-    const property = (list?.[1] ?? expression).match(/^\$\{([\w.-]+)\}$/)?.[1];
-    const setting = property && !/secret|password|credential|token/i.test(property) ?
-      settings.get(s.package_root + ":" + property.toLowerCase()) : undefined;
-    if (setting?.base && setting.values.size === 1) {
-      const [value] = setting.values;
-      const channels = list ? value!.split(",").map(x => x.trim()) : [value!];
-      if (channels.every(c => /^[\w.-]+$/.test(c))) return channels.map(channel => ({
-        ...s, surface_id: `${s.kind}:${channel}`, details: { ...s.details, channel, expression },
-      }));
+    const splitMatch = expression.match(/^#\{'(\$\{[^}]+\})'\.split\(','\)\}$/);
+    const spelWrapped = expression.match(/^#\{'(\$\{[^}]+\})'\}$/);
+    const beanSpelMatch = expression.match(/^#\{@([A-Za-z_][A-Za-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_]*)\}$/);
+    const inner = splitMatch?.[1] ?? spelWrapped?.[1] ?? expression;
+    const propMatch = inner.match(/^\$\{([\w.-]+)(?::([^}]*))?\}$/);
+    const property = propMatch?.[1];
+    const fallbackDefault = propMatch?.[2]?.trim();
+    const setting = property && !/secret|password|credential|token/i.test(property)
+      ? lookupSetting(s.package_root, property)
+      : undefined;
+
+    let resolvedValue: string | undefined;
+    const pickSingleValue = (st: ChannelSetting | undefined): string | undefined => {
+      if (!st?.authoritative) return undefined;
+      if (st.values.size === 1) return [...st.values][0];
+      const concrete = [...st.values].filter((v) => !/[#$]\{/.test(v));
+      return concrete.length === 1 ? concrete[0] : undefined;
+    };
+    if (beanSpelMatch?.[1] && beanSpelMatch[2]) {
+      resolvedValue = resolveBeanField(beanSpelMatch[1], beanSpelMatch[2]);
+    } else if (pickSingleValue(setting)) {
+      resolvedValue = pickSingleValue(setting);
+      // Resolve one hop of nested `${other.key:default}` inside the config value
+      const nested = resolvedValue?.match(/^\$\{([\w.-]+)(?::([^}]*))?\}$/);
+      if (nested?.[1]) {
+        const nestedSetting = lookupSetting(s.package_root, nested[1]);
+        const nestedVal = pickSingleValue(nestedSetting);
+        if (nestedVal) {
+          resolvedValue = nestedVal;
+        } else if (nested[2]?.trim()) {
+          resolvedValue = nested[2].trim();
+        } else {
+          resolvedValue = undefined;
+        }
+      }
+    } else if (!setting && fallbackDefault && !/[#$]\{/.test(fallbackDefault)) {
+      resolvedValue = fallbackDefault;
+    }
+
+    if (resolvedValue) {
+      const channels = splitMatch ? resolvedValue.split(",").map(x => x.trim()).filter(Boolean) : [resolvedValue.trim()];
+      const normalizeChannel = (c: string): { channel: string; parameterized: boolean } | undefined => {
+        if (/^[\w.-]+$/.test(c)) return { channel: c, parameterized: false };
+        // Environment-parameterized template with concrete literal segments (e.g. "orders.${ENV}.events")
+        if (/^(?:[\w.-]*\$\{[\w.-]+(?::[^}]*)?\}[\w.-]*)+$/.test(c)) {
+          const literalOnly = c.replace(/\$\{[^}]+\}/g, "").replace(/[._-]+/g, "");
+          if (literalOnly.length >= 4) {
+            return {
+              channel: c.replace(/\$\{([\w.-]+)(?::[^}]*)?\}/g, "{$1}"),
+              parameterized: true,
+            };
+          }
+        }
+        return undefined;
+      };
+      const normalized = channels.map(normalizeChannel);
+      if (normalized.length > 0 && normalized.every((n): n is { channel: string; parameterized: boolean } => Boolean(n))) {
+        return normalized.map(({ channel, parameterized }) => ({
+          ...s,
+          surface_id: `${s.kind}:${channel}`,
+          details: { ...s.details, channel, expression, ...(parameterized ? { parameterized: true } : {}) },
+        }));
+      }
+    }
+    if (/(?:^|\/)test-[^/]+(?:\/|$)/i.test(s.package_root) || /(?:^|\/)test-[^/]+(?:\/|$)/i.test(s.file)) {
+      return [];
     }
     issues.push({ code: "unresolved_message_channel", package_root: s.package_root, file: s.file, line: s.lines?.[0],
       message: `Unresolved channel expression at line ${s.lines?.[0]}: ${expression}` });
@@ -216,30 +347,104 @@ export function enrichSurfacesWithConfig(
     }
   }
 
+  // Pre-collect config-backed HTTP base URLs per package_root and by config key leaf
+  // so relative-path HTTP calls or interpolated `{BaseUrl}/v1/...` targets can be resolved deterministically.
+  const configUrlByLeaf = new Map<string, Set<string>>();
+  for (const [k, v] of configIndex.entries()) {
+    if (!/^https?:\/\//i.test(v)) continue;
+    if (NON_SERVICE_CONFIG_KEY_RX.test(k)) continue;
+    try {
+      const u = new URL(v);
+      if (IGNORED_URL_HOST_RX.test(u.hostname)) continue;
+    } catch {
+      continue;
+    }
+    const leaf = k.split(".").pop()!;
+    const set = configUrlByLeaf.get(leaf) ?? new Set<string>();
+    set.add(v);
+    configUrlByLeaf.set(leaf, set);
+  }
+
+  const CONFIG_URL_EXTRACTORS = new Set([
+    "config-service-url",
+    "dotnet-appsettings-http-client",
+    "appsettings-http-client",
+    "spring-config-http-client",
+  ]);
+  const pkgConfigHosts = new Map<string, Set<string>>();
+  const pkgConfigEntries = new Map<string, Array<{ key: string; host: string }>>();
+  for (const s of surfaces) {
+    if (s.kind !== "outbound_call" || !CONFIG_URL_EXTRACTORS.has(s.extractor)) continue;
+    const host = typeof s.details?.host === "string" ? s.details.host : undefined;
+    if (!host || IGNORED_URL_HOST_RX.test(host.split(":")[0]!)) continue;
+    const hSet = pkgConfigHosts.get(s.package_root) ?? new Set<string>();
+    hSet.add(host);
+    pkgConfigHosts.set(s.package_root, hSet);
+    const cfgKey = String(s.details?.config_key ?? s.details?.section ?? s.symbol ?? "").toLowerCase();
+    if (cfgKey) {
+      const list = pkgConfigEntries.get(s.package_root) ?? [];
+      list.push({ key: cfgKey, host });
+      pkgConfigEntries.set(s.package_root, list);
+    }
+  }
+
+  const lookupConfigUrl = (rawKey: string): string | undefined => {
+    const key = rawKey.toLowerCase().replace(/:/g, ".");
+    const direct =
+      configIndex.get(key) ??
+      configIndex.get(key.replace(/_/g, ".")) ??
+      configIndex.get(`values.${key}`);
+    if (direct && /^https?:\/\//i.test(direct)) return direct;
+    const leaf = key.split(".").pop()!;
+    const byLeaf = configUrlByLeaf.get(leaf);
+    if (byLeaf && byLeaf.size === 1) return [...byLeaf][0];
+    return undefined;
+  };
+
   return surfaces.map((s) => {
     if (s.kind === "outbound_call") {
       const details = { ...(s.details ?? {}) };
       const rawTarget = typeof details.target === "string" ? details.target : undefined;
-      if (rawTarget && rawTarget.includes("${")) {
+      if (rawTarget && (rawTarget.includes("${") || rawTarget.includes("{") || rawTarget.includes("%"))) {
         let changed = false;
-        const resolvedTarget = rawTarget.replace(
-          /\$\{(?:process\.env\.|import\.meta\.env\.|env\.|config\.)?([A-Za-z0-9_.-]+)\}/g,
-          (full, rawKey: string) => {
-            const key = rawKey.toLowerCase();
-            const val = configIndex.get(key) ?? configIndex.get(key.replace(/_/g, "."));
-            if (val && /^https?:\/\//i.test(val)) {
+        const resolvedTarget = rawTarget
+          .replace(
+            /\$\{(?:process\.env\.|import\.meta\.env\.|env\.|config\.)?([A-Za-z0-9_.:-]+)\}/g,
+            (full, rawKey: string) => {
+              const val = lookupConfigUrl(rawKey);
+              if (val) {
+                changed = true;
+                return val.replace(/\/+$/, "");
+              }
+              return full;
+            },
+          )
+          .replace(
+            /(?<!\$)\{(?:this\.|_options\.|options\.|config\.|_config\.)?([A-Za-z0-9_.:-]+)\}/g,
+            (full, rawKey: string) => {
+              const val = lookupConfigUrl(rawKey);
+              if (val) {
+                changed = true;
+                return val.replace(/\/+$/, "");
+              }
+              return full;
+            },
+          )
+          .replace(/%([A-Za-z0-9_.:-]+)%/g, (full, rawKey: string) => {
+            const val = lookupConfigUrl(rawKey);
+            if (val) {
               changed = true;
               return val.replace(/\/+$/, "");
             }
             return full;
-          },
-        );
+          });
         if (changed && /^https?:\/\//i.test(resolvedTarget)) {
           try {
-            const parsed = new URL(resolvedTarget.replace(/\$\{[^}]+\}/g, "param"));
+            const parsed = new URL(resolvedTarget.replace(/\$\{[^}]+\}|\{[^}]+\}/g, "param"));
             if (!IGNORED_URL_HOST_RX.test(parsed.hostname)) {
               details.target = resolvedTarget;
               details.host = parsed.host;
+              details.resolved_via_config = true;
               if (!details.path && parsed.pathname && parsed.pathname !== "/") {
                 details.path = parsed.pathname;
               }
@@ -249,6 +454,40 @@ export function enrichSurfacesWithConfig(
           } catch {
             // ignore malformed resolved URL
           }
+        }
+      }
+
+      // Link relative-path source HTTP calls (no host) to an unambiguous package config host
+      // (either a unique file-stem match in config keys, or the sole configured service host in the package).
+      if (
+        s.denominator === "source_heuristic" &&
+        !details.host &&
+        typeof details.path === "string" &&
+        details.path.startsWith("/")
+      ) {
+        const fileStem = path
+          .basename(s.file, path.extname(s.file))
+          .toLowerCase()
+          .replace(/(?:client|service|api|adapter|gateway|http|proxy|controller|handler|helper)$/g, "")
+          .replace(/[^a-z0-9]/g, "");
+        let matchedHost: string | undefined;
+        const candidateEntries = pkgConfigEntries.get(s.package_root) ?? pkgConfigEntries.get(".") ?? [];
+        if (fileStem.length >= 3) {
+          const stemMatches = new Set(
+            candidateEntries
+              .filter((e) => e.key.replace(/[^a-z0-9]/g, "").includes(fileStem))
+              .map((e) => e.host),
+          );
+          if (stemMatches.size === 1) matchedHost = [...stemMatches][0];
+        }
+        if (!matchedHost) {
+          const allPkgHosts = pkgConfigHosts.get(s.package_root) ?? pkgConfigHosts.get(".");
+          if (allPkgHosts && allPkgHosts.size === 1) matchedHost = [...allPkgHosts][0];
+        }
+        if (matchedHost) {
+          details.host = matchedHost;
+          details.resolved_via_config = true;
+          return { ...s, details };
         }
       }
       return s;

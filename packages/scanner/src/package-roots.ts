@@ -114,18 +114,23 @@ function parseGoMod(filePath: string, relManifest: string): {
   name: string;
   frameworks: FrameworkDetection[];
   keyDeps: string[];
+  declaredDeps: string[];
 } {
   const content = fs.readFileSync(filePath, "utf8");
   const modMatch = content.match(/^module\s+(\S+)/m);
   const name = modMatch?.[1] ?? path.basename(path.dirname(filePath));
   const frameworks: FrameworkDetection[] = [];
   const keyDeps: string[] = [];
+  const declaredDeps: string[] = [];
 
   const depRegex = /^\s*(?:require\s+)?([a-zA-Z0-9._\-/]+)\s+(v[0-9][^\s]*)/gm;
   let match: RegExpExecArray | null;
   while ((match = depRegex.exec(content)) !== null) {
     const dep = match[1]!;
     const ver = match[2]!;
+    if (!/^(?:golang\.org|google\.golang\.org|gopkg\.in|go\.uber\.org|go\.opentelemetry\.io)\//i.test(dep)) {
+      declaredDeps.push(dep);
+    }
     if (dep.includes("danielgtaylor/huma")) {
       frameworks.push({ name: "go-huma", version: ver, facet: "interfaces", support: "supported", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
@@ -201,7 +206,7 @@ function parseGoMod(filePath: string, relManifest: string): {
   frameworks.push({ name: "net/http", facet: "interfaces", support: "partial", source: relManifest });
   frameworks.push({ name: "net/http-client", facet: "outbound_calls", support: "partial", source: relManifest });
 
-  return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort() };
+  return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort(), declaredDeps: [...new Set(declaredDeps)].sort() };
 }
 
 function parsePythonDeps(content: string, relManifest: string): {
@@ -285,16 +290,21 @@ function parsePackageJson(filePath: string, relManifest: string): {
   language: "typescript" | "javascript";
   frameworks: FrameworkDetection[];
   keyDeps: string[];
+  declaredDeps: string[];
 } {
   const raw = JSON.parse(fs.readFileSync(filePath, "utf8")) as {
     name?: string;
     dependencies?: Record<string, string>;
     devDependencies?: Record<string, string>;
+    peerDependencies?: Record<string, string>;
   };
   const allDeps: Record<string, string> = {
     ...(raw.dependencies ?? {}),
     ...(raw.devDependencies ?? {}),
   };
+  const runtimeDeps = Object.keys({ ...(raw.dependencies ?? {}), ...(raw.peerDependencies ?? {}) }).filter(
+    (d) => !d.startsWith("@types/"),
+  );
   const name = raw.name ?? path.basename(path.dirname(filePath));
   const pkgDir = path.dirname(filePath);
   const hasTsConfig = fs.existsSync(path.join(pkgDir, "tsconfig.json"));
@@ -351,7 +361,7 @@ function parsePackageJson(filePath: string, relManifest: string): {
     frameworks.push({ name: "browser-fetch-ws", facet: "outbound_calls", support: "partial", source: relManifest });
   }
 
-  return { name, language, frameworks, keyDeps: [...new Set(keyDeps)].sort() };
+  return { name, language, frameworks, keyDeps: [...new Set(keyDeps)].sort(), declaredDeps: [...new Set(runtimeDeps)].sort() };
 }
 
 function parseCargoToml(filePath: string, relManifest: string): {
@@ -427,6 +437,7 @@ function parseJavaManifest(filePath: string, relManifest: string): {
   name: string;
   frameworks: FrameworkDetection[];
   keyDeps: string[];
+  declaredDeps: string[];
 } {
   const content = fs.readFileSync(filePath, "utf8");
   const lower = content.toLowerCase();
@@ -438,6 +449,28 @@ function parseJavaManifest(filePath: string, relManifest: string): {
   const name = artifactMatch?.[1] ?? path.basename(path.dirname(filePath));
   const frameworks: FrameworkDetection[] = [];
   const keyDeps: string[] = [];
+  const declaredDeps: string[] = [];
+  if (base === "pom.xml") {
+    const depRx = /<dependency>\s*<groupId>([^<]+)<\/groupId>\s*<artifactId>([^<]+)<\/artifactId>/gi;
+    let dm: RegExpExecArray | null;
+    while ((dm = depRx.exec(content)) !== null) {
+      const gid = dm[1]!.trim();
+      const aid = dm[2]!.trim();
+      if (!/^(?:org\.springframework|org\.apache|org\.junit|org\.mockito|org\.slf4j|ch\.qos|com\.fasterxml|io\.micrometer|io\.opentelemetry|jakarta\.|javax\.|org\.projectlombok)/i.test(gid)) {
+        declaredDeps.push(aid);
+      }
+    }
+  } else {
+    const gRx = /(?:implementation|api|compileOnly)\s*\(?["']([^"':]+):([^"':]+)(?::[^"']*)?["']\)?/gi;
+    let gm: RegExpExecArray | null;
+    while ((gm = gRx.exec(content)) !== null) {
+      const gid = gm[1]!.trim();
+      const aid = gm[2]!.trim();
+      if (!/^(?:org\.springframework|org\.apache|org\.junit|org\.mockito|org\.slf4j|ch\.qos|com\.fasterxml|io\.micrometer|io\.opentelemetry|jakarta\.|javax\.|org\.projectlombok)/i.test(gid)) {
+        declaredDeps.push(aid);
+      }
+    }
+  }
 
   const check = (needle: string, fwName: string, facet: FacetName, support: ExtractorSupport) => {
     if (lower.includes(needle)) {
@@ -479,7 +512,7 @@ function parseJavaManifest(filePath: string, relManifest: string): {
   check("spring-boot-starter-amqp", "spring-amqp", "messages_published", "partial");
   check("spring-boot-starter-amqp", "spring-amqp", "messages_consumed", "partial");
 
-  return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort() };
+  return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort(), declaredDeps: [...new Set(declaredDeps)].sort() };
 }
 
 function loadCentralPackageVersions(startDir: string): Map<string, string> {
@@ -521,6 +554,7 @@ function parseCsproj(
   name: string;
   frameworks: FrameworkDetection[];
   keyDeps: string[];
+  declaredDeps: string[];
 } {
   const content = fs.readFileSync(filePath, "utf8");
   const lower = content.toLowerCase();
@@ -528,6 +562,7 @@ function parseCsproj(
   const name = asmMatch?.[1] ?? path.basename(filePath, ".csproj");
   const frameworks: FrameworkDetection[] = [];
   const keyDeps: string[] = [];
+  const declaredDeps: string[] = [];
   const pkgDir = path.dirname(filePath);
   const centralVersions = loadCentralPackageVersions(pkgDir);
 
@@ -561,6 +596,9 @@ function parseCsproj(
     const body = m[2] ?? "";
     const pkg = attrs.match(/\bInclude\s*=\s*["']([^"']+)["']/i)?.[1];
     if (!pkg) continue;
+    if (!/^(?:System\.|Microsoft\.|Azure\.|Newtonsoft\.|xunit|NUnit|Moq|coverlet\.|StyleCop\.|SonarAnalyzer\.|Swashbuckle\.|Serilog|AutoMapper|FluentValidation|MediatR|Polly|HotChocolate|GraphQL|Grpc\.|Google\.|Amazon\.)/i.test(pkg)) {
+      declaredDeps.push(pkg);
+    }
     const ver =
       attrs.match(/\bVersion\s*=\s*["']([^"']+)["']/i)?.[1] ??
       body.match(/<Version>([^<]+)<\/Version>/i)?.[1]?.trim() ??
@@ -654,7 +692,7 @@ function parseCsproj(
   // System.Net.Http.HttpClient is built into .NET BCL
   frameworks.push({ name: "dotnet-httpclient", facet: "outbound_calls", support: "supported", source: relManifest });
 
-  return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort() };
+  return { name, frameworks, keyDeps: [...new Set(keyDeps)].sort(), declaredDeps: [...new Set(declaredDeps)].sort() };
 }
 
 function parseCmakeLists(filePath: string, relManifest: string): {
@@ -890,6 +928,7 @@ export function detectPackageRoots(
         frameworks: parsed.frameworks,
         capabilities: caps,
         key_dependencies: parsed.keyDeps,
+        ...(parsed.declaredDeps.length > 0 ? { declared_dependencies: parsed.declaredDeps } : {}),
       };
     } else if (base === "pyproject.toml" || isRequirements) {
       seenDirs.add(relDir);
@@ -924,6 +963,7 @@ export function detectPackageRoots(
         frameworks: parsed.frameworks,
         capabilities: caps,
         key_dependencies: parsed.keyDeps,
+        ...(parsed.declaredDeps.length > 0 ? { declared_dependencies: parsed.declaredDeps } : {}),
       };
     } else if (isCsproj) {
       seenDirs.add(relDir);
@@ -941,6 +981,7 @@ export function detectPackageRoots(
         frameworks: parsed.frameworks,
         capabilities: caps,
         key_dependencies: parsed.keyDeps,
+        ...(parsed.declaredDeps.length > 0 ? { declared_dependencies: parsed.declaredDeps } : {}),
       };
     } else if (isSfdx) {
       seenDirs.add(relDir);
@@ -999,6 +1040,7 @@ export function detectPackageRoots(
         frameworks: parsed.frameworks,
         capabilities: caps,
         key_dependencies: parsed.keyDeps,
+        ...(parsed.declaredDeps.length > 0 ? { declared_dependencies: parsed.declaredDeps } : {}),
       };
     }
 

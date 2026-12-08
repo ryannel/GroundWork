@@ -1,3 +1,4 @@
+import path from "node:path";
 import type {
   CallGraphEdge,
   CallGraphEvidence,
@@ -66,6 +67,7 @@ export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildRe
   // Build symbol lookup indexes for cross-file & DI resolution
   const symById = new Map<string, CallGraphSymbol>();
   const symsByFileAndName = new Map<string, CallGraphSymbol[]>();
+  const symsByDirAndName = new Map<string, CallGraphSymbol[]>();
   const methodsByClassAndName = new Map<string, CallGraphSymbol[]>();
   const implClassesByInterface = new Map<string, string[]>();
   const exportedByName = new Map<string, CallGraphSymbol[]>();
@@ -76,6 +78,11 @@ export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildRe
     const arr = symsByFileAndName.get(fnKey) ?? [];
     arr.push(sym);
     symsByFileAndName.set(fnKey, arr);
+
+    const dirKey = `${path.posix.dirname(sym.file)}|${sym.name}`;
+    const dArr = symsByDirAndName.get(dirKey) ?? [];
+    dArr.push(sym);
+    symsByDirAndName.set(dirKey, dArr);
 
     if (sym.kind === "method" && sym.parent_class) {
       const cmKey = `${sym.parent_class}|${sym.name}`;
@@ -114,6 +121,14 @@ export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildRe
     if (parts.length === 1) {
       const local = symsByFileAndName.get(`${edge.file}|${methodPart}`)?.find((s) => s.id !== edge.from_symbol);
       if (local) return { ...edge, to_symbol: local.id, resolved_via: "direct" as const };
+
+      // Same-directory package function call (Go packages span multiple files in one directory)
+      if (edge.file.endsWith(".go")) {
+        const samePkg = symsByDirAndName
+          .get(`${path.posix.dirname(edge.file)}|${methodPart}`)
+          ?.find((s) => s.id !== edge.from_symbol && s.kind === "function");
+        if (samePkg) return { ...edge, to_symbol: samePkg.id, resolved_via: "direct" as const };
+      }
 
       // Same-class implicit this.Method() in C# / Java / Apex
       if (fromSym?.parent_class) {
@@ -173,11 +188,17 @@ export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildRe
         return { ...edge, to_symbol: directClassMethod.id, resolved_via: "member" as const };
       }
 
-      // Imported class/object/module method (e.g. `apiClient.get(...)` or `service.create_order(...)`)
+      // Imported class/object/module method (e.g. `apiClient.get(...)`, `service.create_order(...)`, Go `config.GetDb(...)`)
       const imp = importsByFile.get(edge.file)?.named.get(receiverPart);
       if (imp) {
-        const target = symsByFileAndName.get(`${imp.fromFile}|${methodPart}`)?.[0];
-        if (target) return { ...edge, to_symbol: target.id, resolved_via: "import" as const };
+        if (imp.fromFile.endsWith("/*")) {
+          const pkgDir = imp.fromFile.slice(0, -2);
+          const dirTarget = pickBestCandidate(symsByDirAndName.get(`${pkgDir}|${methodPart}`), fromSym);
+          if (dirTarget) return { ...edge, to_symbol: dirTarget.id, resolved_via: "import" as const };
+        } else {
+          const target = symsByFileAndName.get(`${imp.fromFile}|${methodPart}`)?.[0];
+          if (target) return { ...edge, to_symbol: target.id, resolved_via: "import" as const };
+        }
       }
     }
 
@@ -252,7 +273,15 @@ export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildRe
     edgeByFromLineName.set(`${e.from_symbol}|${e.line}|${e.to_name}`, e);
   }
 
-  const enrichAndPrune = (symId: string, file: string, nodes: readonly CallGraphLogicNode[]): CallGraphLogicNode[] => {
+  const NON_DOMAIN_DI_TYPE_RX = /^(?:I?Logger(?:Factory)?|I?Mapper|IOptions|IOptionsSnapshot|IOptionsMonitor|IConfiguration|IHostEnvironment|IWebHostEnvironment|IHttpContextAccessor|ICorrelationContextAccessor|IServiceProvider|IMediator|TimeProvider|IClock|IDateTime)$/i;
+  const ASYNC_JOB_CALL_RX = /^(?:Database\.executeBatch|System\.enqueueJob|System\.schedule|EventBus\.publish)$/i;
+
+  const enrichAndPrune = (
+    symId: string,
+    file: string,
+    diFields: Readonly<Record<string, string>> | undefined,
+    nodes: readonly CallGraphLogicNode[],
+  ): CallGraphLogicNode[] => {
     const out: CallGraphLogicNode[] = [];
     for (const n of nodes) {
       if (n.kind === "call" && n.target) {
@@ -269,14 +298,31 @@ export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildRe
         const resolved = edgeByFromLineName.get(`${symId}|${n.line}|${n.target}`);
         if (resolved?.to_symbol) {
           out.push({ ...n, target: resolved.to_symbol });
+          continue;
+        }
+        // Preserve calls on domain DI fields (e.g. generic base-interface methods like _preOrderService.GetAllNoTracking)
+        // and Salesforce async job invocations (Database.executeBatch, System.enqueueJob) when no in-repo target symbol exists.
+        if (ASYNC_JOB_CALL_RX.test(n.target)) {
+          out.push(n);
+          continue;
+        }
+        if (diFields) {
+          const dotIdx = n.target.indexOf(".");
+          if (dotIdx > 0) {
+            const recv = n.target.slice(0, dotIdx);
+            const diType = diFields[recv];
+            if (diType && !NON_DOMAIN_DI_TYPE_RX.test(diType)) {
+              out.push(n);
+            }
+          }
         }
         continue;
       }
 
       if (n.kind === "if" || n.kind === "try" || n.kind === "each" || n.kind === "transaction") {
-        const thenNodes = n.then ? enrichAndPrune(symId, file, n.then) : [];
-        const elseNodes = n.else ? enrichAndPrune(symId, file, n.else) : [];
-        const finNodes = n.finally ? enrichAndPrune(symId, file, n.finally) : [];
+        const thenNodes = n.then ? enrichAndPrune(symId, file, diFields, n.then) : [];
+        const elseNodes = n.else ? enrichAndPrune(symId, file, diFields, n.else) : [];
+        const finNodes = n.finally ? enrichAndPrune(symId, file, diFields, n.finally) : [];
         if (thenNodes.length > 0 || elseNodes.length > 0 || finNodes.length > 0 || n.kind === "transaction") {
           out.push({
             ...n,
@@ -289,7 +335,7 @@ export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildRe
       }
 
       if (n.kind === "parallel" && n.lanes) {
-        const lanes = n.lanes.map((lane) => enrichAndPrune(symId, file, lane)).filter((l) => l.length > 0);
+        const lanes = n.lanes.map((lane) => enrichAndPrune(symId, file, diFields, lane)).filter((l) => l.length > 0);
         if (lanes.length > 0) out.push({ ...n, lanes });
         continue;
       }
@@ -303,7 +349,7 @@ export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildRe
   for (const [symId, nodes] of Object.entries(logicBySymbol)) {
     const sym = symById.get(symId);
     if (!sym) continue;
-    const cleaned = enrichAndPrune(symId, sym.file, nodes);
+    const cleaned = enrichAndPrune(symId, sym.file, sym.di_fields, nodes);
     if (cleaned.length > 0) prunedLogic[symId] = cleaned;
   }
 

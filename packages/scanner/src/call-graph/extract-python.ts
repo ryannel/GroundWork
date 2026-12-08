@@ -70,7 +70,12 @@ function findPythonBlockEnd(lines: readonly string[], defLineIdx: number, baseIn
   return lastNonEmpty;
 }
 
-function resolvePythonImport(fromFile: string, modulePath: string, fileSet: ReadonlySet<string>): string | undefined {
+function resolvePythonImport(
+  fromFile: string,
+  modulePath: string,
+  fileSet: ReadonlySet<string>,
+  pkgRoot?: string,
+): string | undefined {
   const dotsMatch = modulePath.match(/^(\.+)(.*)$/);
   let baseDir = path.posix.dirname(fromFile);
   let mod = modulePath;
@@ -84,9 +89,34 @@ function resolvePythonImport(fromFile: string, modulePath: string, fileSet: Read
   if (dotsMatch) {
     const joined = path.posix.normalize(path.posix.join(baseDir, ...relParts));
     candidates.push(`${joined}.py`, `${joined}/__init__.py`);
-  } else {
+  } else if (relParts.length > 0) {
     const joined = relParts.join("/");
-    candidates.push(`${joined}.py`, `src/${joined}.py`, `app/${joined}.py`, `${joined}/__init__.py`);
+    // 1. Walk up ancestor directories of fromFile (handles monorepo layouts like services/api/src/amsoh/...)
+    let dir = path.posix.dirname(fromFile);
+    while (dir && dir !== ".") {
+      candidates.push(`${dir}/${joined}.py`, `${dir}/${joined}/__init__.py`);
+      const parent = path.posix.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    // 2. Package root relative (e.g. services/api/src/<mod>.py)
+    if (pkgRoot && pkgRoot !== ".") {
+      candidates.push(
+        `${pkgRoot}/${joined}.py`,
+        `${pkgRoot}/src/${joined}.py`,
+        `${pkgRoot}/app/${joined}.py`,
+        `${pkgRoot}/${joined}/__init__.py`,
+        `${pkgRoot}/src/${joined}/__init__.py`,
+      );
+    }
+    // 3. Repo root relative
+    candidates.push(
+      `${joined}.py`,
+      `src/${joined}.py`,
+      `app/${joined}.py`,
+      `${joined}/__init__.py`,
+      `src/${joined}/__init__.py`,
+    );
   }
   for (const c of candidates) {
     if (fileSet.has(c)) return c;
@@ -274,16 +304,29 @@ function extractPythonFile(
     const trimmed = line.trim();
     const mFrom = trimmed.match(/^from\s+([.a-zA-Z0-9_]+)\s+import\s+(.+)$/);
     if (mFrom) {
-      const targetFile = resolvePythonImport(relFile, mFrom[1]!, fileSet);
-      if (targetFile) {
-        for (const spec of mFrom[2]!.split(",")) {
-          const parts = spec.trim().split(/\s+as\s+/);
-          const orig = parts[0]?.trim();
-          const local = (parts[1] ?? orig)?.trim();
-          if (orig && local) {
-            imports.named.set(local, { fromFile: targetFile, importedName: orig });
-          }
+      const modText = mFrom[1]!;
+      const targetFile = resolvePythonImport(relFile, modText, fileSet, pkgRoot);
+      for (const spec of mFrom[2]!.split(",")) {
+        const parts = spec.trim().split(/\s+as\s+/);
+        const orig = parts[0]?.trim();
+        const local = (parts[1] ?? orig)?.trim();
+        if (!orig || !local) continue;
+        const subMod = modText.endsWith(".") ? `${modText}${orig}` : `${modText}.${orig}`;
+        const subFile = resolvePythonImport(relFile, subMod, fileSet, pkgRoot);
+        if (subFile) {
+          imports.named.set(local, { fromFile: subFile, importedName: "*" });
+        } else if (targetFile) {
+          imports.named.set(local, { fromFile: targetFile, importedName: orig });
         }
+      }
+      continue;
+    }
+    const mImp = trimmed.match(/^import\s+([a-zA-Z0-9_.]+)(?:\s+as\s+([a-zA-Z0-9_]+))?$/);
+    if (mImp?.[1]) {
+      const targetFile = resolvePythonImport(relFile, mImp[1], fileSet, pkgRoot);
+      if (targetFile) {
+        const alias = mImp[2] ?? mImp[1].split(".").pop()!;
+        imports.named.set(alias, { fromFile: targetFile, importedName: "*" });
       }
     }
   }
@@ -597,24 +640,49 @@ function extractPythonFromTree(
   const logic: Record<string, CallGraphLogicNode[]> = {};
   const imports: FileImports = { named: new Map() };
 
-  // Pass A: collect single-line and multi-line `from ... import (...)`
+  // Pass A: collect single-line and multi-line `from ... import (...)` and `import ...`
   for (const top of tree.rootNode.namedChildren) {
     if (top.type === "import_from_statement") {
       const modNode = top.childForFieldName("module_name") ?? top.namedChildren[0];
       const modText = modNode?.text;
       if (!modText) continue;
-      const targetFile = resolvePythonImport(relFile, modText, fileSet);
-      if (!targetFile) continue;
+      const targetFile = resolvePythonImport(relFile, modText, fileSet, pkgRoot);
       for (let i = 1; i < top.namedChildCount; i++) {
         const spec = top.namedChild(i);
         if (!spec || spec === modNode) continue;
+        let orig: string | undefined;
+        let alias: string | undefined;
         if (spec.type === "aliased_import") {
-          const orig = spec.childForFieldName("name")?.text;
-          const alias = spec.childForFieldName("alias")?.text ?? orig;
-          if (orig && alias) imports.named.set(alias, { fromFile: targetFile, importedName: orig });
+          orig = spec.childForFieldName("name")?.text;
+          alias = spec.childForFieldName("alias")?.text ?? orig;
         } else if (spec.type === "dotted_name" || spec.type === "identifier") {
-          const orig = spec.text;
-          imports.named.set(orig, { fromFile: targetFile, importedName: orig });
+          orig = spec.text;
+          alias = orig;
+        }
+        if (!orig || !alias) continue;
+        const subMod = modText.endsWith(".") ? `${modText}${orig}` : `${modText}.${orig}`;
+        const subFile = resolvePythonImport(relFile, subMod, fileSet, pkgRoot);
+        if (subFile) {
+          imports.named.set(alias, { fromFile: subFile, importedName: "*" });
+        } else if (targetFile) {
+          imports.named.set(alias, { fromFile: targetFile, importedName: orig });
+        }
+      }
+    } else if (top.type === "import_statement") {
+      for (const spec of top.namedChildren) {
+        let modName: string | undefined;
+        let alias: string | undefined;
+        if (spec.type === "aliased_import") {
+          modName = spec.childForFieldName("name")?.text;
+          alias = spec.childForFieldName("alias")?.text ?? modName?.split(".").pop();
+        } else if (spec.type === "dotted_name" || spec.type === "identifier") {
+          modName = spec.text;
+          alias = modName.split(".").pop();
+        }
+        if (!modName || !alias) continue;
+        const targetFile = resolvePythonImport(relFile, modName, fileSet, pkgRoot);
+        if (targetFile) {
+          imports.named.set(alias, { fromFile: targetFile, importedName: "*" });
         }
       }
     }

@@ -73,26 +73,109 @@ function parseCSharpStringArg(raw: string): string | null {
   return null;
 }
 
-function isCsHttpCall(callee: string): boolean {
-  return /(?:^|\.)(?:GetAsync|GetFromJsonAsync|GetStringAsync|PostAsync|PostAsJsonAsync|PutAsync|PutAsJsonAsync|PatchAsync|DeleteAsync|SendAsync)$/i.test(
-    callee,
-  );
+const CS_BUS_RECEIVER_RX =
+  /(?:^|_)(?:bus|servicebus|eventbus|messagebus|eventhub|kafka|rabbitmq|producer|publisher|broker|sender|queue|topic)(?:$|_|\b)|(?:ServiceBus|EventHub|Kafka|RabbitMq|Producer|Publisher|MessageBroker|MessageSender|IBus|IMessageSession)/i;
+const CS_MEDIATOR_RECEIVER_RX = /(?:^|_)(?:mediator|mediatr)(?:$|_|\b)|(?:IMediator|ISender)/i;
+const CS_DATA_RECEIVER_RX =
+  /(?:cache|redis|repo|repository|store|db|database|context|cosmos|mongo|table|collection|blob|storage|secret|keyvault)/i;
+const CS_NON_HTTP_CLIENT_RX =
+  /(?:servicebus|eventhub|kafka|rabbitmq|redis|blob|queue|table|cosmos|mongo|sql|secret|keyvault|storage|cache|repo|repository|store|db|graph)/i;
+const CS_HTTP_CLIENT_RX = /(?:http|rest|api|web|graphql|flurl|refit|client)/i;
+
+function getCsReceiverAndType(callee: string, receiverTypes?: Record<string, string>): { receiver: string; typeName: string } {
+  const clean = callee.replace(/\s+/g, "");
+  const dot = clean.indexOf(".");
+  if (dot < 0) return { receiver: "", typeName: "" };
+  const receiver = clean.slice(0, dot);
+  const typeName = receiverTypes?.[receiver] ?? "";
+  return { receiver, typeName };
 }
 
-function isCsPublishCall(callee: string): boolean {
-  return /(?:^|\.)(?:PublishAsync|Publish|SendMessageAsync|ProduceAsync|EnqueueAsync)$/i.test(callee);
+function isCsHttpCall(callee: string, receiverTypes?: Record<string, string>, argLiterals?: readonly (string | null)[]): boolean {
+  const clean = callee.replace(/\s+/g, "");
+  if (/(?:^|\.)(?:GetFromJsonAsync|GetStringAsync|PostAsJsonAsync|PutAsJsonAsync)$/i.test(clean)) {
+    return true;
+  }
+  if (!/(?:^|\.)(?:GetAsync|PostAsync|PutAsync|PatchAsync|DeleteAsync|SendAsync)$/i.test(clean)) {
+    return false;
+  }
+  const { receiver, typeName } = getCsReceiverAndType(clean, receiverTypes);
+  const combined = `${receiver} ${typeName}`;
+  if (CS_BUS_RECEIVER_RX.test(combined) || CS_MEDIATOR_RECEIVER_RX.test(combined)) return false;
+  if (CS_DATA_RECEIVER_RX.test(combined) && !/httpclient/i.test(combined)) return false;
+  const firstLit = argLiterals?.find((x) => x !== null);
+  if (firstLit && /^(?:https?:\/\/|\/[a-z0-9_.-])/i.test(firstLit.trim())) return true;
+  if (!receiver) return false;
+  if (CS_NON_HTTP_CLIENT_RX.test(combined) && !/httpclient|graphqlhttpclient|restclient/i.test(combined)) return false;
+  return CS_HTTP_CLIENT_RX.test(combined);
 }
 
-function isCsDbWriteCall(callee: string): boolean {
-  return /(?:^|\.)(?:SaveChangesAsync|SaveChanges|AddAsync|Update|Remove|ExecuteAsync|InsertAsync|UpsertAsync|DeleteAsync|StringSetAsync|StringSet|HashSetAsync|HashSet|HashDeleteAsync|KeyDeleteAsync|KeyExpireAsync|SetAddAsync|ListRightPushAsync|ListLeftPushAsync|SetStringAsync|CreateItemAsync|ReplaceItemAsync)$/i.test(
-    callee,
-  );
+function isCsPublishCall(callee: string, receiverTypes?: Record<string, string>): boolean {
+  const clean = callee.replace(/\s+/g, "");
+  if (/(?:^|\.)(?:PublishAsync|Publish|SendMessageAsync|ProduceAsync|EnqueueAsync)$/i.test(clean)) {
+    return true;
+  }
+  if (/(?:^|\.)SendAsync$/i.test(clean)) {
+    const { receiver, typeName } = getCsReceiverAndType(clean, receiverTypes);
+    const combined = `${receiver} ${typeName}`;
+    return CS_BUS_RECEIVER_RX.test(combined) && !CS_MEDIATOR_RECEIVER_RX.test(combined);
+  }
+  return false;
 }
 
-function isCsDbReadCall(callee: string): boolean {
-  return /(?:^|\.)(?:FirstOrDefaultAsync|SingleOrDefaultAsync|ToListAsync|FindAsync|QueryAsync|QueryFirstOrDefaultAsync|GetByIdAsync|StringGetAsync|StringGet|HashGetAsync|HashGetAllAsync|HashGet|SetMembersAsync|ListRangeAsync|SortedSetRangeByRankAsync|KeyExistsAsync|GetRecordAsync|ReadItemAsync)$/i.test(
-    callee,
-  );
+function isCsDbWriteCall(callee: string, receiverTypes?: Record<string, string>): boolean {
+  const clean = callee.replace(/\s+/g, "");
+  if (/(?:^|\.)(?:SaveChangesAsync|SaveChanges|AddAsync|Update|Remove|ExecuteAsync|ExecuteDeleteAsync|ExecuteUpdateAsync|InsertAsync|UpsertAsync|StringSetAsync|StringSet|HashSetAsync|HashSet|HashDeleteAsync|KeyDeleteAsync|KeyExpireAsync|SetAddAsync|ListRightPushAsync|ListLeftPushAsync|SetStringAsync|CreateItemAsync|ReplaceItemAsync)$/i.test(clean)) {
+    return true;
+  }
+  if (/(?:^|\.)(?:DeleteAsync|SetAsync|PutAsync)$/i.test(clean)) {
+    const { receiver, typeName } = getCsReceiverAndType(clean, receiverTypes);
+    return CS_DATA_RECEIVER_RX.test(`${receiver} ${typeName}`);
+  }
+  return false;
+}
+
+function isCsDbReadCall(callee: string, receiverTypes?: Record<string, string>): boolean {
+  const clean = callee.replace(/\s+/g, "");
+  if (/(?:^|\.)(?:FirstOrDefaultAsync|SingleOrDefaultAsync|ToListAsync|FindAsync|QueryAsync|QueryFirstOrDefaultAsync|GetByIdAsync|StringGetAsync|StringGet|HashGetAsync|HashGetAllAsync|HashGet|SetMembersAsync|ListRangeAsync|SortedSetRangeByRankAsync|KeyExistsAsync|GetRecordAsync|ReadItemAsync)$/i.test(clean)) {
+    return true;
+  }
+  if (/(?:^|\.)GetAsync$/i.test(clean)) {
+    const { receiver, typeName } = getCsReceiverAndType(clean, receiverTypes);
+    return CS_DATA_RECEIVER_RX.test(`${receiver} ${typeName}`);
+  }
+  return false;
+}
+
+const EF_QUERY_OPERATORS = new Set([
+  "AsNoTracking", "AsNoTrackingWithIdentityResolution", "AsTracking", "AsQueryable",
+  "Include", "ThenInclude", "Where", "Select", "OrderBy", "OrderByDescending",
+  "ThenBy", "ThenByDescending", "Skip", "Take", "Distinct", "TagWith",
+  "IgnoreQueryFilters", "AsSplitQuery", "AsSingleQuery",
+]);
+const EF_TERMINAL_RX = /^(Find|Any|All|Count|LongCount|First|FirstOrDefault|Single|SingleOrDefault|ToList|ToArray|ExecuteDelete|ExecuteUpdate)(?:Async)?$/;
+
+function efQuerySource(fn: Parser.SyntaxNode | null | undefined): { receiver: string; set: string; method: string } | undefined {
+  if (fn?.type !== "member_access_expression") return undefined;
+  const method = fn.childForFieldName("name")?.text;
+  if (!method || !EF_TERMINAL_RX.test(method)) return undefined;
+  let source = fn.childForFieldName("expression");
+  while (source?.type === "invocation_expression") {
+    const operation = source.childForFieldName("function");
+    const name = operation?.childForFieldName("name")?.text;
+    if (operation?.type !== "member_access_expression" || !name || !EF_QUERY_OPERATORS.has(name)) return undefined;
+    source = operation.childForFieldName("expression");
+  }
+  const match = /^(?:this\s*\.\s*)?([A-Za-z_]\w*)\s*\.\s*([A-Za-z_]\w*)$/.exec(source?.text ?? "");
+  return match ? { receiver: match[1]!, set: match[2]!, method } : undefined;
+}
+
+function csCalleeText(fn: Parser.SyntaxNode | null | undefined): string {
+  if (!fn) return "";
+  const name = fn.type === "generic_name" ? fn : fn.childForFieldName("name");
+  if (name?.type !== "generic_name") return fn.text;
+  const identifier = name.namedChildren.find((child) => child.type === "identifier");
+  return identifier ? `${fn.text.slice(0, -name.text.length)}${identifier.text}` : fn.text;
 }
 
 /**
@@ -432,7 +515,7 @@ function extractCSharpFile(
               const argLiterals = extractCSharpCallArgs(argsStr);
 
               // Detect HTTP wrapper method
-              if (isCsHttpCall(callee) && paramNames.length > 0 && !detectedWrapper) {
+              if (isCsHttpCall(callee, ctx.diFields, argLiterals) && paramNames.length > 0 && !detectedWrapper) {
                 const matchedIdx = paramNames.findIndex((pn) =>
                   new RegExp(`\\b${pn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(argsStr),
                 );
@@ -454,7 +537,7 @@ function extractCSharpFile(
 
               const scannedOutbound = findSurfaceOnLine(surfaceIdx, relFile, lineNum, ["outbound_call"]);
               const scannedTopic = findSurfaceOnLine(surfaceIdx, relFile, lineNum, ["topic"]);
-              if (scannedOutbound || isCsHttpCall(callee)) {
+              if (scannedOutbound || isCsHttpCall(callee, ctx.diFields, argLiterals)) {
                 const lit = argLiterals.find((x) => x !== null);
                 const parsed = lit ? extractHttpPathFromLiteral(lit) : null;
                 const method =
@@ -470,7 +553,7 @@ function extractCSharpFile(
                   ...(targetPath ? { target: `${method} ${targetPath}` } : { target: callee }),
                   ...(scannedOutbound ? { surface_id: scannedOutbound.surface_id } : {}),
                 });
-              } else if (scannedTopic || isCsPublishCall(callee)) {
+              } else if (scannedTopic || isCsPublishCall(callee, ctx.diFields)) {
                 const chan =
                   (typeof scannedTopic?.details?.channel === "string" ? scannedTopic.details.channel : undefined) ??
                   argLiterals.find((x) => x !== null) ??
@@ -481,9 +564,9 @@ function extractCSharpFile(
                   target: chan,
                   ...(scannedTopic ? { surface_id: scannedTopic.surface_id } : {}),
                 });
-              } else if (isCsDbWriteCall(callee)) {
+              } else if (isCsDbWriteCall(callee, ctx.diFields)) {
                 out.push({ kind: "db_write", line: lineNum, target: callee });
-              } else if (isCsDbReadCall(callee)) {
+              } else if (isCsDbReadCall(callee, ctx.diFields)) {
                 out.push({ kind: "db_read", line: lineNum, target: callee });
               } else {
                 out.push({ kind: "call", line: lineNum, target: callee });
@@ -514,13 +597,28 @@ function extractCSharpFile(
 
 const CS_STATUS_MAP: Record<string, string> = {
   Ok: "200",
+  File: "200",
+  PhysicalFile: "200",
+  VirtualFile: "200",
+  Content: "200",
+  Json: "200",
   Created: "201",
+  CreatedAtAction: "201",
+  CreatedAtRoute: "201",
+  Accepted: "202",
+  AcceptedAtAction: "202",
   NoContent: "204",
+  Redirect: "302",
+  LocalRedirect: "302",
   BadRequest: "400",
+  ValidationProblem: "400",
   Unauthorized: "401",
+  Challenge: "401",
   Forbid: "403",
   NotFound: "404",
   Conflict: "409",
+  UnprocessableEntity: "422",
+  Problem: "500",
 };
 
 const CS_DI_REG_METHODS = new Set([
@@ -703,7 +801,7 @@ function extractCSharpFromTree(
 
       if (t === "return_statement") {
         const retM = child.text.match(
-          /^return\s+(NotFound|BadRequest|Unauthorized|Forbid|Conflict|NoContent|Created|Ok|StatusCode)\s*\(([^)]*)\)/,
+          /^return\s+(?:(?:Results|TypedResults)\.)?(NotFound|BadRequest|ValidationProblem|Unauthorized|Challenge|Forbid|Conflict|UnprocessableEntity|NoContent|Created|CreatedAtAction|CreatedAtRoute|Accepted|AcceptedAtAction|Ok|File|PhysicalFile|VirtualFile|Content|Json|Redirect|LocalRedirect|Problem|StatusCode)\s*\(([^)]*)\)/,
         );
         if (retM?.[1]) {
           const code =
@@ -722,7 +820,7 @@ function extractCSharpFromTree(
       if (t === "invocation_expression") {
         const fnNode = child.childForFieldName("function") ?? child.namedChildren[0];
         const argsNode = child.childForFieldName("arguments") ?? child.namedChildren.find((c) => c.type === "argument_list");
-        const rawCallee = fnNode?.text.replace(/<[^>]+>/g, "") ?? "";
+        const rawCallee = csCalleeText(fnNode);
         const callee = rawCallee.replace(/^this\./, "");
 
         if (callee === "Task.WhenAll") {
@@ -732,25 +830,26 @@ function extractCSharpFromTree(
         }
 
         if (callee && !["Task.WhenAll", "nameof", "typeof"].includes(callee)) {
+          const cleanCallee = callee.replace(/\s*\n\s*/g, "");
           const argLiterals = extractCsAstStringArgs(argsNode);
           const argsText = argsNode?.text ?? "";
 
           // HTTP wrapper detection
-          if (isCsHttpCall(callee) && paramNames.length > 0 && !wrapperState.detected) {
+          if (isCsHttpCall(cleanCallee, receiverTypes, argLiterals) && paramNames.length > 0 && !wrapperState.detected) {
             const matchedIdx = paramNames.findIndex((pn) =>
               new RegExp(`\\b${pn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(argsText),
             );
             if (matchedIdx >= 0) {
               wrapperState.detected = {
                 index: matchedIdx,
-                methodHint: inferMethodFromName(callee) ?? inferMethodFromName(methodName),
+                methodHint: inferMethodFromName(cleanCallee) ?? inferMethodFromName(methodName),
               };
             }
           }
 
           edges.push({
             from_symbol: symId,
-            to_name: callee,
+            to_name: cleanCallee,
             file: relFile,
             line: lineNum,
             ...(argLiterals.some((x) => x !== null) ? { arg_literals: argLiterals } : {}),
@@ -759,11 +858,14 @@ function extractCSharpFromTree(
           const scannedOutbound = findSurfaceOnLine(surfaceIdx, relFile, lineNum, ["outbound_call"]);
           const scannedTopic = findSurfaceOnLine(surfaceIdx, relFile, lineNum, ["topic"]);
 
-          const efCall = /^(\w+)\.(\w+)\.(Find|Any|All|Count|LongCount|First|FirstOrDefault|Single|SingleOrDefault|ToList|ToArray|ExecuteDelete|ExecuteUpdate)(?:Async)?$/.exec(callee);
-          const efSet = efCall && surfaceIdx.efSets?.get(JSON.stringify([pkgRoot, receiverTypes[efCall[1]!], efCall[2]]));
+          const efCall = efQuerySource(fnNode);
+          const efSet = efCall && surfaceIdx.efSets?.get(JSON.stringify([pkgRoot, receiverTypes[efCall.receiver], efCall.set]));
+          const dbTarget = efCall && fnNode?.childForFieldName("expression")?.type === "invocation_expression"
+            ? `${cleanCallee}${argsNode?.text ?? ""}`
+            : cleanCallee;
           if (efCall && efSet) {
-            out.push({ kind: efCall[3]!.startsWith("Execute") ? "db_write" : "db_read", line: lineNum,
-              target: callee, surface_id: efSet.surface_id });
+            out.push({ kind: efCall.method.startsWith("Execute") ? "db_write" : "db_read", line: lineNum,
+              target: dbTarget, surface_id: efSet.surface_id });
           }
           // Static SQL literal extraction (Dapper / ADO.NET / EF FromSqlRaw)
           let emittedSql = false;
@@ -775,12 +877,12 @@ function extractCSharpFromTree(
             }
           }
 
-          if (scannedOutbound || isCsHttpCall(callee)) {
+          if (scannedOutbound || isCsHttpCall(cleanCallee, receiverTypes, argLiterals)) {
             const lit = argLiterals.find((x) => x !== null);
             const parsed = lit ? extractHttpPathFromLiteral(lit) : null;
             const method =
               (typeof scannedOutbound?.details?.method === "string" ? scannedOutbound.details.method : undefined) ??
-              inferMethodFromName(callee) ??
+              inferMethodFromName(cleanCallee) ??
               "ANY";
             const targetPath =
               (typeof scannedOutbound?.details?.path === "string" ? scannedOutbound.details.path : undefined) ??
@@ -788,31 +890,43 @@ function extractCSharpFromTree(
             out.push({
               kind: "http_call",
               line: lineNum,
-              ...(targetPath ? { target: `${method} ${targetPath}` } : { target: callee }),
+              ...(targetPath ? { target: `${method} ${targetPath}` } : { target: cleanCallee }),
               ...(scannedOutbound ? { surface_id: scannedOutbound.surface_id } : {}),
             });
-          } else if (scannedTopic || isCsPublishCall(callee)) {
+          } else if (scannedTopic || isCsPublishCall(cleanCallee, receiverTypes)) {
             const chan =
               (typeof scannedTopic?.details?.channel === "string" ? scannedTopic.details.channel : undefined) ??
               argLiterals.find((x) => x !== null) ??
-              callee;
+              cleanCallee;
             out.push({
               kind: "publish",
               line: lineNum,
               target: chan,
               ...(scannedTopic ? { surface_id: scannedTopic.surface_id } : {}),
             });
-          } else if (!efSet && !emittedSql && isCsDbWriteCall(callee)) {
-            out.push({ kind: "db_write", line: lineNum, target: callee });
-          } else if (!efSet && !emittedSql && isCsDbReadCall(callee)) {
-            out.push({ kind: "db_read", line: lineNum, target: callee });
+          } else if (!efSet && !emittedSql && isCsDbWriteCall(cleanCallee, receiverTypes)) {
+            out.push({ kind: "db_write", line: lineNum, target: dbTarget });
+          } else if (!efSet && !emittedSql && isCsDbReadCall(cleanCallee, receiverTypes)) {
+            out.push({ kind: "db_read", line: lineNum, target: dbTarget });
           } else if (!efSet && !emittedSql) {
-            out.push({ kind: "call", line: lineNum, target: callee });
+            out.push({ kind: "call", line: lineNum, target: cleanCallee });
           }
         }
 
         if (argsNode) {
-          out.push(...walkCsMethodNodes(argsNode, symId, methodName, paramNames, wrapperState, depth + 1));
+          const argLogic = walkCsMethodNodes(argsNode, symId, methodName, paramNames, wrapperState, depth + 1);
+          out.push(...argLogic);
+          if (
+            argLogic.length === 0 &&
+            /(?:^|\.)(?:MapGet|MapPost|MapPut|MapDelete|MapPatch|MapMethods|MapHealthChecks)$/.test(callee)
+          ) {
+            out.push({ kind: "return", line: lineNum, target: "200" });
+          }
+        }
+        // Expression-bodied / switch-arm HTTP result helpers (e.g. `=> Ok(...)`, `_ => BadRequest(...)`)
+        const bareCallee = callee.replace(/^(?:Results|TypedResults)\./, "");
+        if (CS_STATUS_MAP[bareCallee]) {
+          out.push({ kind: "return", line: lineNum, target: CS_STATUS_MAP[bareCallee]! });
         }
         continue;
       }
@@ -921,6 +1035,34 @@ function extractCSharpFromTree(
 
               const mPublic = member.namedChildren.some((c) => c.type === "modifier" && c.text === "public");
               const symId = `${relFile}::${className}.${methodName}`;
+
+              const wrapperState: { detected?: { index: number; methodHint?: string } } = {};
+              const methodDiFields: Record<string, string> = { ...diFields };
+              receiverTypes = { ...diFields };
+              for (const param of paramsNode?.namedChildren ?? []) {
+                const name = param.childForFieldName("name")?.text;
+                const rawType = param.childForFieldName("type")?.text;
+                if (name && rawType) {
+                  const clean = stripCsType(rawType);
+                  receiverTypes[name] = clean;
+                  if (/^[A-Z]/.test(clean)) methodDiFields[name] = clean;
+                }
+              }
+              for (const local of body.descendantsOfType(["variable_declarator"])) {
+                const name = local.childForFieldName("name")?.text ?? local.namedChildren[0]?.text;
+                if (!name) continue;
+                const initText = local.text;
+                const diMatch = initText.match(/\bGet(?:Required)?Service<\s*([A-Za-z_][A-Za-z0-9_]*)\s*>\s*\(/);
+                const newMatch = initText.match(/=\s*new\s+([A-Za-z_][A-Za-z0-9_]*)(?:<[^>]+>)?\s*\(/);
+                const inferred = diMatch?.[1] ?? newMatch?.[1];
+                if (inferred) {
+                  receiverTypes[name] = inferred;
+                  methodDiFields[name] = inferred;
+                } else {
+                  delete receiverTypes[name];
+                }
+              }
+
               symbols.push({
                 id: symId,
                 name: methodName,
@@ -929,20 +1071,9 @@ function extractCSharpFromTree(
                 package_root: pkgRoot,
                 lines: [nodeStartLine(member), nodeEndLine(member)],
                 parent_class: className,
-                ...(Object.keys(diFields).length > 0 ? { di_fields: diFields } : {}),
+                ...(Object.keys(methodDiFields).length > 0 ? { di_fields: methodDiFields } : {}),
                 exported: mPublic,
               });
-
-              const wrapperState: { detected?: { index: number; methodHint?: string } } = {};
-              receiverTypes = { ...diFields };
-              for (const param of paramsNode?.namedChildren ?? []) {
-                const name = param.childForFieldName("name")?.text;
-                if (name) receiverTypes[name] = param.childForFieldName("type")?.text ?? "";
-              }
-              for (const local of body.descendantsOfType(["variable_declarator", "parameter"])) {
-                const name = local.childForFieldName("name")?.text ?? local.namedChildren[0]?.text;
-                if (name) delete receiverTypes[name];
-              }
               const bodyNodes = walkCsMethodNodes(body, symId, methodName, paramNames, wrapperState, 0);
               if (bodyNodes.length > 0) logic[symId] = bodyNodes;
               if (wrapperState.detected) {
@@ -965,7 +1096,7 @@ function extractCSharpFromTree(
 
   // Support C# top-level statements (e.g. ASP.NET Core Minimal API Program.cs with `app.MapGet(...)`)
   const globalStmts = tree.rootNode.namedChildren.filter((c) => c.type === "global_statement");
-  if (globalStmts.length > 0 && symbols.length === 0) {
+  if (globalStmts.length > 0) {
     const startLine = nodeStartLine(globalStmts[0]!);
     const endLine = nodeEndLine(globalStmts[globalStmts.length - 1]!);
     const symId = `${relFile}::Program.Main`;

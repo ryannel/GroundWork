@@ -260,6 +260,7 @@ function extractApexFile(
           out.push({ kind: "call", line: lineNum, target: `${targetClass}.start` });
           out.push({ kind: "call", line: lineNum, target: `${targetClass}.execute` });
         }
+        out.push({ kind: "call", line: lineNum, target: "Database.executeBatch" });
         continue;
       }
 
@@ -271,6 +272,7 @@ function extractApexFile(
           edges.push({ from_symbol: symId, to_name: `${targetClass}.execute`, file: relFile, line: lineNum });
           out.push({ kind: "call", line: lineNum, target: `${targetClass}.execute` });
         }
+        out.push({ kind: "call", line: lineNum, target: "System.enqueueJob" });
         continue;
       }
 
@@ -289,6 +291,7 @@ function extractApexFile(
           });
           out.push({ kind: "call", line: lineNum, target: `${targetClass}.execute` });
         }
+        out.push({ kind: "call", line: lineNum, target: "System.schedule" });
         continue;
       }
 

@@ -758,4 +758,56 @@ public class Consumer {
     const sub = res.inventory.surfaces.find((s) => s.kind === "subscription" && s.extractor === "spring-kafka");
     expect(sub?.details?.channel).toBe("aftersales-product-catalog.censhare");
   });
+
+  it("extracts Azure Functions function.json bindings, C# output bindings, and enriches relative HTTP calls with config hosts", async () => {
+    const repo = makeTempRepo({
+      "appsettings.json": JSON.stringify({
+        PricingApi: { BaseUrl: "https://pricing.internal.acme.com" },
+      }),
+      "SyncOrder/function.json": JSON.stringify({
+        bindings: [
+          { type: "httpTrigger", direction: "in", route: "orders/sync", methods: ["post"] },
+          { type: "serviceBus", direction: "out", topicName: "orders.synced" },
+          { type: "cosmosDB", direction: "out", databaseName: "ordersdb", containerName: "order_snapshots" },
+        ],
+      }),
+      "NightlyCleanup/function.json": JSON.stringify({
+        bindings: [
+          { type: "timerTrigger", direction: "in", schedule: "0 0 2 * * *" },
+        ],
+      }),
+      "src/App.csproj": `<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.Azure.Functions.Worker" Version="1.21.0" /></ItemGroup></Project>`,
+      "src/PricingClient.cs": `
+using System.Net.Http;
+public class PricingClient {
+  private readonly HttpClient _http;
+  [ServiceBusOutput("prices.updated")]
+  [CosmosDBOutput("pricingdb", "price_records")]
+  public async Task<string> FetchAsync() {
+    return await _http.GetStringAsync("/v1/prices/latest");
+  }
+}
+`,
+    });
+
+    const res = await scanRepository(repo);
+    const surfaces = res.inventory.surfaces;
+
+    // function.json triggers & outputs
+    expect(surfaces.some((s) => s.kind === "route" && s.extractor === "azure-functions-json" && s.details?.path === "/api/orders/sync" && s.details?.method === "POST")).toBe(true);
+    expect(surfaces.some((s) => s.kind === "topic" && s.extractor === "azure-functions-json" && s.details?.channel === "orders.synced")).toBe(true);
+    expect(surfaces.some((s) => s.kind === "table" && s.extractor === "azure-functions-json" && s.details?.table === "order_snapshots")).toBe(true);
+    expect(surfaces.some((s) => s.kind === "job" && s.extractor === "azure-functions-json" && s.details?.name === "NightlyCleanup" && s.details?.cron === "0 0 2 * * *")).toBe(true);
+
+    // C# Azure Functions output bindings
+    expect(surfaces.some((s) => s.kind === "topic" && s.extractor === "azure-functions" && s.details?.channel === "prices.updated")).toBe(true);
+    expect(surfaces.some((s) => s.kind === "table" && s.extractor === "azure-functions" && s.details?.table === "price_records")).toBe(true);
+
+    // Relative HTTP call in PricingClient.cs enriched with configured host from appsettings.json
+    const priceCall = surfaces.find(
+      (s) => s.kind === "outbound_call" && s.denominator === "source_heuristic" && s.details?.path === "/v1/prices/latest",
+    );
+    expect(priceCall?.details?.host).toBe("pricing.internal.acme.com");
+    expect(priceCall?.details?.resolved_via_config).toBe(true);
+  });
 });

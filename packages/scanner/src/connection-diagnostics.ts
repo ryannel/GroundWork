@@ -21,8 +21,8 @@ export function isNonProductionPath(filePath: string): boolean {
   const norm = filePath.replace(/\\/g, "/");
   if (!norm || norm === ".") return false;
   return (
-    /(?:^|\/)(?:testutils|testfixtures|tests?|__tests__|__mocks__|e2e|load-generator|load_generator|loadgen|examples|samples|preview|benchmarks?|fixtures?|mocks?)(?:\/|$)/i.test(norm) ||
-    /(?:^|\/)[^/]+\.tests?(?:\/|$)/i.test(norm) ||
+    /(?:^|\/)(?:\.github|\.agents|\.claude|testutils|testfixtures|tests?|__tests__|__mocks__|e2e|load-generator|load_generator|loadgen|examples|samples|preview|benchmarks?|fixtures?|mocks?)(?:\/|$)/i.test(norm) ||
+    /(?:^|\/)[^/]+\.(?:[a-z0-9]*tests?)(?:\/|$)/i.test(norm) ||
     /(?:^|\/)(?:locustfile\.py|.*testsetup.*\.go|.*_test\.go|.*\.(?:test|spec)\.[a-z0-9]+)$/i.test(norm)
   );
 }

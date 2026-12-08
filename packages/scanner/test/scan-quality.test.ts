@@ -91,16 +91,33 @@ modelBuilder.Entity("Shop.Order", b => {
       private ShopContext ctx;
       public async Task Run(Cache cache) {
         await ctx.Orders.ToListAsync();
+        await ctx.Orders.Where(x => x.Price < max && x.Price > min).Include(x => x.Items).OrderByDescending(x => x.Id).ToListAsync(token);
+        await ctx.Orders.Where(x => x.Active).ExecuteDeleteAsync();
         await cache.Orders.ToListAsync();
+        await cache.Orders.Where(x => x.Active).ToListAsync();
+        await ctx.Orders.Custom().ToListAsync();
         await ctx.SaveChangesAsync();
+        Helper<int>();
       }
+      private void Helper<T>() {}
     }`,
   });
   const result = await scanRepository(dir);
   const logic = Object.values(result.callGraph.logic_by_symbol).flat();
   expect(logic.filter(n => n.surface_id === "table:order_rows")).toMatchObject([
     { target: "ctx.Orders.ToListAsync", kind: "db_read" },
+    { target: "ctx.Orders.Where(x => x.Price < max && x.Price > min).Include(x => x.Items).OrderByDescending(x => x.Id).ToListAsync(token)", kind: "db_read" },
+    { target: "ctx.Orders.Where(x => x.Active).ExecuteDeleteAsync()", kind: "db_write" },
   ]);
+  expect(logic).toEqual(expect.arrayContaining([
+    expect.objectContaining({ target: "cache.Orders.Where(x => x.Active).ToListAsync()", kind: "db_read" }),
+    expect.objectContaining({ target: "ctx.Orders.Custom().ToListAsync", kind: "db_read" }),
+  ]));
+  expect(logic.find(n => n.target === "cache.Orders.Where(x => x.Active).ToListAsync()")?.surface_id).toBeUndefined();
+  expect(logic.find(n => n.target === "ctx.Orders.Custom().ToListAsync")?.surface_id).toBeUndefined();
+  expect(result.callGraph.edges).toEqual(expect.arrayContaining([
+    expect.objectContaining({ to_name: "Helper", to_symbol: "Reader.cs::Reader.Helper" }),
+  ]));
 });
 
 it("resolves package-local listener settings and retains conflicting or missing values as warnings", async () => {
@@ -521,3 +538,160 @@ it("avoids ts-grpc-client and go-grpc false positives on QueryClient, generated 
     expect.arrayContaining(["go-grpc-client:/CartService", "go-grpc-client:/CartService/GetCart"]),
   );
 });
+
+it("resolves Spring multi-doc YAML channels, Spring interface controllers, Go chi nested routes, Express factories/aliases, EF IEntityTypeConfiguration, and C# 12 AST", async () => {
+  const dir = repo({
+    // 1. Spring multi-doc YAML + SpEL + interface controller implemented by @RestController
+    "spring-svc/pom.xml": "<project><artifactId>spring-svc</artifactId><dependencies><dependency><artifactId>spring-boot-starter-web</artifactId></dependency></dependencies></project>",
+    "spring-svc/src/main/resources/application.yaml": [
+      "spring:",
+      "  application:",
+      "    name: demo",
+      "---",
+      "spring:",
+      "  config:",
+      "    activate:",
+      "      on-profile: prod",
+      "queues:",
+      "  orders: orders.inbound",
+    ].join("\n"),
+    "spring-svc/src/main/java/OrdersListener.java": [
+      "class OrdersListener {",
+      '  @JmsListener(destination = "#{\'${queues.orders}\'}")',
+      "  void onOrder(String payload) {}",
+      "}",
+    ].join("\n"),
+    "spring-svc/src/main/java/OrdersApi.java": [
+      '@RequestMapping(path = "/orders")',
+      "public interface OrdersApi {",
+      '  @GetMapping(path = "/{id}")',
+      "  String getOrder(String id);",
+      "}",
+    ].join("\n"),
+    "spring-svc/src/main/java/OrdersApiImpl.java": [
+      "@RestController",
+      '@RequestMapping(path = "/v1")',
+      "public class OrdersApiImpl implements OrdersApi {",
+      "  public String getOrder(String id) { return id; }",
+      "}",
+    ].join("\n"),
+    // 2. Go chi nested .Route() + struct field `router chi.Router`
+    "go-chi-svc/go.mod": "module example.com/chi\n\ngo 1.24\nrequire github.com/go-chi/chi/v5 v5.0.0\n",
+    "go-chi-svc/routes.go": [
+      "package main",
+      'import "github.com/go-chi/chi/v5"',
+      "type Router struct { router chi.Router }",
+      "func (r Router) AddRoutes() {",
+      '  r.router.Route("/v2", func(v2 chi.Router) {',
+      '    v2.Route("/policies/{id}", func(p chi.Router) {',
+      '      p.Delete("/", handleDelete)',
+      "    })",
+      "  })",
+      "}",
+    ].join("\n"),
+    // 3. Express router alias, array mount, factory return, and helper parameter injection
+    "ts-svc/package.json": JSON.stringify({ name: "ts-svc", dependencies: { express: "4" } }),
+    "ts-svc/src/feature.ts": [
+      'import type { Router } from "express";',
+      "export function registerFeature(router: Router) {",
+      '  router.get("/items/:id", handler);',
+      "}",
+    ].join("\n"),
+    "ts-svc/src/routes.ts": [
+      'import { Router } from "express";',
+      'import { registerFeature } from "./feature";',
+      "export function buildRouter() {",
+      "  const router = Router();",
+      "  registerFeature(router);",
+      "  return router;",
+      "}",
+    ].join("\n"),
+    "ts-svc/src/app.ts": [
+      'import express from "express";',
+      'import { buildRouter } from "./routes";',
+      "export const app = express();",
+      'app.use("/api/v1", buildRouter());',
+    ].join("\n"),
+    // 4. EF Core IEntityTypeConfiguration<T> + C# 12 semicolon-terminated class + verbatim string
+    "cs-svc/App.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web"/>',
+    "cs-svc/OrderConfig.cs": [
+      "using Microsoft.EntityFrameworkCore;",
+      "using Microsoft.EntityFrameworkCore.Metadata.Builders;",
+      "public class EmptyEvent : BaseEvent;",
+      "public class OrderConfig : IEntityTypeConfiguration<Order> {",
+      "  public void Configure(EntityTypeBuilder<Order> builder) {",
+      '    builder.ToTable("orders");',
+      "    builder.HasKey(x => x.Id);",
+      "    builder.Property(x => x.Status);",
+      "  }",
+      "}",
+    ].join("\n"),
+  });
+
+  const result = await scanRepository(dir);
+  const s = result.inventory.surfaces;
+
+  const issues = result.repository.diagnostics?.issues ?? [];
+
+  // Multi-doc YAML + SpEL resolved to orders.inbound with 0 unresolved_message_channel
+  expect(s.some((x) => x.kind === "subscription" && x.details?.channel === "orders.inbound")).toBe(true);
+  expect(issues.some((i) => i.code === "unresolved_message_channel")).toBe(false);
+
+  // Spring interface controller implemented by @RestController resolved with impl prefix
+  const springRoute = s.find((x) => x.extractor === "spring-web" && x.details?.path === "/v1/orders/{id}");
+  expect(springRoute).toBeDefined();
+  expect(springRoute?.details?.unresolved_mount).toBeUndefined();
+
+  // Go chi nested .Route() resolved full path with no unresolved_mount
+  const chiRoute = s.find((x) => x.extractor === "go-router" && x.details?.method === "DELETE");
+  expect(chiRoute?.details?.path).toBe("/v2/policies/{id}/");
+  expect(chiRoute?.details?.unresolved_mount).toBeUndefined();
+
+  // Express factory + helper injection resolved full mounted path
+  const expressRoute = s.find((x) => x.package_root === "ts-svc" && x.kind === "route");
+  expect(expressRoute?.details?.path).toBe("/api/v1/items/:id");
+  expect(expressRoute?.details?.unresolved_mount).toBeUndefined();
+
+  // EF Core IEntityTypeConfiguration<Order> extracts table + columns under symbol Order, and C# 12 parses cleanly
+  const efTable = s.find((x) => x.package_root === "cs-svc" && x.kind === "table" && x.details?.table === "orders");
+  expect(efTable?.symbol).toBe("Order");
+  expect(efTable?.details?.columns).toEqual(expect.arrayContaining(["id", "Status"]));
+  expect(issues.some((i) => i.code === "partial_ast_coverage" && i.package_root === "cs-svc")).toBe(false);
+});
+
+it("strips UTF-8 BOM in Tree-sitter and does not misclassify C# bus/cache/service Async methods as http_call", async () => {
+  const dir = repo({
+    "cs-calls/App.csproj": '<Project Sdk="Microsoft.NET.Sdk.Web"/>',
+    "cs-calls/Worker.cs": "\uFEFF" + [
+      "using System.Net.Http;",
+      "using System.Threading.Tasks;",
+      "public class Worker {",
+      "  private readonly IMessageBus _bus;",
+      "  private readonly IRedisCache _redisCache;",
+      "  private readonly IPolicyService _policyService;",
+      "  private readonly HttpClient _httpClient;",
+      "  public async Task HandleAsync(string id) {",
+      "    await _bus.SendAsync(new object());",
+      "    await _redisCache.DeleteAsync(id);",
+      "    await _policyService.DeleteAsync(id);",
+      '    await _httpClient.PostAsync("/api/v1/notify", null);',
+      "  }",
+      "}",
+    ].join("\n"),
+  });
+
+  const result = await scanRepository(dir);
+  const issues = result.repository.diagnostics?.issues ?? [];
+  expect(issues.some((i) => i.code === "partial_ast_coverage")).toBe(false);
+
+  const logic = Object.values(result.callGraph.logic_by_symbol).flat();
+  const httpTargets = logic.filter((n) => n.kind === "http_call").map((n) => n.target);
+  const pubTargets = logic.filter((n) => n.kind === "publish").map((n) => n.target);
+  const dbWriteTargets = logic.filter((n) => n.kind === "db_write").map((n) => n.target);
+
+  expect(httpTargets).toEqual(["POST /api/v1/notify"]);
+  expect(pubTargets).toContain("_bus.SendAsync");
+  expect(dbWriteTargets).toContain("_redisCache.DeleteAsync");
+  expect(httpTargets.some((t) => t?.includes("_policyService") || t?.includes("_bus") || t?.includes("_redisCache"))).toBe(false);
+});
+

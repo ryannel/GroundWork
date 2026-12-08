@@ -15,7 +15,7 @@ const EXT_TO_LANG: Readonly<Record<string, TreeSitterLangId>> = {
   ".rs": "rust",
 };
 
-const MAX_AST_BYTES = 512 * 1024;
+export const MAX_AST_BYTES = 512 * 1024;
 
 let parserCtorPromise: Promise<typeof Parser | null> | null = null;
 let parserCtor: typeof Parser | null = null;
@@ -181,6 +181,24 @@ function normalizeCSharpForTreeSitter(content: string): string {
         i = end + 2;
         continue;
       }
+      // Skip verbatim strings (@"...", $@"...", @$"...") so embedded ""..."" doesn't look like raw """
+      if ((ch === "@" && out[i + 1] === '"') ||
+          (ch === "$" && out[i + 1] === "@" && out[i + 2] === '"') ||
+          (ch === "@" && out[i + 1] === "$" && out[i + 2] === '"')) {
+        const qStart = out.indexOf('"', i);
+        let k = qStart + 1;
+        while (k < out.length) {
+          if (out[k] === '"') {
+            if (out[k + 1] === '"') { k += 2; continue; }
+            k++;
+            break;
+          }
+          k++;
+        }
+        res += out.slice(i, k);
+        i = k;
+        continue;
+      }
       // Check for optional $+ followed by 3+ quotes
       let j = i;
       while (j < out.length && out[j] === "$") j++;
@@ -197,6 +215,18 @@ function normalizeCSharpForTreeSitter(content: string): string {
           i = closeIdx + quoteCount;
           continue;
         }
+      }
+      // Skip regular/interpolated single-quoted strings ("..." / $"...") so trailing quotes aren't misread
+      if (quoteCount === 1) {
+        let k = q;
+        while (k < out.length && out[k] !== "\n") {
+          if (out[k] === "\\") { k += 2; continue; }
+          if (out[k] === '"') { k++; break; }
+          k++;
+        }
+        res += out.slice(i, k);
+        i = k;
+        continue;
       }
       res += ch;
       i++;
@@ -236,25 +266,29 @@ function normalizeCSharpForTreeSitter(content: string): string {
       let bodyEndIdx = closeParen + 1 + afterTrim[1]!.length;
       if (afterTrim[2] === ":") {
         const colonPos = bodyEndIdx;
-        const braceMatch = out.slice(colonPos + 1).search(/[\{;]|\bwhere\b/);
-        if (braceMatch !== -1) {
-          const baseListEnd = colonPos + 1 + braceMatch;
-          const baseList = out.slice(colonPos + 1, baseListEnd);
-          const openBaseParen = baseList.indexOf("(");
-          if (openBaseParen !== -1) {
-            const absOpen = colonPos + 1 + openBaseParen;
-            const absClose = findMatchingDelim(out, absOpen, "(", ")");
-            if (absClose !== -1 && absClose < baseListEnd) {
+        // Scan past base-class constructor args `Base(...)` (which may contain `{}` in interpolated strings)
+        let scan = colonPos + 1;
+        let baseEnd = -1;
+        while (scan < out.length) {
+          const ch = out[scan]!;
+          if (ch === "(") {
+            const close = findMatchingDelim(out, scan, "(", ")");
+            if (close !== -1) {
               edits.push({
-                start: absOpen,
-                end: absClose + 1,
-                replacement: preserveNewlines(out.slice(absOpen, absClose + 1)),
+                start: scan,
+                end: close + 1,
+                replacement: preserveNewlines(out.slice(scan, close + 1)),
               });
+              scan = close + 1;
+              continue;
             }
           }
-          if (out[baseListEnd] === ";") {
-            edits.push({ start: baseListEnd, end: baseListEnd + 1, replacement: "{}" });
-          }
+          if (ch === "{" || ch === ";") { baseEnd = scan; break; }
+          if (ch === "w" && out.slice(scan, scan + 6).match(/^where\b/)) { baseEnd = scan; break; }
+          scan++;
+        }
+        if (baseEnd !== -1 && out[baseEnd] === ";") {
+          edits.push({ start: baseEnd, end: baseEnd + 1, replacement: "{}" });
         }
       } else if (afterTrim[2] === ";") {
         edits.push({ start: bodyEndIdx, end: bodyEndIdx + 1, replacement: "{}" });
@@ -268,10 +302,20 @@ function normalizeCSharpForTreeSitter(content: string): string {
     }
   }
 
+  // 2b. C# 12 semicolon-terminated empty type declarations without primary constructor:
+  //     `public class ConsumerEventLog : EventLog;` / `public interface ICommandHandler;` -> `... {}`
+  out = out.replace(
+    /\b(class|struct|interface|record(?:\s+(?:class|struct))?)\s+([A-Za-z_]\w*(?:<[^>{};]+>)?(?:\s*:\s*[^{};]+)?)\s*;/g,
+    (_m, kw: string, rest: string) => {
+      const normKw = kw.startsWith("record") ? "class" + " ".repeat(Math.max(0, kw.length - 5)) : kw;
+      return `${normKw} ${rest} {}`;
+    },
+  );
+
   // 3. C# 12 collection expressions: `[]` / `[a, b]` in expression positions
-  out = out.replace(/((?:return|=>|\?\?|=|\(|,|:)\s*)\[\s*\]/g, "$1new object[0]");
+  out = out.replace(/((?:return|=>|\?\?|=|\(|,|:|\?)\s*)\[\s*\]/g, "$1new object[0]");
   {
-    const collRx = /(return|=>|\?\?|=)\s*\[/g;
+    const collRx = /(return|=>|\?\?|=|\?)\s*\[/g;
     let m: RegExpExecArray | null;
     const edits: Array<{ start: number; end: number; replacement: string }> = [];
     while ((m = collRx.exec(out)) !== null) {
@@ -475,6 +519,19 @@ function normalizePythonForTreeSitter(content: string): string {
   return out;
 }
 
+function normalizeJavaForTreeSitter(content: string): string {
+  // Java 21 record deconstruction patterns: `x instanceof Foo.Bar(String a, int b)` -> `x instanceof Foo.Bar`
+  return content.replace(
+    /(\binstanceof\s+[A-Za-z_][A-Za-z0-9_.]*(?:<[^>()\n]+>)?)\s*\([^()\n]*\)/g,
+    "$1",
+  );
+}
+
+function normalizeKotlinForTreeSitter(content: string): string {
+  // Kotlin 1.4+ SAM `fun interface Foo` -> `    interface Foo`
+  return content.replace(/\bfun(\s+interface\b)/g, "   $1");
+}
+
 /**
  * Line-preserving syntax normalizer for modern language constructs that exceed
  * the grammar version bundled in `tree-sitter-wasms@0.1.13`.
@@ -484,6 +541,10 @@ export function normalizeForTreeSitter(langId: TreeSitterLangId, content: string
   switch (langId) {
     case "c_sharp":
       return normalizeCSharpForTreeSitter(content);
+    case "java":
+      return normalizeJavaForTreeSitter(content);
+    case "kotlin":
+      return normalizeKotlinForTreeSitter(content);
     case "rust":
       return normalizeRustForTreeSitter(content);
     case "go":
@@ -524,11 +585,12 @@ export function parseWithTreeSitter(ext: string, content: string): Parser.Tree |
   if (!langId) return null;
   const parser = parserPool.get(langId);
   if (!parser) return null;
+  const clean = content.charCodeAt(0) === 0xfeff ? content.slice(1) : content;
   try {
-    const tree = parser.parse(content);
+    const tree = parser.parse(clean);
     if (!tree.rootNode.hasError()) return tree;
-    const normalized = normalizeForTreeSitter(langId, content);
-    if (normalized === content) return tree;
+    const normalized = normalizeForTreeSitter(langId, clean);
+    if (normalized === clean) return tree;
     const alt = parser.parse(normalized);
     if (!alt.rootNode.hasError() || countTreeErrors(alt.rootNode) < countTreeErrors(tree.rootNode)) {
       tree.delete();

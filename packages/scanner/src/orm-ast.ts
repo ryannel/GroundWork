@@ -13,6 +13,7 @@ export interface AstEntityTable {
   readonly table: string;
   readonly schema?: string;
   readonly className: string;
+  readonly superclass?: string;
   readonly line: number;
   readonly columns: readonly AstColumnDef[];
 }
@@ -292,15 +293,15 @@ export function extractCSharpEntityTablesAst(content: string): AstEntityTable[] 
       });
     }
 
-    // Also parse EF Core fluent `.ToTable("...")` in non-configuration classes (e.g. DbContext.OnModelCreating),
-    // explicitly excluding `*EntityTypeConfiguration` / `IEntityTypeConfiguration<T>` configuration classes.
+    // Also parse EF Core fluent `.ToTable("...")` in DbContext.OnModelCreating and
+    // `IEntityTypeConfiguration<T>` classes (using `<T>` rather than the *Configuration class as symbol).
     if (content.includes(".ToTable(")) {
       const seenTables = new Set(tables.map((t) => t.table.toLowerCase()));
       for (const cls of classes) {
         const cfgClassName = cls.childForFieldName("name")?.text ?? "";
-        if (isEfConfigClass(cls, cfgClassName)) continue;
+        const isConfig = isEfConfigClass(cls, cfgClassName);
         const clsText = cls.text;
-        const toTblM = clsText.match(/\.ToTable\(\s*"([^"]+)"(?:\s*,\s*"([^"]+)")?/);
+        const toTblM = clsText.match(/\.ToTable\(\s*@?"([^"]+)"(?:\s*,\s*@?"([^"]+)")?/);
         if (!toTblM?.[1]) continue;
         const tblName = toTblM[1];
         if (seenTables.has(tblName.toLowerCase())) continue;
@@ -322,8 +323,8 @@ export function extractCSharpEntityTablesAst(content: string): AstEntityTable[] 
         while ((pm = propRx.exec(clsText)) !== null) {
           const propName = pm[1]!;
           const chain = pm[2]!;
-          const colName = chain.match(/\.HasColumnName\(\s*"([^"]+)"\s*\)/)?.[1] ?? propName;
-          const colType = chain.match(/\.HasColumnType\(\s*"([^"]+)"\s*\)/)?.[1] ?? "sql";
+          const colName = chain.match(/\.HasColumnName\(\s*@?"([^"]+)"\s*\)/)?.[1] ?? propName;
+          const colType = chain.match(/\.HasColumnType\(\s*@?"([^"]+)"\s*\)/)?.[1] ?? "sql";
           const isPk = pkSet.has(propName.toLowerCase()) || pkSet.has(colName.toLowerCase());
           const required = isPk || chain.includes(".IsRequired(");
           colMap.set(propName.toLowerCase(), {
@@ -359,10 +360,14 @@ export function extractCSharpEntityTablesAst(content: string): AstEntityTable[] 
         }
 
         if (colMap.size > 0) {
+          const entityArg = isConfig
+            ? clsText.match(/IEntityTypeConfiguration<\s*([A-Za-z_][A-Za-z0-9_.]*)\s*>/)?.[1]?.replace(/^.*\./, "")
+            : undefined;
+          const resolvedClassName = isConfig ? (entityArg ?? tblName) : (cfgClassName || tblName);
           tables.push({
             table: tblName,
             ...(toTblM[2] ? { schema: toTblM[2] } : {}),
-            className: cls.childForFieldName("name")?.text ?? tblName,
+            className: resolvedClassName,
             line: cls.startPosition.row + 1,
             columns: [...colMap.values()],
           });
@@ -531,10 +536,15 @@ export function extractJavaEntityTablesAst(content: string): AstEntityTable[] {
         });
       }
 
+      const superclassNode = cls.childForFieldName("superclass");
+      const rawSuper = superclassNode?.text.replace(/^\s*extends\s+/, "").replace(/<.*>$/, "").trim();
+      const superclass = rawSuper ? rawSuper.replace(/^.*\./, "") : undefined;
+
       tables.push({
         table: resolvedTable,
         ...(schemaName ? { schema: schemaName } : {}),
         className,
+        ...(superclass ? { superclass } : {}),
         line: cls.startPosition.row + 1,
         columns,
       });

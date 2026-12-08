@@ -152,8 +152,36 @@ function extractSchemaFields(doc: Record<string, unknown>, raw: unknown): Extrac
   return fields;
 }
 
-const CLIENT_SPEC_DIR_RX = /(^|\/)(?:[^/]*(?:provider|proxy|proxies|client|sdk)s?|openapis?)\//i;
+const CLIENT_SPEC_DIR_RX = /(^|\/)(?:[^/]*(?:provider|proxy|proxies|client|sdk|integration)s?|openapis?)\//i;
 const TEST_SPEC_DIR_RX = /(^|\/)([^/]*\.tests?|testcommon|testproducer|fixtures?|mocks?|__mocks__)\//i;
+
+function isFrontendClientOpenApiSpec(normRel: string, absFile?: string): boolean {
+  if (!absFile || !/(?:^|\/)src\/api\/[^/]+\//i.test(normRel)) return false;
+  try {
+    let dir = path.dirname(absFile);
+    for (let depth = 0; depth < 6; depth++) {
+      const pkgPath = path.join(dir, "package.json");
+      if (fs.existsSync(pkgPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as {
+          dependencies?: Record<string, unknown>;
+          devDependencies?: Record<string, unknown>;
+        };
+        const deps = { ...(pkg.dependencies ?? {}), ...(pkg.devDependencies ?? {}) };
+        const hasFrontend =
+          "react" in deps || "vue" in deps || "@angular/core" in deps || "svelte" in deps || "vite" in deps || "react-scripts" in deps || "next" in deps;
+        const hasBackend =
+          "express" in deps || "fastify" in deps || "hono" in deps || "koa" in deps || "@nestjs/core" in deps;
+        return hasFrontend && !hasBackend;
+      }
+      const parent = path.dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+  } catch {
+    // ignore
+  }
+  return false;
+}
 
 function dirHasAspNetController(dir: string): boolean {
   try {
@@ -232,6 +260,7 @@ function isClientOpenApiSpecPath(relFile: string, absFile?: string): boolean {
   const norm = relFile.replace(/\\/g, "/");
   if (TEST_SPEC_DIR_RX.test(norm)) return false;
   if (CLIENT_SPEC_DIR_RX.test(norm)) return true;
+  if (isFrontendClientOpenApiSpec(norm, absFile)) return true;
   if (absFile && isCsprojOpenApiClientDir(absFile)) return true;
   return false;
 }
@@ -810,24 +839,61 @@ function extractDotNetAppSettingsSurfaces(
     const lk = sectionKey.toLowerCase();
     const obj = sectionVal as Record<string, unknown>;
     if (lk.includes("cosmos")) {
-      const container = obj.ContainerName ?? obj.ContainerId ?? obj.Container ?? obj.DatabaseName ?? obj.DatabaseId;
-      const tbl = typeof container === "string" && container.trim() && !/^\$\{/.test(container.trim())
-        ? container.trim()
-        : "cosmos-db";
-      const surfaceId = `table:${tbl}`;
-      if (!seen.has(surfaceId)) {
-        seen.add(surfaceId);
-        surfaces.push({
-          surface_id: surfaceId,
-          kind: "table",
-          facet: "stores",
-          package_root: pkgRoot,
-          denominator: "declarative_spec",
-          extractor: "dotnet-appsettings-store",
-          file: relFile,
-          symbol: sectionKey,
-          details: { table: tbl, store_kind: "cosmosdb" },
-        });
+      const extractCosmosEntry = (entryKey: string, entryObj: Record<string, unknown>) => {
+        const container = entryObj.ContainerName ?? entryObj.ContainerId ?? entryObj.Container;
+        const database = entryObj.DatabaseName ?? entryObj.DatabaseId ?? entryObj.Database;
+        const endpoint = entryObj.AccountEndpoint ?? entryObj.Endpoint ?? entryObj.EndpointUri ?? entryObj.Url;
+        let accountHost: string | undefined;
+        if (typeof endpoint === "string" && /^https?:\/\//i.test(endpoint.trim())) {
+          try {
+            accountHost = new URL(endpoint.trim()).hostname.toLowerCase();
+          } catch {
+            // ignore malformed URL
+          }
+        }
+        const rawTbl = container ?? database;
+        const tbl =
+          typeof rawTbl === "string" && rawTbl.trim() && !/^\$\{/.test(rawTbl.trim())
+            ? rawTbl.trim()
+            : "cosmos-db";
+        const surfaceId = `table:${tbl}`;
+        if (!seen.has(surfaceId)) {
+          seen.add(surfaceId);
+          surfaces.push({
+            surface_id: surfaceId,
+            kind: "table",
+            facet: "stores",
+            package_root: pkgRoot,
+            denominator: "declarative_spec",
+            extractor: "dotnet-appsettings-store",
+            file: relFile,
+            symbol: entryKey,
+            details: {
+              table: tbl,
+              store_kind: "cosmosdb",
+              ...(typeof database === "string" && database.trim() ? { database: database.trim() } : {}),
+              ...(typeof container === "string" && container.trim() ? { container: container.trim() } : {}),
+              ...(accountHost ? { account_host: accountHost } : {}),
+            },
+          });
+        }
+      };
+
+      const hasDirectCosmosField =
+        "ContainerName" in obj || "ContainerId" in obj || "Container" in obj ||
+        "DatabaseName" in obj || "DatabaseId" in obj || "Database" in obj ||
+        "AccountEndpoint" in obj || "Endpoint" in obj;
+      if (hasDirectCosmosField) {
+        extractCosmosEntry(sectionKey, obj);
+      } else {
+        let foundNested = false;
+        for (const [subKey, subVal] of Object.entries(obj)) {
+          if (subVal && typeof subVal === "object" && !Array.isArray(subVal)) {
+            extractCosmosEntry(`${sectionKey}.${subKey}`, subVal as Record<string, unknown>);
+            foundNested = true;
+          }
+        }
+        if (!foundNested) extractCosmosEntry(sectionKey, obj);
       }
     } else if (lk.includes("mongo")) {
       const db = obj.DatabaseName ?? obj.Database ?? obj.CollectionName;
@@ -1540,6 +1606,139 @@ export function extractDeclarativeSurfaces(
 
     if (ext === ".json" && /^ocelot(?:\.[a-z0-9_-]+)?\.json$/i.test(base) && !TEST_SPEC_DIR_RX.test(normRel)) {
       surfaces.push(...extractOcelotGatewaySurfaces(absFile, relFile, pkgRoot));
+      continue;
+    }
+
+    // Azure Functions declarative bindings (function.json)
+    if (base === "function.json" && !TEST_SPEC_DIR_RX.test(normRel)) {
+      const doc = parseStructuredDoc(absFile);
+      const bindings = Array.isArray(doc?.bindings) ? (doc.bindings as Record<string, unknown>[]) : [];
+      if (bindings.length > 0) {
+        const funcName = path.basename(path.dirname(normRel)) || "function";
+        for (const b of bindings) {
+          if (!b || typeof b !== "object") continue;
+          const bType = String(b.type ?? "").toLowerCase();
+          const direction = String(b.direction ?? "in").toLowerCase();
+          if (bType === "httptrigger") {
+            const rawRoute = typeof b.route === "string" && b.route.trim() ? b.route.trim() : funcName;
+            const normPath = rawRoute.startsWith("/") ? rawRoute : `/api/${rawRoute}`;
+            const methods = Array.isArray(b.methods) && b.methods.length > 0
+              ? b.methods.map((m) => String(m).toUpperCase())
+              : ["GET", "POST"];
+            for (const method of methods) {
+              surfaces.push({
+                surface_id: `route:${method}:${normPath}`,
+                kind: "route",
+                facet: "interfaces",
+                package_root: pkgRoot,
+                denominator: "declarative_spec",
+                extractor: "azure-functions-json",
+                file: relFile,
+                symbol: funcName,
+                details: { method, path: normPath },
+              });
+            }
+          } else if (bType === "timertrigger") {
+            surfaces.push({
+              surface_id: `job:${funcName}`,
+              kind: "job",
+              facet: "jobs",
+              package_root: pkgRoot,
+              denominator: "declarative_spec",
+              extractor: "azure-functions-json",
+              file: relFile,
+              symbol: funcName,
+              details: {
+                name: funcName,
+                ...(typeof b.schedule === "string" ? { cron: b.schedule } : {}),
+              },
+            });
+          } else if (
+            bType === "servicebustrigger" ||
+            bType === "eventhubtrigger" ||
+            bType === "queuetrigger" ||
+            bType === "kafkatrigger" ||
+            bType === "rabbitmqtrigger" ||
+            bType === "blobtrigger"
+          ) {
+            const channel = String(
+              b.topicName ?? b.queueName ?? b.eventHubName ?? b.topic ?? b.path ?? funcName,
+            ).trim();
+            if (channel) {
+              surfaces.push({
+                surface_id: `sub:${channel}`,
+                kind: "subscription",
+                facet: "messages_consumed",
+                package_root: pkgRoot,
+                denominator: "declarative_spec",
+                extractor: "azure-functions-json",
+                file: relFile,
+                symbol: funcName,
+                details: { channel, binding_type: bType },
+              });
+            }
+          } else if (bType === "cosmosdbtrigger") {
+            const tbl = String(b.containerName ?? b.collectionName ?? b.databaseName ?? funcName).trim();
+            if (tbl) {
+              surfaces.push({
+                surface_id: `sub:${tbl}`,
+                kind: "subscription",
+                facet: "messages_consumed",
+                package_root: pkgRoot,
+                denominator: "declarative_spec",
+                extractor: "azure-functions-json",
+                file: relFile,
+                symbol: funcName,
+                details: { channel: tbl, binding_type: bType },
+              });
+              surfaces.push({
+                surface_id: `table:${tbl}`,
+                kind: "table",
+                facet: "stores",
+                package_root: pkgRoot,
+                denominator: "declarative_spec",
+                extractor: "azure-functions-json",
+                file: relFile,
+                symbol: funcName,
+                details: { table: tbl, store_kind: "cosmosdb" },
+              });
+            }
+          } else if (
+            direction === "out" &&
+            (bType === "servicebus" || bType === "eventhub" || bType === "queue" || bType === "kafka" || bType === "rabbitmq")
+          ) {
+            const channel = String(b.topicName ?? b.queueName ?? b.eventHubName ?? b.topic ?? "").trim();
+            if (channel) {
+              surfaces.push({
+                surface_id: `topic:${channel}`,
+                kind: "topic",
+                facet: "messages_published",
+                package_root: pkgRoot,
+                denominator: "declarative_spec",
+                extractor: "azure-functions-json",
+                file: relFile,
+                symbol: funcName,
+                details: { channel, binding_type: bType },
+              });
+            }
+          } else if (bType === "cosmosdb" || bType === "table" || bType === "sql") {
+            const tbl = String(b.containerName ?? b.collectionName ?? b.tableName ?? b.commandText ?? b.databaseName ?? "").trim();
+            if (tbl && !/\s/.test(tbl)) {
+              surfaces.push({
+                surface_id: `table:${tbl}`,
+                kind: "table",
+                facet: "stores",
+                package_root: pkgRoot,
+                denominator: "declarative_spec",
+                extractor: "azure-functions-json",
+                file: relFile,
+                symbol: funcName,
+                details: { table: tbl, store_kind: bType },
+              });
+            }
+          }
+        }
+      }
       continue;
     }
 

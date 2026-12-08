@@ -14,6 +14,10 @@ import {
 import { resolvePackageRoot } from "./package-roots.js";
 import { extractAzureTimerSchedule, extractHangfireSchedule, extractSpringSchedule } from "./schedule-extract.js";
 import { buildCSharpDtoIndex, extractAspNetActionContract, type CSharpDtoIndex } from "./csharp-dto.js";
+import { buildJavaDtoIndex, extractJavaActionContract, type JavaDtoIndex } from "./java-dto.js";
+import { buildTsDtoIndex, extractNestActionContract, extractTsHandlerContract, type TsDtoIndex } from "./ts-dto.js";
+import { buildGoDtoIndex, extractGoActionContract, type GoDtoIndex } from "./go-dto.js";
+import { buildPythonDtoIndex, extractFastApiActionContract, extractFlaskActionContract, type PythonDtoIndex } from "./python-dto.js";
 
 function isTestFile(relFile: string): boolean {
   const lower = relFile.replace(/\\/g, "/").toLowerCase();
@@ -360,18 +364,71 @@ const GO_HTTP_METHOD_MAP: Record<string, string> = {
   "http.MethodOptions": "OPTIONS",
 };
 
-function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): SurfaceRecord[] {
+function buildGoChiMountIndex(
+  goFiles: readonly string[],
+  readFile?: (absPath: string) => string | undefined,
+): Map<string, string> {
+  const mounts = new Map<string, string>();
+  for (const absFile of goFiles) {
+    let content: string | undefined;
+    try {
+      content = readFile ? readFile(absFile) : fs.readFileSync(absFile, "utf8");
+    } catch {
+      continue;
+    }
+    if (!content || !/\.(?:Route|Mount)\s*\(/.test(content)) continue;
+    for (const m of content.matchAll(/\.(?:Route|Mount)\(\s*"([^"]+)"\s*,\s*(?:[a-zA-Z_][a-zA-Z0-9_]*\.)*([a-zA-Z_][a-zA-Z0-9_]*)\s*\)/g)) {
+      const prefix = m[1]!;
+      const fnName = m[2]!;
+      if (!mounts.has(fnName)) mounts.set(fnName, prefix);
+    }
+  }
+  return mounts;
+}
+
+function extractGoSurfaces(
+  absFile: string,
+  relFile: string,
+  pkgRoot: string,
+  goChiMounts?: ReadonlyMap<string, string>,
+  goDtoIndex?: GoDtoIndex,
+): SurfaceRecord[] {
   const content = fs.readFileSync(absFile, "utf8");
   const lines = content.split("\n");
   const surfaces: SurfaceRecord[] = [];
 
-  // Track Gin/Echo/Fiber/Gorilla router group prefixes (e.g. `v1 := r.Group("/v1")`)
+  // Track Gin/Echo/Fiber/Gorilla/Chi router group prefixes:
+  //   - `v1 := r.Group("/v1")` / `v1 := r.PathPrefix("/v1")`
+  //   - `r.Route("/v2", func(v2Router chi.Router) { ... })`
+  //   - `r.Group(func(sub chi.Router) { ... })`
   const goGroups = new Map<string, string>();
+  const chiCallbackParent = new Map<string, string>();
   for (const l of lines) {
     const gm = l.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*:?=\s*([a-zA-Z_][a-zA-Z0-9_.]*)\.(?:Group|PathPrefix)\(\s*"([^"]+)"/);
     if (gm) {
-      const parent = goGroups.get(gm[2]!) ?? "";
+      const parent = goGroups.get(gm[2]!) ?? goGroups.get(gm[2]!.split(".").pop()!) ?? "";
       goGroups.set(gm[1]!, parent ? joinPaths(parent, gm[3]!) : gm[3]!);
+      continue;
+    }
+    const chiRoute = l.match(/\b([a-zA-Z_][a-zA-Z0-9_.]*)\.Route\(\s*"([^"]+)"\s*,\s*func\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s+chi\.Router\s*\)/);
+    if (chiRoute) {
+      const parentExpr = chiRoute[1]!;
+      const parentLeaf = parentExpr.split(".").pop()!;
+      const parentPrefix = goGroups.get(parentExpr) ?? goGroups.get(parentLeaf) ?? "";
+      const subPrefix = chiRoute[2]!;
+      const param = chiRoute[3]!;
+      goGroups.set(param, parentPrefix ? joinPaths(parentPrefix, subPrefix) : subPrefix);
+      chiCallbackParent.set(param, parentLeaf);
+      continue;
+    }
+    const chiGroup = l.match(/\b([a-zA-Z_][a-zA-Z0-9_.]*)\.Group\(\s*func\(\s*([a-zA-Z_][a-zA-Z0-9_]*)\s+chi\.Router\s*\)/);
+    if (chiGroup) {
+      const parentExpr = chiGroup[1]!;
+      const parentLeaf = parentExpr.split(".").pop()!;
+      const parentPrefix = goGroups.get(parentExpr) ?? goGroups.get(parentLeaf) ?? "";
+      const param = chiGroup[2]!;
+      if (parentPrefix) goGroups.set(param, parentPrefix);
+      chiCallbackParent.set(param, parentLeaf);
     }
   }
 
@@ -419,7 +476,35 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
   const seenGoGrpc = new Set<string>();
   const registeredGrpcServices = new Set<string>();
 
-  const injectedChiRouters = new Set([...content.matchAll(/\b(\w+)\s+chi\.Router\b/g)].map(m => m[1]));
+  // Only treat top-level Go function parameters (`func mount(r chi.Router)`) as injected routers,
+  // not struct fields (`router chi.Router`) or inline `.Route(..., func(r chi.Router))` callbacks.
+  // Propagate unresolved status to nested `.Route()`/`.Group()` callbacks only if their ancestor is injected.
+  const injectedChiRouters = new Set<string>();
+  for (const l of lines) {
+    const fm = l.match(/^\s*func\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)/);
+    if (!fm?.[1] || !fm[2]) continue;
+    const fnName = fm[1];
+    const mountedPrefix = goChiMounts?.get(fnName);
+    for (const pm of fm[2].matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\s+chi\.Router\b/g)) {
+      if (!pm[1]) continue;
+      if (mountedPrefix !== undefined) {
+        if (!goGroups.has(pm[1])) goGroups.set(pm[1], mountedPrefix);
+      } else {
+        injectedChiRouters.add(pm[1]);
+      }
+    }
+  }
+  const isUnresolvedChiReceiver = (recv: string): boolean => {
+    if (goGroups.has(recv)) return false;
+    const seen = new Set<string>();
+    let cur: string | undefined = recv;
+    while (cur && !seen.has(cur)) {
+      if (injectedChiRouters.has(cur)) return true;
+      seen.add(cur);
+      cur = chiCallbackParent.get(cur);
+    }
+    return false;
+  };
   const go122Mux = /\.(?:HandleFunc|Handle)\(\s*"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+([^"]+)"/i;
   const classicMux = /\b([a-zA-Z_][a-zA-Z0-9_]*)\.(?:HandleFunc|Handle)\(\s*"(\/[^"]*)"/;
   const routerMethod = /\b([a-zA-Z_][a-zA-Z0-9_]*)\.(Get|Post|Put|Patch|Delete|GET|POST|PUT|PATCH|DELETE)\(\s*"(\/[^"]*)"/;
@@ -499,6 +584,7 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
       const method = m122[1]!.toUpperCase();
       const routePath = m122[2]!;
       const sym = extractGoHandlerSymbol(line);
+      const goContract = extractGoActionContract(content, lines, i, method, routePath, goDtoIndex);
       surfaces.push({
         surface_id: `route:${method}:${routePath}`,
         kind: "route",
@@ -509,7 +595,13 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
         file: relFile,
         lines: [i + 1, i + 1],
         ...(sym ? { symbol: sym } : {}),
-        details: { method, path: routePath },
+        details: {
+          method,
+          path: routePath,
+          ...(goContract.parameters.length > 0 ? { parameters: goContract.parameters } : {}),
+          ...(goContract.request_body ? { request_body: goContract.request_body } : {}),
+          ...(goContract.responses.length > 0 ? { responses: goContract.responses } : {}),
+        },
       });
       continue;
     }
@@ -521,6 +613,9 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
       const prefix = goGroups.get(receiver) ?? "";
       const routePath = prefix ? joinPaths(prefix, mRouter[3]!) : mRouter[3]!;
       const sym = extractGoHandlerSymbol(line);
+      const goContract = extractGoActionContract(content, lines, i, method, routePath, goDtoIndex);
+      const noSchemaInSignature =
+        goContract.parameters.length === 0 && !goContract.request_body && goContract.responses.length === 0;
       surfaces.push({
         surface_id: `route:${method}:${routePath}`,
         kind: "route",
@@ -531,7 +626,15 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
         file: relFile,
         lines: [i + 1, i + 1],
         ...(sym ? { symbol: sym } : {}),
-        details: { method, path: routePath, ...(injectedChiRouters.has(receiver) ? { unresolved_mount: true } : {}) },
+        details: {
+          method,
+          path: routePath,
+          ...(isUnresolvedChiReceiver(receiver) ? { unresolved_mount: true } : {}),
+          ...(noSchemaInSignature ? { no_schema_in_signature: true } : {}),
+          ...(goContract.parameters.length > 0 ? { parameters: goContract.parameters } : {}),
+          ...(goContract.request_body ? { request_body: goContract.request_body } : {}),
+          ...(goContract.responses.length > 0 ? { responses: goContract.responses } : {}),
+        },
       });
       continue;
     }
@@ -548,6 +651,7 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
         ? [...mGorillaMethods[1]!.matchAll(/"([A-Z]+)"/gi)].map((m) => m[1]!.toUpperCase())
         : ["ANY"];
       for (const method of methods.length > 0 ? methods : ["ANY"]) {
+        const goContract = extractGoActionContract(content, lines, i, method, routePath, goDtoIndex);
         surfaces.push({
           surface_id: `route:${method}:${routePath}`,
           kind: "route",
@@ -558,7 +662,13 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
           file: relFile,
           lines: [i + 1, i + 1],
           ...(sym ? { symbol: sym } : {}),
-          details: { method, path: routePath },
+          details: {
+            method,
+            path: routePath,
+            ...(goContract.parameters.length > 0 ? { parameters: goContract.parameters } : {}),
+            ...(goContract.request_body ? { request_body: goContract.request_body } : {}),
+            ...(goContract.responses.length > 0 ? { responses: goContract.responses } : {}),
+          },
         });
       }
     }
@@ -1048,7 +1158,7 @@ function extractGoSurfaces(absFile: string, relFile: string, pkgRoot: string): S
 
 // ── 2. Python ────────────────────────────────────────────────────────────────
 
-function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string): SurfaceRecord[] {
+function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string, pyDtoIndex?: PythonDtoIndex): SurfaceRecord[] {
   const content = fs.readFileSync(absFile, "utf8");
   const lines = content.split("\n");
   const surfaces: SurfaceRecord[] = [];
@@ -1200,6 +1310,9 @@ function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string
         });
       } else {
         const method = verb.toUpperCase();
+        const pyContract = extractFastApiActionContract(lines, i, method, fullPath, pyDtoIndex);
+        const noSchemaInSignature =
+          pyContract.parameters.length === 0 && !pyContract.request_body && pyContract.responses.length === 0;
         surfaces.push({
           surface_id: `route:${method}:${fullPath}`,
           kind: "route",
@@ -1209,8 +1322,15 @@ function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string
           extractor: "fastapi",
           file: relFile,
           lines: [i + 1, i + 1],
-          ...(symbol ? { symbol } : {}),
-          details: { method, path: fullPath },
+          ...(symbol || pyContract.actionName ? { symbol: symbol ?? pyContract.actionName } : {}),
+          details: {
+            method,
+            path: fullPath,
+            ...(noSchemaInSignature ? { no_schema_in_signature: true } : {}),
+            ...(pyContract.parameters.length > 0 ? { parameters: pyContract.parameters } : {}),
+            ...(pyContract.request_body ? { request_body: pyContract.request_body } : {}),
+            ...(pyContract.responses.length > 0 ? { responses: pyContract.responses } : {}),
+          },
         });
       }
       continue;
@@ -1226,6 +1346,7 @@ function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string
         ? methodsMatch[1]!.split(",").map((x) => x.replace(/["'\s]/g, "").toUpperCase()).filter(Boolean)
         : ["GET"];
       for (const method of methods) {
+        const flContract = extractFlaskActionContract(lines, i, method, routePath);
         surfaces.push({
           surface_id: `route:${method}:${routePath}`,
           kind: "route",
@@ -1235,7 +1356,14 @@ function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string
           extractor: "flask",
           file: relFile,
           lines: [i + 1, i + 1],
-          details: { method, path: routePath },
+          ...(flContract.actionName ? { symbol: flContract.actionName } : {}),
+          details: {
+            method,
+            path: routePath,
+            ...(flContract.parameters.length > 0 ? { parameters: flContract.parameters } : {}),
+            ...(flContract.request_body ? { request_body: flContract.request_body } : {}),
+            ...(flContract.responses.length > 0 ? { responses: flContract.responses } : {}),
+          },
         });
       }
       continue;
@@ -1403,10 +1531,15 @@ function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string
         emitPyOutbound(mReq[1]!.toUpperCase(), mReq[2]!, i + 1);
         continue;
       }
-      const mOut = expr.match(/\b(?:(?:self\.)?_?(?:httpx|requests|client|session|aiohttp|http_client)|(?:Async)?Client\(\))\.(get|post|put|patch|delete)\(\s*([^,)]+)/i);
+      const mOut = expr.match(/\b((?:self\.)?_?(?:httpx|requests|client|session|aiohttp|http_client)|(?:Async)?Client\(\))\.(get|post|put|patch|delete)\(\s*([^,)]+)/i);
       if (mOut) {
-        emitPyOutbound(mOut[1]!.toUpperCase(), mOut[2]!, i + 1);
-        continue;
+        const pyRecv = mOut[1]!.toLowerCase();
+        const isGenericClientRecv = /(?:^|\.)_?(?:client|session)$/.test(pyRecv);
+        const hasPyHttpContext = /\b(?:requests|httpx|aiohttp|urllib3?|http\.client|ClientSession|AsyncClient|Session)\b/.test(content);
+        if (!isGenericClientRecv || hasPyHttpContext) {
+          emitPyOutbound(mOut[2]!.toUpperCase(), mOut[3]!, i + 1);
+          continue;
+        }
       }
     }
 
@@ -1513,6 +1646,7 @@ function extractTsJsSurfaces(
   nextPackage: boolean,
   generatedFiles: ReadonlySet<string>,
   readFile?: (p: string) => string | undefined,
+  tsDtoIndex?: TsDtoIndex,
 ): SurfaceRecord[] {
   if (generatedFiles.has(relFile)) return [];
   const content = readFile ? (readFile(absFile) ?? fs.readFileSync(absFile, "utf8")) : fs.readFileSync(absFile, "utf8");
@@ -1573,6 +1707,9 @@ function extractTsJsSurfaces(
       }
     }
     for (const [method, source] of verbs) {
+      const tsContract = extractTsHandlerContract(lines, Math.max(0, source.line - 1), method, apiPath, tsDtoIndex);
+      const noSchemaInSignature =
+        tsContract.parameters.length === 0 && !tsContract.request_body && tsContract.responses.length === 0;
       surfaces.push({
         surface_id: `route:${method}:${apiPath}`,
         kind: "route",
@@ -1583,7 +1720,14 @@ function extractTsJsSurfaces(
         file: relFile,
         lines: [source.line, source.line],
         symbol: source.symbol,
-        details: { method, path: apiPath },
+        details: {
+          method,
+          path: apiPath,
+          ...(noSchemaInSignature ? { no_schema_in_signature: true } : {}),
+          ...(tsContract.parameters.length > 0 ? { parameters: tsContract.parameters } : {}),
+          ...(tsContract.request_body ? { request_body: tsContract.request_body } : {}),
+          ...(tsContract.responses.length > 0 ? { responses: tsContract.responses } : {}),
+        },
       });
     }
   }
@@ -1620,6 +1764,9 @@ function extractTsJsSurfaces(
     }
     const methods = detectedMethods.size > 0 ? [...detectedMethods] : ["ANY"];
     for (const method of methods) {
+      const tsContract = extractTsHandlerContract(lines, 0, method, apiPath, tsDtoIndex);
+      const noSchemaInSignature =
+        tsContract.parameters.length === 0 && !tsContract.request_body && tsContract.responses.length === 0;
       surfaces.push({
         surface_id: `route:${method}:${apiPath}`,
         kind: "route",
@@ -1629,7 +1776,14 @@ function extractTsJsSurfaces(
         extractor: "nextjs-pages-router",
         file: relFile,
         lines: [1, 1],
-        details: { method, path: apiPath },
+        details: {
+          method,
+          path: apiPath,
+          ...(noSchemaInSignature ? { no_schema_in_signature: true } : {}),
+          ...(tsContract.parameters.length > 0 ? { parameters: tsContract.parameters } : {}),
+          ...(tsContract.request_body ? { request_body: tsContract.request_body } : {}),
+          ...(tsContract.responses.length > 0 ? { responses: tsContract.responses } : {}),
+        },
       });
     }
   } else {
@@ -1742,12 +1896,13 @@ function extractTsJsSurfaces(
   const restDataSourceStart = /\bthis\.(get|post|put|patch|delete)(?:<[^()\n]+>)?\s*\(/;
   const wsCall = /\bnew\s+WebSocket\(/;
 
-  // Hono router & basePath tracking
-  const isHonoFile = /\bnew\s+Hono\b|from\s+['"]hono(?:\/[^'"]*)?['"]/.test(content);
+  // Hono router & basePath tracking (including @hono/zod-openapi OpenAPIHono & createRoute)
+  const isHonoFile = /\bnew\s+(?:OpenAPI)?Hono\b|from\s+['"](?:@hono\/|hono(?:\/[^'"]*)?['"])/.test(content);
   const honoBasePaths = new Map<string, string>();
   const honoMounts = new Map<string, string>();
+  const honoOpenApiRoutes = new Map<string, { method: string; path: string; request_body?: Record<string, unknown>; responses?: Record<string, unknown>[] }>();
   if (isHonoFile) {
-    for (const hm of content.matchAll(/\b(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*new\s+Hono(?:<[^()]*>)?\s*\([^)]*\)(?:\s*\.basePath\(\s*["']([^"']+)["']\s*\))?/g)) {
+    for (const hm of content.matchAll(/\b(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*new\s+(?:OpenAPI)?Hono(?:<[^()]*>)?\s*\([^)]*\)(?:\s*\.basePath\(\s*["']([^"']+)["']\s*\))?/g)) {
       honoBasePaths.set(hm[1]!, hm[2] ?? "");
     }
     for (const bm of content.matchAll(/\b([\w$]+)\s*=\s*([\w$]+)\.basePath\(\s*["']([^"']+)["']\s*\)/g)) {
@@ -1758,6 +1913,41 @@ function extractTsJsSurfaces(
       const parentPrefix = honoBasePaths.get(rm[1]!) ?? "";
       const fullMount = parentPrefix ? joinPaths(parentPrefix, rm[2]!) : rm[2]!;
       honoMounts.set(rm[3]!, fullMount);
+    }
+    for (const cm of content.matchAll(/\b(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*createRoute\s*\(\s*\{([\s\S]{0,2500}?)\n\}\)/g)) {
+      const body = cm[2]!;
+      const mm = body.match(/\bmethod\s*:\s*['"]([a-zA-Z]+)['"]/);
+      const pm = body.match(/\bpath\s*:\s*['"]([^'"]+)['"]/);
+      if (mm?.[1] && pm?.[1]) {
+        const reqIdx = body.indexOf("request:");
+        const respIdx = body.indexOf("responses:");
+        let reqBody: Record<string, unknown> | undefined;
+        if (reqIdx >= 0) {
+          const reqSlice = body.slice(reqIdx, respIdx > reqIdx ? respIdx : reqIdx + 900);
+          const reqSchemaName = reqSlice.match(/\bschema\s*:\s*([A-Z][A-Za-z0-9_]*|[a-z][A-Za-z0-9_]*Schema)\b/)?.[1];
+          if (reqSchemaName) {
+            const dto = tsDtoIndex?.byName.get(reqSchemaName)?.[0] ?? tsDtoIndex?.byName.get(reqSchemaName.replace(/Schema$/, ""))?.[0];
+            reqBody = { content_type: "application/json", required: true, schema_name: reqSchemaName, fields: dto?.fields ?? [] };
+          }
+        }
+        const resps: Record<string, unknown>[] = [];
+        if (respIdx >= 0) {
+          const respSlice = body.slice(respIdx);
+          for (const rm of respSlice.matchAll(/\b(2\d\d|4\d\d)\s*:\s*\{[\s\S]{0,300}?\bschema\s*:\s*(?:apiSuccessSchema\s*\(\s*)?([A-Z][A-Za-z0-9_]*|[a-z][A-Za-z0-9_]*Schema)\b/g)) {
+            const st = rm[1]!;
+            const sName = rm[2]!;
+            if (resps.some((r) => r.status === st)) continue;
+            const dto = tsDtoIndex?.byName.get(sName)?.[0] ?? tsDtoIndex?.byName.get(sName.replace(/Schema$/, ""))?.[0];
+            resps.push({ status: st, description: st.startsWith("2") ? "OK" : "Error", content_type: "application/json", schema_name: sName, fields: dto?.fields ?? [] });
+          }
+        }
+        honoOpenApiRoutes.set(cm[1]!, {
+          method: mm[1].toUpperCase(),
+          path: pm[1],
+          ...(reqBody ? { request_body: reqBody } : {}),
+          ...(resps.length > 0 ? { responses: resps } : {}),
+        });
+      }
     }
   }
   let activeHonoVar: string | undefined;
@@ -1771,10 +1961,41 @@ function extractTsJsSurfaces(
     const trimmed = line.trim();
     if (trimmed.startsWith("//") || trimmed.startsWith("*")) continue;
 
-    // Hono routes: `app.get("/path", ...)`, `new Hono().post("/path", ...)`, chained `.get("/path", ...)`, and `.route("/prefix", sub)`
+    // Hono routes: `app.get("/path", ...)`, `new Hono().post("/path", ...)`, chained `.get("/path", ...)`, `.openapi(routeDef, ...)`, and `.route("/prefix", sub)`
     if (isHonoFile) {
-      const mHonoAssign = line.match(/\b(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*new\s+Hono\b/);
+      const mHonoAssign = line.match(/\b(?:export\s+)?(?:const|let|var)\s+([\w$]+)\s*=\s*new\s+(?:OpenAPI)?Hono\b/);
       if (mHonoAssign) activeHonoVar = mHonoAssign[1];
+
+      const mHonoOpenApi = line.match(/\b([\w$]+)\.openapi\(\s*([\w$]+)\s*,/);
+      if (mHonoOpenApi) {
+        const routeDef = honoOpenApiRoutes.get(mHonoOpenApi[2]!);
+        if (routeDef) {
+          const receiver = mHonoOpenApi[1]!;
+          const prefix = honoMounts.get(receiver) ?? honoBasePaths.get(receiver) ?? "";
+          const normSub = normalizeRouteTarget(routeDef.path) ?? (routeDef.path.startsWith("/") ? routeDef.path : `/${routeDef.path}`);
+          const routePath = prefix ? joinPaths(prefix, normSub) : normSub;
+          const method = routeDef.method === "ALL" ? "ANY" : routeDef.method;
+          surfaces.push({
+            surface_id: `route:${method}:${routePath}`,
+            kind: "route",
+            facet: "interfaces",
+            package_root: pkgRoot,
+            denominator: "source_heuristic",
+            extractor: "hono",
+            file: relFile,
+            lines: [i + 1, i + 1],
+            symbol: mHonoOpenApi[2]!,
+            details: {
+              method,
+              path: routePath,
+              openapi_route: mHonoOpenApi[2]!,
+              ...(routeDef.request_body ? { request_body: routeDef.request_body } : {}),
+              ...(routeDef.responses && routeDef.responses.length > 0 ? { responses: routeDef.responses } : {}),
+            },
+          });
+          continue;
+        }
+      }
 
       const mHonoRoute =
         line.match(/\b([\w$]+)\.(get|post|put|patch|delete|all)\(\s*([`"'][^`"'\n]+[`"'])/i) ??
@@ -1790,6 +2011,7 @@ function extractTsJsSurfaces(
           const prefix = honoMounts.get(receiver) ?? honoBasePaths.get(receiver) ?? "";
           const routePath = prefix ? joinPaths(prefix, normSub) : normSub;
           const method = rawVerb === "ALL" ? "ANY" : rawVerb;
+          const tsContract = extractTsHandlerContract(lines, i, method, routePath, tsDtoIndex);
           surfaces.push({
             surface_id: `route:${method}:${routePath}`,
             kind: "route",
@@ -1799,7 +2021,13 @@ function extractTsJsSurfaces(
             extractor: "hono",
             file: relFile,
             lines: [i + 1, i + 1],
-            details: { method, path: routePath },
+            details: {
+              method,
+              path: routePath,
+              ...(tsContract.parameters.length > 0 ? { parameters: tsContract.parameters } : {}),
+              ...(tsContract.request_body ? { request_body: tsContract.request_body } : {}),
+              ...(tsContract.responses.length > 0 ? { responses: tsContract.responses } : {}),
+            },
           });
           continue;
         }
@@ -1900,6 +2128,9 @@ function extractTsJsSurfaces(
       if (mNest) {
         const method = mNest[1]!.toUpperCase();
         const routePath = joinPaths(nestPrefix, mNest[2] ?? "");
+        const nestContract = extractNestActionContract(lines, i, method, routePath, tsDtoIndex);
+        const noSchemaInSignature =
+          nestContract.parameters.length === 0 && !nestContract.request_body && nestContract.responses.length === 0;
         surfaces.push({
           surface_id: `route:${method}:${routePath}`,
           kind: "route",
@@ -1909,7 +2140,15 @@ function extractTsJsSurfaces(
           extractor: "nestjs",
           file: relFile,
           lines: [i + 1, i + 1],
-          details: { method, path: routePath },
+          ...(nestContract.actionName ? { symbol: nestContract.actionName } : {}),
+          details: {
+            method,
+            path: routePath,
+            ...(noSchemaInSignature ? { no_schema_in_signature: true } : {}),
+            ...(nestContract.parameters.length > 0 ? { parameters: nestContract.parameters } : {}),
+            ...(nestContract.request_body ? { request_body: nestContract.request_body } : {}),
+            ...(nestContract.responses.length > 0 ? { responses: nestContract.responses } : {}),
+          },
         });
         continue;
       }
@@ -1926,6 +2165,9 @@ function extractTsJsSurfaces(
       const paths = routerMounts(receiver);
       for (const mount of paths.length ? paths : [{ path: "", lines: [] }]) {
         const routePath = mount.path ? joinPaths(mount.path, mExpr[3]!) : mExpr[3]!;
+        const tsContract = extractTsHandlerContract(lines, i, method, routePath, tsDtoIndex);
+        const noSchemaInSignature =
+          tsContract.parameters.length === 0 && !tsContract.request_body && tsContract.responses.length === 0;
         surfaces.push({
           surface_id: `route:${method}:${routePath}`,
           kind: "route",
@@ -1939,6 +2181,10 @@ function extractTsJsSurfaces(
             method, path: routePath,
             ...(mount.lines.length ? { mount_lines: mount.lines } : {}),
             ...(!paths.length ? { unresolved_mount: true } : {}),
+            ...(noSchemaInSignature ? { no_schema_in_signature: true } : {}),
+            ...(tsContract.parameters.length > 0 ? { parameters: tsContract.parameters } : {}),
+            ...(tsContract.request_body ? { request_body: tsContract.request_body } : {}),
+            ...(tsContract.responses.length > 0 ? { responses: tsContract.responses } : {}),
           },
         });
       }
@@ -2449,22 +2695,131 @@ function extractRustSurfaces(absFile: string, relFile: string, pkgRoot: string, 
 
 // ── 5. Java & Kotlin ─────────────────────────────────────────────────────────
 
-function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: string): SurfaceRecord[] {
+function buildJavaStringConstIndex(
+  javaFiles: readonly string[],
+  readFile?: (absPath: string) => string | undefined,
+): Map<string, string> {
+  const qualified = new Map<string, string>();
+  const unqualified = new Map<string, string | null>();
+  const constRx = /\b(?:(?:public|protected|private|static|final)\s+)*String\s+([A-Z_][A-Z0-9_]{2,})\s*=\s*"((?:[^"\\]|\\.)*)"/g;
+  for (const absFile of javaFiles) {
+    let content: string | undefined;
+    try {
+      content = readFile ? readFile(absFile) : fs.readFileSync(absFile, "utf8");
+    } catch {
+      continue;
+    }
+    if (!content || !content.includes("String")) continue;
+    const clsName = content.match(/\b(?:class|interface)\s+([A-Za-z_][A-Za-z0-9_]*)/)?.[1];
+    let m: RegExpExecArray | null;
+    constRx.lastIndex = 0;
+    while ((m = constRx.exec(content)) !== null) {
+      const name = m[1]!;
+      const val = m[2]!;
+      if (clsName) qualified.set(`${clsName}.${name}`, val);
+      const prev = unqualified.get(name);
+      if (prev === undefined) unqualified.set(name, val);
+      else if (prev !== val) unqualified.set(name, null);
+    }
+  }
+  for (const [k, v] of unqualified) {
+    if (v !== null && !qualified.has(k)) qualified.set(k, v);
+  }
+  return qualified;
+}
+
+function resolveJavaStringExpr(expr: string, consts: ReadonlyMap<string, string>): string | undefined {
+  const parts = expr.split("+").map((p) => p.trim()).filter(Boolean);
+  if (parts.length === 0) return undefined;
+  let out = "";
+  for (const part of parts) {
+    const lit = part.match(/^"((?:[^"\\]|\\.)*)"$/);
+    if (lit) {
+      out += lit[1]!;
+      continue;
+    }
+    const val = consts.get(part) ?? (part.includes(".") ? consts.get(part.split(".").pop()!) : undefined);
+    if (val === undefined) return undefined;
+    out += val;
+  }
+  return out;
+}
+
+/**
+ * Collects interfaces implemented by `@RestController` / `@Controller` classes across the repo,
+ * mapping each interface simple name to any class-level `@RequestMapping` prefix on the implementation.
+ */
+function buildSpringInterfaceImplIndex(
+  javaFiles: readonly string[],
+  readFile?: (absPath: string) => string | undefined,
+): Map<string, string> {
+  const impls = new Map<string, string>();
+  for (const absFile of javaFiles) {
+    let content: string | undefined;
+    try {
+      content = readFile ? readFile(absFile) : fs.readFileSync(absFile, "utf8");
+    } catch {
+      continue;
+    }
+    if (!content || !/@(?:RestController|Controller)\b/.test(content) || !/\bimplements\b/.test(content)) continue;
+    const mClass = content.match(/\bclass\s+[A-Za-z_][A-Za-z0-9_]*(?:\s+extends\s+[A-Za-z0-9_.<>]+)?\s+implements\s+([^{]+)/);
+    if (!mClass?.[1]) continue;
+    const implPrefix =
+      content.match(/@RequestMapping\(\s*(?:[^)"']*(?:value|path)\s*=\s*\{?\s*)?["']([^"']+)["']/)?.[1] ?? "";
+    for (const rawIface of mClass[1].split(",")) {
+      const simple = rawIface.replace(/<[^>]*>/g, "").trim().split(".").pop();
+      if (simple && /^[A-Z][A-Za-z0-9_]*$/.test(simple)) {
+        if (!impls.has(simple) || (!impls.get(simple) && implPrefix)) {
+          impls.set(simple, implPrefix);
+        }
+      }
+    }
+  }
+  return impls;
+}
+
+function extractJavaKotlinSurfaces(
+  absFile: string,
+  relFile: string,
+  pkgRoot: string,
+  repoJavaConsts?: ReadonlyMap<string, string>,
+  springInterfaceImpls?: ReadonlyMap<string, string>,
+  javaDtoIndex?: JavaDtoIndex,
+): SurfaceRecord[] {
   const content = fs.readFileSync(absFile, "utf8");
   const lines = content.split("\n");
   const surfaces: SurfaceRecord[] = [];
+  const isKotlin = relFile.endsWith(".kt") || relFile.endsWith(".kts");
+  const javaImports = lines
+    .map((l) => l.match(/^\s*import\s+(?:static\s+)?([A-Za-z0-9_.*]+)\s*;?/)?.[1])
+    .filter((x): x is string => Boolean(x));
 
-  const isFeignClient = /@FeignClient\b/.test(content);
+  // Collect class-level string constants (e.g. `private static final String CHECK_PATH = "/check";`, Kotlin `const val`)
+  // merged over unambiguous repo-wide Java `static final String` constants.
+  const stringConsts = new Map<string, string>(repoJavaConsts);
+  for (const l of lines) {
+    const cm = l.match(/\b(?:final\s+String|(?:const\s+)?val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String)?\s*=\s*(?:[^\n]*?\?:\s*)?["']([^"'\n]+)["']/);
+    if (cm) stringConsts.set(cm[1]!, cm[2]!);
+  }
+
+  const isFeignClient = /@FeignClient\b/.test(content) || /\binterface\s+\w*FeignClient\b/.test(content);
   const classPrefixMatch =
     content.match(/@RequestMapping\(\s*(?:[^)"']*(?:value|path)\s*=\s*\{?\s*)?["']([^"']+)["']/) ??
     content.match(/@Path\(\s*["']([^"']+)["']\s*\)/);
-  const classPrefix = classPrefixMatch?.[1] ?? "";
+  let classPrefix = classPrefixMatch?.[1] ?? "";
+  if (!classPrefix) {
+    const classConstMatch =
+      content.match(/@(?:Path|RequestMapping)\(\s*(?:(?:value|path)\s*=\s*)?([^)\n]+)\s*\)\s*(?:\r?\n\s*(?:@\w+[^\n]*\r?\n\s*)*)(?:public\s+|protected\s+)?(?:abstract\s+|final\s+)?(?:class|interface)\b/);
+    if (classConstMatch?.[1]) {
+      classPrefix = resolveJavaStringExpr(classConstMatch[1].trim(), stringConsts) ?? "";
+    }
+  }
 
   const springMapping = /@(Get|Post|Put|Patch|Delete)Mapping(?:\(\s*(?:(?:value|path)\s*=\s*\{?\s*)?(?:["']([^"']*)["'])?)?/;
   const springReqMappingMethod = /@RequestMapping\(/;
   const springHttpExchange = /@(Get|Post|Put|Patch|Delete)Exchange(?:\(\s*(?:(?:value|url)\s*=\s*)?(?:["']([^"']*)["'])?)?/;
   const springGraphQl = /@(QueryMapping|MutationMapping|SchemaMapping|DgsQuery|DgsMutation|DgsData|DgsSubscription)\b/;
-  const springKafkaSub = /\b(?:topics|queues|destination|value)\s*=\s*(\{(?:\s*"(?:[^"\\]|\\.)*"\s*,?)+\s*\}|"(?:[^"\\]|\\.)*"|[\w.]+)/;
+  const springKafkaSub = /\b(?:topics|queues|destination|value)\s*=\s*(\{(?:\s*"(?:[^"\\]|\\.)*"\s*,?)+\s*\}|(?:(?:"(?:[^"\\]|\\.)*"|[\w.]+)\s*(?:\+\s*(?:"(?:[^"\\]|\\.)*"|[\w.]+)\s*)*))/;
   const springKafkaPub = /\b(?:kafkaTemplate\.send|rabbitTemplate\.convertAndSend|jmsTemplate\.convertAndSend)\(\s*([^,)]+)/i;
   const springScheduled = /@Scheduled\(/;
   const jpaTable = /@(?:Table|Document|Container)\(\s*(?:[^)"']*(?:name|value|collection|containerName)\s*=\s*)?["']([^"']+)["']/;
@@ -2505,6 +2860,7 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
       details: {
         table: tbl.table,
         ...(tbl.schema ? { schema: tbl.schema } : {}),
+        ...(tbl.superclass ? { extends: tbl.superclass } : {}),
         ...(tbl.columns.length > 0
           ? {
               columns: tbl.columns.map((c) => c.name),
@@ -2513,13 +2869,6 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
           : {}),
       },
     });
-  }
-
-  // Collect class-level string constants (e.g. `private static final String CHECK_PATH = "/check";`, Kotlin `const val`)
-  const stringConsts = new Map<string, string>();
-  for (const l of lines) {
-    const cm = l.match(/\b(?:final\s+String|(?:const\s+)?val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String)?\s*=\s*(?:[^\n]*?\?:\s*)?["']([^"'\n]+)["']/);
-    if (cm) stringConsts.set(cm[1]!, cm[2]!);
   }
 
   // Java/Kotlin gRPC server ImplBase detection
@@ -2574,26 +2923,53 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
       const method = mSpring[1]!.toUpperCase();
       const annotation = collectMultiLineExpr(lines, i, 6, false).match(/@(?:Get|Post|Put|Patch|Delete)Mapping\s*(?:\(([^)]*)\))?/);
       const args = annotation?.[1]?.trim() ?? "";
-      const localConstant = args.match(/^(?:(?:value|path)\s*=\s*)?([A-Z_][A-Z_0-9]*)\b/)?.[1];
-      const suffix = mSpring[2] ?? (localConstant ? stringConsts.get(localConstant) : undefined);
-      const unknownPath = suffix === undefined && args !== "" && !/^(?:produces|consumes|params|headers)\s*=/.test(args);
-      const unknownPrefix = /@RequestMapping\(\s*(?:[\w.]+\s*=\s*)?[A-Z_][\w.]*/.test(content) && !classPrefixMatch;
-      const interfaceOnly = /\binterface\s+\w+/.test(content) && !/\bclass\s+\w+/.test(content);
-      const routePath = joinPaths(classPrefix, suffix ?? "");
-      if (isFeignClient) {
-        emitJavaOutbound(method, routePath, i + 1, "java-feign", { client_kind: "feign" });
-      } else {
-        surfaces.push({
-          surface_id: `route:${method}:${routePath}`,
-          kind: "route",
-          facet: "interfaces",
-          package_root: pkgRoot,
-          denominator: "source_heuristic",
-          extractor: "spring-web",
-          file: relFile,
-          lines: [i + 1, i + 1],
-          details: { method, path: routePath, ...((unknownPath || unknownPrefix || interfaceOnly) ? { unresolved_mount: true } : {}) },
-        });
+      const arrayMatch = args.match(/^(?:(?:value|path)\s*=\s*)?\{([^}]+)\}/);
+      const arrayPaths = arrayMatch?.[1]
+        ? [...arrayMatch[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]!)
+        : [];
+      const localConstant = args.match(/^(?:(?:value|path)\s*=\s*)?([A-Za-z_][\w.]*)\b/)?.[1];
+      const resolvedConst = localConstant ? resolveJavaStringExpr(localConstant, stringConsts) : undefined;
+      const suffixes = arrayPaths.length > 0
+        ? arrayPaths
+        : [mSpring[2] ?? resolvedConst];
+      const unknownPath = arrayPaths.length === 0 && suffixes[0] === undefined && args !== "" && !/^(?:produces|consumes|params|headers)\s*=/.test(args);
+      const unknownPrefix = /@RequestMapping\(\s*(?:[\w.]+\s*=\s*)?[A-Z_][\w.]*/.test(content) && !classPrefix;
+      const ifaceMatch = content.match(/\binterface\s+([A-Za-z_][A-Za-z0-9_]*)/);
+      const isInterfaceOnly = Boolean(ifaceMatch) && !/\bclass\s+\w+/.test(content);
+      const implPrefix = isInterfaceOnly && ifaceMatch?.[1] ? springInterfaceImpls?.get(ifaceMatch[1]) : undefined;
+      const interfaceOnly = isInterfaceOnly && implPrefix === undefined && !classPrefix;
+      const effectivePrefix = implPrefix && !classPrefix.startsWith(implPrefix) ? joinPaths(implPrefix, classPrefix) : classPrefix;
+      for (const sfx of suffixes) {
+        const routePath = joinPaths(effectivePrefix, sfx ?? "");
+        if (isFeignClient) {
+          emitJavaOutbound(method, routePath, i + 1, "java-feign", { client_kind: "feign" });
+        } else {
+          const actionContract = extractJavaActionContract(lines, i, method, isKotlin, false, javaImports, javaDtoIndex);
+          const noSchemaInSignature =
+            actionContract.parameters.length === 0 &&
+            !actionContract.request_body &&
+            actionContract.responses.length === 0;
+          surfaces.push({
+            surface_id: `route:${method}:${routePath}`,
+            kind: "route",
+            facet: "interfaces",
+            package_root: pkgRoot,
+            denominator: "source_heuristic",
+            extractor: "spring-web",
+            file: relFile,
+            lines: [i + 1, i + 1],
+            ...(actionContract.actionName ? { symbol: actionContract.actionName } : {}),
+            details: {
+              method,
+              path: routePath,
+              ...((unknownPath || unknownPrefix || interfaceOnly) ? { unresolved_mount: true } : {}),
+              ...(noSchemaInSignature ? { no_schema_in_signature: true } : {}),
+              ...(actionContract.parameters.length > 0 ? { parameters: actionContract.parameters } : {}),
+              ...(actionContract.request_body ? { request_body: actionContract.request_body } : {}),
+              ...(actionContract.responses.length > 0 ? { responses: actionContract.responses } : {}),
+            },
+          });
+        }
       }
       continue;
     }
@@ -2609,6 +2985,11 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
         if (isFeignClient) {
           emitJavaOutbound(method, routePath, i + 1, "java-feign", { client_kind: "feign" });
         } else {
+          const actionContract = extractJavaActionContract(lines, i, method, isKotlin, false, javaImports, javaDtoIndex);
+          const noSchemaInSignature =
+            actionContract.parameters.length === 0 &&
+            !actionContract.request_body &&
+            actionContract.responses.length === 0;
           surfaces.push({
             surface_id: `route:${method}:${routePath}`,
             kind: "route",
@@ -2618,7 +2999,15 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
             extractor: "spring-web",
             file: relFile,
             lines: [i + 1, i + 1],
-            details: { method, path: routePath },
+            ...(actionContract.actionName ? { symbol: actionContract.actionName } : {}),
+            details: {
+              method,
+              path: routePath,
+              ...(noSchemaInSignature ? { no_schema_in_signature: true } : {}),
+              ...(actionContract.parameters.length > 0 ? { parameters: actionContract.parameters } : {}),
+              ...(actionContract.request_body ? { request_body: actionContract.request_body } : {}),
+              ...(actionContract.responses.length > 0 ? { responses: actionContract.responses } : {}),
+            },
           });
         }
         continue;
@@ -2651,8 +3040,26 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
           subPath = mPath[1];
           break;
         }
+        const mPathConst = l.match(/@Path\(\s*([^)\n]+)\s*\)/);
+        if (mPathConst?.[1]) {
+          const expr = mPathConst[1].trim();
+          const resolved = resolveJavaStringExpr(expr, stringConsts);
+          if (resolved) {
+            subPath = resolved;
+            break;
+          }
+          if (/^[A-Za-z_][A-Za-z0-9_.]*$/.test(expr)) {
+            subPath = `/{${expr.split(".").pop()}}`;
+            break;
+          }
+        }
       }
       const routePath = subPath && subPath !== classPrefix ? joinPaths(classPrefix, subPath) : (classPrefix || "/");
+      const actionContract = extractJavaActionContract(lines, i, method, isKotlin, true, javaImports, javaDtoIndex);
+      const noSchemaInSignature =
+        actionContract.parameters.length === 0 &&
+        !actionContract.request_body &&
+        actionContract.responses.length === 0;
       surfaces.push({
         surface_id: `route:${method}:${routePath}`,
         kind: "route",
@@ -2662,7 +3069,15 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
         extractor: "jax-rs",
         file: relFile,
         lines: [i + 1, i + 1],
-        details: { method, path: routePath },
+        ...(actionContract.actionName ? { symbol: actionContract.actionName } : {}),
+        details: {
+          method,
+          path: routePath,
+          ...(noSchemaInSignature ? { no_schema_in_signature: true } : {}),
+          ...(actionContract.parameters.length > 0 ? { parameters: actionContract.parameters } : {}),
+          ...(actionContract.request_body ? { request_body: actionContract.request_body } : {}),
+          ...(actionContract.responses.length > 0 ? { responses: actionContract.responses } : {}),
+        },
       });
       continue;
     }
@@ -2677,6 +3092,7 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
         })
         .join(" ");
       const fnName = nextSig.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/)?.[1] ?? mGql[1]!;
+      const gqlContract = extractJavaActionContract(lines, i, "POST", isKotlin, javaDtoIndex);
       surfaces.push({
         surface_id: `route:GRAPHQL:${fnName}`,
         kind: "route",
@@ -2687,7 +3103,14 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
         file: relFile,
         lines: [i + 1, i + 1],
         symbol: fnName,
-        details: { method: "POST", path: `/graphql#${fnName}`, annotation: mGql[1]! },
+        details: {
+          method: "POST",
+          path: `/graphql#${fnName}`,
+          annotation: mGql[1]!,
+          ...(gqlContract.parameters.length > 0 ? { parameters: gqlContract.parameters } : {}),
+          ...(gqlContract.request_body ? { request_body: gqlContract.request_body } : {}),
+          ...(gqlContract.responses.length > 0 ? { responses: gqlContract.responses } : {}),
+        },
       });
       continue;
     }
@@ -2696,9 +3119,22 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
       const joined = collectMultiLineExpr(lines, i, 6, false);
       const mKafkaSub = joined.match(springKafkaSub);
       if (mKafkaSub?.[1]) {
-        const rawList = mKafkaSub[1];
-        const literals = [...rawList.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(m => {
-          const raw = m[1]!;
+        const rawList = mKafkaSub[1].trim();
+        let literals: string[] = [];
+        if (rawList.startsWith("{")) {
+          literals = [...rawList.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map(m => m[1]!);
+        } else if (rawList.includes("+")) {
+          const resolved = resolveJavaStringExpr(rawList, stringConsts);
+          if (resolved) literals = [resolved];
+        } else {
+          const lit = rawList.match(/^"((?:[^"\\]|\\.)*)"$/);
+          if (lit) literals = [lit[1]!];
+          else {
+            const resolved = resolveJavaStringExpr(rawList, stringConsts);
+            if (resolved) literals = [resolved];
+          }
+        }
+        literals = literals.map(raw => {
           // Resolve Spring property placeholder default: "${my.topic:actual-topic-name}" -> "actual-topic-name"
           const mDefault = raw.match(/^\$\{[^:}]+:([^}]+)\}$/);
           return mDefault?.[1] ? mDefault[1].trim() : raw;
@@ -2715,22 +3151,6 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
               file: relFile,
               lines: [i + 1, i + 1],
               details: { channel: ch },
-            });
-          }
-        } else {
-          const constRef = rawList.trim().match(/^([A-Z_][A-Z0-9_]*)$/)?.[1];
-          const resolved = constRef ? stringConsts.get(constRef) : undefined;
-          if (resolved) {
-            surfaces.push({
-              surface_id: `subscription:${resolved}`,
-              kind: "subscription",
-              facet: "messages_consumed",
-              package_root: pkgRoot,
-              denominator: "source_heuristic",
-              extractor: "spring-kafka",
-              file: relFile,
-              lines: [i + 1, i + 1],
-              details: { channel: resolved },
             });
           }
         }
@@ -3022,11 +3442,59 @@ function extractJavaKotlinSurfaces(absFile: string, relFile: string, pkgRoot: st
 
 // ── 6. C# (.NET) ─────────────────────────────────────────────────────────────
 
+function buildDotnetAppSettingsMap(allFiles: readonly string[]): ReadonlyMap<string, string> {
+  const map = new Map<string, string>();
+  const rank = (name: string): number => {
+    const l = name.toLowerCase();
+    if (l === "appsettings.production.json" || l === "appsettings.prod.json") return 0;
+    if (l === "appsettings.json") return 1;
+    if (l === "appsettings.qa.json" || l === "appsettings.staging.json") return 2;
+    if (l === "appsettings.development.json" || l === "appsettings.dev.json") return 3;
+    if (l === "local.settings.json") return 4;
+    return 5;
+  };
+  const cfgFiles = allFiles
+    .filter((f) => {
+      const base = path.basename(f).toLowerCase();
+      return (base.startsWith("appsettings") && base.endsWith(".json")) || base === "local.settings.json";
+    })
+    .sort((a, b) => rank(path.basename(a)) - rank(path.basename(b)));
+
+  const flatten = (obj: unknown, prefix: string): void => {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return;
+    for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+      const fullKey = prefix ? `${prefix}:${k}` : k;
+      if (typeof v === "string" && v.trim()) {
+        const lk = fullKey.toLowerCase();
+        if (!map.has(lk)) map.set(lk, v.trim());
+      } else if (v && typeof v === "object" && !Array.isArray(v)) {
+        flatten(v, fullKey);
+      }
+    }
+  };
+
+  for (const abs of cfgFiles) {
+    try {
+      const raw = fs.readFileSync(abs, "utf8").replace(/^\uFEFF/, "");
+      const doc = JSON.parse(raw) as Record<string, unknown>;
+      if (path.basename(abs).toLowerCase() === "local.settings.json" && doc.Values && typeof doc.Values === "object") {
+        flatten(doc.Values, "");
+      } else {
+        flatten(doc, "");
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+  return map;
+}
+
 function extractCSharpSurfaces(
   absFile: string,
   relFile: string,
   pkgRoot: string,
   csDtoIndex?: CSharpDtoIndex,
+  csAppSettingsMap?: ReadonlyMap<string, string>,
 ): SurfaceRecord[] {
   const normRel = relFile.replace(/\\/g, "/");
   // Skip historical EF Core migration files (keep *ModelSnapshot.cs as authoritative current schema)
@@ -3263,7 +3731,8 @@ function extractCSharpSurfaces(
   const httpClientStart = /\b([a-zA-Z_][a-zA-Z0-9_]*)\.(GetAsync|GetFromJsonAsync|GetStringAsync|GetStreamAsync|PostAsync|PostAsJsonAsync|PutAsync|PutAsJsonAsync|PatchAsync|DeleteAsync)(?:<[^()\n]+>)?\s*\(/;
   const httpReqMsgStart = /\bnew\s+HttpRequestMessage\s*\(/;
   const restRequestStart = /\bnew\s+RestRequest\s*\(/;
-  const nonHttpReceiverRx = /(?:repo|repository|store|db|context|collection|container|cache|redis|blob|table|queue|cosmos|mongo|set|dao|dal|storage)$/i;
+  const nonHttpReceiverRx = /(?:repo|repository|store|db|context|collection|container|cache|redis|blob|table|queue|cosmos|mongo|set|dao|dal|storage|bus|broker|producer|publisher|mediator|sender|servicebus|eventhub|kafka|rabbitmq)$/i;
+  const httpClientReceiverRx = /(?:http|rest|web|api|client|flurl|refit)/i;
   const fileUsesHttpClient = /\b(?:HttpClient|IHttpClientFactory|System\.Net\.Http|HttpRequestMessage|HttpResponseMessage)\b/.test(content);
 
   // EF Core fluent/attribute table mappings (non-migration files)
@@ -3304,8 +3773,28 @@ function extractCSharpSurfaces(
   const csharpGraphQLSend = /\.Send(Query|Mutation)Async(?:<([A-Za-z0-9_.?]+)>)?\s*\(/;
   const massTransitPublish = /\.Publish(?:<([A-Za-z0-9_.]+)>)?\(\s*(?:new\s+([A-Za-z0-9_.]+)\b)?/;
   const serviceBusSender = /\.CreateSender\(\s*"([a-zA-Z0-9_.-]+)"/;
-  const serviceBusSub = /(?:\.CreateProcessor|\[ServiceBusTrigger)\(\s*(?:(?:queueName|topicName)\s*:\s*)?"([a-zA-Z0-9_.-]+)"/;
-  const azFuncQueueSub = /\[(?:QueueTrigger|EventHubTrigger|CosmosDBTrigger)\(\s*(?:(?:queueName|eventHubName|databaseName)\s*:\s*)?"([a-zA-Z0-9_.-]+)"/;
+  const serviceBusSub = /(?:\.CreateProcessor|\[ServiceBusTrigger)\(\s*(?:(?:queueName|topicName)\s*:\s*)?"([a-zA-Z0-9_.:%-]+)"/;
+  const azFuncQueueSub = /\[(?:QueueTrigger|EventHubTrigger|CosmosDBTrigger|BlobTrigger)\(\s*(?:(?:queueName|eventHubName|databaseName|blobPath)\s*:\s*)?"([a-zA-Z0-9_./:%{}-]+)"/;
+  const azFuncOutTopic = /\[(?:ServiceBusOutput|EventHubOutput|QueueOutput)\(\s*(?:(?:queueOrTopicName|eventHubName|queueName)\s*:\s*)?"([a-zA-Z0-9_.:%-]+)"/;
+  const azFuncEventGridOut = /\[EventGridOutput\([^)]*?(?:Connection|TopicEndpointUri)\s*=\s*"([^"]+)"/;
+  const azFuncEventGridSub = /\[EventGridTrigger\b/;
+  const azFuncOutCosmos = /\[CosmosDBOutput\(\s*(?:databaseName\s*:\s*)?"([a-zA-Z0-9_.:%-]+)"\s*,\s*(?:containerName\s*:\s*)?"([a-zA-Z0-9_.:%-]+)"/;
+
+  const resolveAzBindingName = (raw: string): { channel: string; configKey?: string } => {
+    const mPct = raw.match(/^%([^%]+)%$/);
+    if (!mPct) return { channel: raw };
+    const cfgKey = mPct[1]!.trim();
+    const resolved = csAppSettingsMap?.get(cfgKey.toLowerCase());
+    if (resolved && !resolved.startsWith("%") && !resolved.startsWith("$")) {
+      return { channel: resolved, configKey: cfgKey };
+    }
+    const fallback = cfgKey
+      .toLowerCase()
+      .replace(/(?::(?:queuename|topicname|subscriptionname|containername|containerid|container|databasename|databaseid|database|name|connectionstring|connection))$/i, "")
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    return { channel: fallback || cfgKey.toLowerCase().replace(/[^a-z0-9]+/g, "-"), configKey: cfgKey };
+  };
   const rabbitPublish = /\.BasicPublish(?:Async)?\([^)]*routingKey\s*:\s*"([a-zA-Z0-9_.-]+)"/;
   const rabbitConsume = /\.BasicConsume(?:Async)?\([^)]*queue\s*:\s*"([a-zA-Z0-9_.-]+)"/;
   const capSubscribe = /\[CapSubscribe\(\s*"([a-zA-Z0-9_.-]+)"/;
@@ -3386,6 +3875,10 @@ function extractCSharpSurfaces(
         usingNamespaces,
         csDtoIndex,
       );
+      const noSchemaInSignature =
+        actionContract.parameters.length === 0 &&
+        !actionContract.request_body &&
+        actionContract.responses.length === 0;
       surfaces.push({
         surface_id: `route:${method}:${routePath}`,
         kind: "route",
@@ -3399,6 +3892,7 @@ function extractCSharpSurfaces(
         details: {
           method,
           path: routePath,
+          ...(noSchemaInSignature ? { no_schema_in_signature: true } : {}),
           ...(actionContract.parameters.length > 0 ? { parameters: actionContract.parameters } : {}),
           ...(actionContract.request_body ? { request_body: actionContract.request_body } : {}),
           ...(actionContract.responses.length > 0 ? { responses: actionContract.responses } : {}),
@@ -3410,13 +3904,19 @@ function extractCSharpSurfaces(
     if (azHttpTriggerStart.test(line)) {
       const expr = collectMultiLineExpr(lines, i, 6, false);
       const routeMatch = expr.match(/\bRoute\s*=\s*"([^"]+)"/i);
-      const fnNameMatch = lines.slice(Math.max(0, i - 4), i + 1).join(" ").match(/\[Function(?:Name)?\(\s*"([^"]+)"\s*\)\]/);
-      const rawRoute = routeMatch?.[1] ?? fnNameMatch?.[1];
+      const fnNameMatch = lines
+        .slice(Math.max(0, i - 4), i + 1)
+        .join(" ")
+        .match(/\[Function(?:Name)?\(\s*(?:"([^"]+)"|nameof\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\))\s*\)\]/);
+      const rawRoute = routeMatch?.[1] ?? fnNameMatch?.[1] ?? fnNameMatch?.[2];
       if (rawRoute) {
         const routePath = rawRoute.startsWith("/") ? rawRoute : `/api/${rawRoute.replace(/^\/+/, "")}`;
         const verbMatches = [...expr.matchAll(/"(get|post|put|patch|delete|head|options)"/gi)].map((m) => m[1]!.toUpperCase());
         const methods = verbMatches.length > 0 ? [...new Set(verbMatches)] : ["ANY"];
         for (const method of methods) {
+          const fnContract = extractAspNetActionContract(lines, Math.max(0, i - 3), method, true, usingNamespaces, csDtoIndex);
+          const noSchemaInSignature =
+            fnContract.parameters.length === 0 && !fnContract.request_body && fnContract.responses.length === 0;
           pushUnique({
             surface_id: `route:${method}:${routePath}`,
             kind: "route",
@@ -3426,7 +3926,15 @@ function extractCSharpSurfaces(
             extractor: "azure-functions-http",
             file: relFile,
             lines: [i + 1, i + 1],
-            details: { method, path: routePath },
+            ...(fnContract.actionName ? { symbol: fnContract.actionName } : {}),
+            details: {
+              method,
+              path: routePath,
+              ...(noSchemaInSignature ? { no_schema_in_signature: true } : {}),
+              ...(fnContract.parameters.length > 0 ? { parameters: fnContract.parameters } : {}),
+              ...(fnContract.request_body ? { request_body: fnContract.request_body } : {}),
+              ...(fnContract.responses.length > 0 ? { responses: fnContract.responses } : {}),
+            },
           });
         }
       }
@@ -3440,6 +3948,41 @@ function extractCSharpSurfaces(
         const method = mMin[2]!.replace(/^Map/i, "").toUpperCase();
         const groupPrefix = mapGroups.get(receiver) ?? "";
         const routePath = groupPrefix ? joinPaths(groupPrefix, mMin[3]!) : mMin[3]!;
+        // Extract minimal API lambda / named handler method DTO param & TypedResults/Produces<T> response
+        const namedHandler = expr.match(/,\s*([A-Z][A-Za-z0-9_]*)\s*\)/)?.[1];
+        let fnContract: ReturnType<typeof extractAspNetActionContract> | undefined;
+        if (namedHandler) {
+          const fnRe = new RegExp(`\\b${namedHandler}\\s*\\(`);
+          const fnIdx = lines.findIndex((l) => fnRe.test(l) && !/\.\s*Map(?:Get|Post|Put|Patch|Delete)\b/i.test(l));
+          if (fnIdx > 0) {
+            fnContract = extractAspNetActionContract(lines, fnIdx - 1, method, true, usingNamespaces, csDtoIndex);
+          }
+        }
+        const minBodyCandidates: string[] = [];
+        const minParamRe = /(?:[A-Z][A-Za-z0-9_]*\.)*([A-Z][A-Za-z0-9_]*)(?:\[\])?\s+[a-z_][A-Za-z0-9_]*\s*(?:,|\)\s*=>)/g;
+        let pm: RegExpExecArray | null;
+        while ((pm = minParamRe.exec(expr)) !== null) {
+          const typeName = pm[1]!;
+          if (/^(?:HttpContext|HttpRequest|HttpResponse|CancellationToken|ClaimsPrincipal|IServiceProvider|IHttpClientFactory|IMessageBus|ILogger|IConfiguration)$/.test(typeName)) continue;
+          if (/^I[A-Z]/.test(typeName)) continue;
+          minBodyCandidates.push(typeName);
+        }
+        const matchedMinDto = csDtoIndex
+          ? minBodyCandidates.map((n) => csDtoIndex.byName.get(n)?.[0]).find(Boolean)
+          : undefined;
+        const fallbackMinType = !matchedMinDto && /^(POST|PUT|PATCH)$/.test(method) ? minBodyCandidates[0] : undefined;
+        const prodMatch = lines.slice(i, Math.min(lines.length, i + 6)).join(" ").match(/\.Produces\s*<\s*(?:[A-Z][A-Za-z0-9_]*\.)*([A-Z][A-Za-z0-9_]*)\s*>\s*\(\s*(\d{3})?/);
+        const respDto = prodMatch?.[1] && csDtoIndex ? csDtoIndex.byName.get(prodMatch[1])?.[0] : undefined;
+        const reqBody = fnContract?.request_body ?? (matchedMinDto
+          ? { content_type: "application/json", required: true, schema_name: matchedMinDto.name, fields: matchedMinDto.fields }
+          : fallbackMinType
+            ? { content_type: "application/json", required: true, schema_name: fallbackMinType, fields: [] }
+            : undefined);
+        const resps = (fnContract?.responses.length ? fnContract.responses : null) ?? (prodMatch?.[1]
+          ? [{ status: prodMatch[2] ?? "200", description: "OK", content_type: "application/json", schema_name: prodMatch[1], fields: respDto?.fields ?? [] }]
+          : []);
+        const params = fnContract?.parameters ?? [];
+        const noSchemaInSignature = params.length === 0 && !reqBody && resps.length === 0;
         surfaces.push({
           surface_id: `route:${method}:${routePath}`,
           kind: "route",
@@ -3449,7 +3992,15 @@ function extractCSharpSurfaces(
           extractor: "aspnetcore-minimal",
           file: relFile,
           lines: [i + 1, i + 1],
-          details: { method, path: routePath },
+          ...(namedHandler ? { symbol: namedHandler } : {}),
+          details: {
+            method,
+            path: routePath,
+            ...(noSchemaInSignature ? { no_schema_in_signature: true } : {}),
+            ...(params.length > 0 ? { parameters: params } : {}),
+            ...(reqBody ? { request_body: reqBody } : {}),
+            ...(resps.length > 0 ? { responses: resps } : {}),
+          },
         });
         continue;
       }
@@ -3621,7 +4172,8 @@ function extractCSharpSurfaces(
         const isJsonHttp = fn.includes("fromjson") || fn.includes("asjson") || fn.includes("getstring") || fn.includes("getstream");
         const isNonHttpReceiver = nonHttpReceiverRx.test(receiver);
         const resolved = extractUrlFromExpr(rawArg, lines, i, csConsts);
-        if (!isNonHttpReceiver && (isJsonHttp || fileUsesHttpClient || (resolved && /\/|https?:\/\//i.test(resolved)))) {
+        const hasUrlArg = Boolean(resolved && /\/|https?:\/\//i.test(resolved));
+        if (!isNonHttpReceiver && (isJsonHttp || hasUrlArg || (fileUsesHttpClient && httpClientReceiverRx.test(receiver)))) {
           const method = fn.startsWith("post")
             ? "POST"
             : fn.startsWith("put")
@@ -3883,6 +4435,7 @@ function extractCSharpSurfaces(
           details: {
             method: "POST",
             protocol: "graphql",
+            path: "/graphql",
             operation_kind: opKind,
             ...(respType ? { response_type: respType } : {}),
             client_kind: "graphql-client",
@@ -3968,10 +4521,16 @@ function extractCSharpSurfaces(
         details: { channel: mSbSend[1]! },
       });
     }
-    const mSbSub = line.match(serviceBusSub);
+    const azWindow =
+      /\[(?:ServiceBusTrigger|QueueTrigger|EventHubTrigger|CosmosDBTrigger|BlobTrigger|ServiceBusOutput|EventHubOutput|QueueOutput|EventGridOutput|CosmosDBOutput)\b/.test(line)
+        ? lines.slice(i, Math.min(lines.length, i + 7)).join(" ")
+        : line;
+
+    const mSbSub = azWindow.match(serviceBusSub);
     if (mSbSub) {
+      const { channel, configKey } = resolveAzBindingName(mSbSub[1]!);
       pushUnique({
-        surface_id: `subscription:${mSbSub[1]!}`,
+        surface_id: `subscription:${channel}`,
         kind: "subscription",
         facet: "messages_consumed",
         package_root: pkgRoot,
@@ -3979,7 +4538,7 @@ function extractCSharpSurfaces(
         extractor: "azure-servicebus",
         file: relFile,
         lines: [i + 1, i + 1],
-        details: { channel: mSbSub[1]! },
+        details: { channel, ...(configKey ? { config_key: configKey } : {}) },
       });
     }
     const mRbPub = line.match(rabbitPublish);
@@ -4038,10 +4597,11 @@ function extractCSharpSurfaces(
         details: { channel: mCapPub[1]! },
       });
     }
-    const mAzQ = line.match(azFuncQueueSub);
+    const mAzQ = azWindow.match(azFuncQueueSub);
     if (mAzQ) {
+      const { channel, configKey } = resolveAzBindingName(mAzQ[1]!);
       pushUnique({
-        surface_id: `subscription:${mAzQ[1]!}`,
+        surface_id: `subscription:${channel}`,
         kind: "subscription",
         facet: "messages_consumed",
         package_root: pkgRoot,
@@ -4049,7 +4609,78 @@ function extractCSharpSurfaces(
         extractor: "azure-functions",
         file: relFile,
         lines: [i + 1, i + 1],
-        details: { channel: mAzQ[1]! },
+        details: { channel, ...(configKey ? { config_key: configKey } : {}) },
+      });
+    }
+
+    if (azFuncEventGridSub.test(line)) {
+      const fnNameMatch = lines.slice(Math.max(0, i - 4), Math.min(lines.length, i + 4)).join(" ")
+        .match(/\[Function(?:Name)?\(\s*(?:nameof\(([A-Za-z0-9_]+)\)|"([^"]+)")/);
+      const channel = (fnNameMatch?.[1] ?? fnNameMatch?.[2] ?? path.basename(relFile, ".cs"))
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-");
+      pushUnique({
+        surface_id: `subscription:eventgrid-${channel}`,
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "azure-functions",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel: `eventgrid-${channel}`, transport: "eventgrid" },
+      });
+    }
+
+    const mAzOutTopic = azWindow.match(azFuncOutTopic);
+    if (mAzOutTopic) {
+      const { channel, configKey } = resolveAzBindingName(mAzOutTopic[1]!);
+      pushUnique({
+        surface_id: `topic:${channel}`,
+        kind: "topic",
+        facet: "messages_published",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "azure-functions",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel, ...(configKey ? { config_key: configKey } : {}) },
+      });
+    }
+
+    const mAzEgOut = azWindow.match(azFuncEventGridOut);
+    if (mAzEgOut) {
+      const rawConn = mAzEgOut[1]!.trim();
+      const channel = rawConn.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+      if (channel) {
+        pushUnique({
+          surface_id: `topic:${channel}`,
+          kind: "topic",
+          facet: "messages_published",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "azure-functions",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: { channel, config_key: rawConn, transport: "eventgrid" },
+        });
+      }
+    }
+
+    const mAzOutCosmos = azWindow.match(azFuncOutCosmos);
+    if (mAzOutCosmos) {
+      const db = resolveAzBindingName(mAzOutCosmos[1]!).channel;
+      const container = resolveAzBindingName(mAzOutCosmos[2]!).channel;
+      pushUnique({
+        surface_id: `table:${container}`,
+        kind: "table",
+        facet: "stores",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "azure-functions",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { table: container, database: db, store_kind: "cosmosdb" },
       });
     }
 
@@ -4121,7 +4752,11 @@ function extractCSharpSurfaces(
       });
     }
     if (azFuncTimer.test(line)) {
-      const fnName = lines.slice(Math.max(0, i - 3), i + 1).join("\n").match(/\[Function(?:Name)?\(\s*"([^"]+)"/)?.[1];
+      const fnNameMatch = lines
+        .slice(Math.max(0, i - 4), i + 1)
+        .join("\n")
+        .match(/\[Function(?:Name)?\(\s*(?:"([^"]+)"|nameof\(\s*([A-Za-z_][A-Za-z0-9_]*)\s*\))/);
+      const fnName = fnNameMatch?.[1] ?? fnNameMatch?.[2];
       if (fnName) {
         const azSched = extractAzureTimerSchedule(line);
         pushUnique({
@@ -4296,7 +4931,22 @@ function extractApexClassSurfaces(
       if (!mVerb) continue;
       const method = mVerb[1]!.toUpperCase();
       const sig = lines.slice(i + 1, Math.min(lines.length, i + 5)).join(" ");
-      const fnName = sig.match(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/)?.[1];
+      const sigMatch = sig.match(/\b(?:global|public)\s+static\s+([A-Za-z0-9_<>,.\s]+?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)/i);
+      const fnName = sigMatch?.[2] ?? sig.match(/\b([A-Za-z_][A-Za-z0-9_]*)\s*\(/)?.[1];
+      const retType = sigMatch?.[1]?.trim();
+      const rawParams = sigMatch?.[3]?.trim() ?? "";
+      const apexFields = rawParams
+        ? rawParams.split(",").map((p) => {
+            const pm = p.trim().match(/^([A-Za-z0-9_<>.,]+)\s+([A-Za-z_][A-Za-z0-9_]*)$/);
+            return pm ? { name: pm[2]!, type: pm[1]!, required: true } : null;
+          }).filter((f): f is { name: string; type: string; required: boolean } => f !== null)
+        : [];
+      const apexReqBody = (method === "POST" || method === "PUT" || method === "PATCH") && apexFields.length > 0
+        ? { content_type: "application/json", required: true, schema_name: `${fnName ?? "apex"}Request`, fields: apexFields }
+        : undefined;
+      const apexResps = retType && !/^void$/i.test(retType)
+        ? [{ status: "200", description: "OK", content_type: "application/json", schema_name: retType, fields: [] }]
+        : [];
       surfaces.push({
         surface_id: `route:${method}:${fullPath}`,
         kind: "route",
@@ -4307,17 +4957,26 @@ function extractApexClassSurfaces(
         file: relFile,
         lines: [i + 1, i + 1],
         ...(fnName ? { symbol: fnName } : {}),
-        details: { method, path: fullPath, url_mapping: rawMapping },
+        details: {
+          method,
+          path: fullPath,
+          url_mapping: rawMapping,
+          ...(apexReqBody ? { request_body: apexReqBody } : {}),
+          ...(apexResps.length > 0 ? { responses: apexResps } : {}),
+        },
       });
     }
   }
 
-  // 2. Scheduled / Batch Apex jobs
-  const jobMatch = content.match(/\bclass\s+([A-Za-z_][A-Za-z0-9_]*)[^{]*\bimplements\s+[^{]*\b(Schedulable|Database\.Batchable)\b/i);
+  // 2. Scheduled / Batch Apex jobs (strip comments first while preserving line numbers so prose like "class is for ..." never matches)
+  const apexCodeOnly = content
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+    .replace(/\/\/[^\n]*/g, (m) => " ".repeat(m.length));
+  const jobMatch = apexCodeOnly.match(/\bclass\s+([A-Za-z_][A-Za-z0-9_]*)[^{]*\bimplements\s+[^{]*\b(Schedulable|Database\.Batchable)\b/i);
   if (jobMatch) {
     const className = jobMatch[1]!;
     const jobKind = jobMatch[2]!;
-    const lineNum = content.slice(0, jobMatch.index ?? 0).split("\n").length;
+    const lineNum = apexCodeOnly.slice(0, jobMatch.index ?? 0).split("\n").length;
     surfaces.push({
       surface_id: `job:${className}`,
       kind: "job",
@@ -4620,17 +5279,87 @@ export function extractHeuristicSurfaces(
   }
 
   const expressRegistrations = new Set<string>();
+  const mountedFilePrefixes = new Map<string, string>();
   for (const [pkg, files] of tsFilesByPkg) {
     const result = extractExpressMounts(files.filter(f => !generatedFileSet.has(f.rel)), pkg,
       readFile ?? (file => fs.readFileSync(file, "utf8")));
     surfaces.push(...result.surfaces);
     for (const key of result.covered) expressRegistrations.add(key);
+    for (const [rel, prefix] of result.filePrefixes) mountedFilePrefixes.set(rel, prefix);
   }
 
   const nonTestCsFiles = allFiles.filter(
     (absFile) => path.extname(absFile).toLowerCase() === ".cs" && !isTestFile(path.relative(repoDir, absFile)),
   );
   const csDtoIndex = nonTestCsFiles.length > 0 ? buildCSharpDtoIndex(nonTestCsFiles, readFile) : undefined;
+  const csAppSettingsMap = nonTestCsFiles.length > 0 ? buildDotnetAppSettingsMap(allFiles) : undefined;
+  const nonTestJavaFiles = allFiles.filter(
+    (absFile) => path.extname(absFile).toLowerCase() === ".java" && !isTestFile(path.relative(repoDir, absFile)),
+  );
+  const nonTestJavaKtFiles = allFiles.filter(
+    (absFile) => {
+      const rel = path.relative(repoDir, absFile);
+      const e = path.extname(absFile).toLowerCase();
+      return (e === ".java" || e === ".kt") && !isTestFile(rel) && !generatedFileSet.has(rel);
+    },
+  );
+  const repoJavaConsts = nonTestJavaFiles.length > 0 ? buildJavaStringConstIndex(nonTestJavaFiles, readFile) : undefined;
+  const springInterfaceImpls = nonTestJavaFiles.length > 0 ? buildSpringInterfaceImplIndex(nonTestJavaFiles, readFile) : undefined;
+  const javaDtoIndex = nonTestJavaKtFiles.length > 0 ? buildJavaDtoIndex(nonTestJavaKtFiles, readFile) : undefined;
+
+  const nonTestGoFiles = allFiles.filter((absFile) => {
+    const rel = path.relative(repoDir, absFile);
+    return path.extname(absFile).toLowerCase() === ".go" && !isTestFile(rel) && !generatedFileSet.has(rel);
+  });
+  const goChiMounts = nonTestGoFiles.length > 0 ? buildGoChiMountIndex(nonTestGoFiles, readFile) : undefined;
+  const goDtoIndex = nonTestGoFiles.length > 0 ? buildGoDtoIndex(nonTestGoFiles, readFile) : undefined;
+
+  const nonTestTsFiles = allFiles.filter((absFile) => {
+    const rel = path.relative(repoDir, absFile);
+    const e = path.extname(absFile).toLowerCase();
+    return (e === ".ts" || e === ".tsx") && !isTestFile(rel) && !generatedFileSet.has(rel);
+  });
+  const tsDtoIndex = nonTestTsFiles.length > 0 ? buildTsDtoIndex(nonTestTsFiles, readFile) : undefined;
+
+  // Enrich Express/Hono mount-resolved route surfaces with TypeScript/Zod request & response contracts
+  if (tsDtoIndex && expressRegistrations.size > 0) {
+    const fileLinesCache = new Map<string, readonly string[]>();
+    for (let idx = 0; idx < surfaces.length; idx++) {
+      const s = surfaces[idx]!;
+      if (s.kind !== "route" || (s.extractor !== "ts-router" && s.extractor !== "hono")) continue;
+      if (s.details?.request_body || (Array.isArray(s.details?.responses) && s.details.responses.length > 0)) continue;
+      const lineNum = s.lines?.[0];
+      if (!lineNum) continue;
+      let fileLines = fileLinesCache.get(s.file);
+      if (!fileLines) {
+        const abs = path.join(repoDir, s.file);
+        const content = readFile ? readFile(abs) : (fs.existsSync(abs) ? fs.readFileSync(abs, "utf8") : undefined);
+        fileLines = content ? content.split(/\r?\n/) : [];
+        fileLinesCache.set(s.file, fileLines);
+      }
+      if (fileLines.length === 0) continue;
+      const method = String(s.details?.method ?? "ANY").toUpperCase();
+      const routePath = typeof s.details?.path === "string" ? s.details.path : "/";
+      const tsContract = extractTsHandlerContract(fileLines, Math.max(0, lineNum - 1), method, routePath, tsDtoIndex);
+      if (tsContract.request_body || tsContract.responses.length > 0 || tsContract.parameters.length > 0) {
+        surfaces[idx] = {
+          ...s,
+          details: {
+            ...s.details,
+            ...(tsContract.parameters.length > 0 && !s.details?.parameters ? { parameters: tsContract.parameters } : {}),
+            ...(tsContract.request_body ? { request_body: tsContract.request_body } : {}),
+            ...(tsContract.responses.length > 0 ? { responses: tsContract.responses } : {}),
+          },
+        };
+      }
+    }
+  }
+
+  const nonTestPyFiles = allFiles.filter((absFile) => {
+    const rel = path.relative(repoDir, absFile);
+    return path.extname(absFile).toLowerCase() === ".py" && !isTestFile(rel) && !generatedFileSet.has(rel);
+  });
+  const pyDtoIndex = nonTestPyFiles.length > 0 ? buildPythonDtoIndex(nonTestPyFiles, readFile) : undefined;
 
   for (const absFile of allFiles) {
     const relFile = path.relative(repoDir, absFile);
@@ -4641,20 +5370,45 @@ export function extractHeuristicSurfaces(
 
     if (ext === ".go") {
       if (!generatedFileSet.has(relFile)) {
-        surfaces.push(...extractGoSurfaces(absFile, relFile, pkgRoot));
+        surfaces.push(...extractGoSurfaces(absFile, relFile, pkgRoot, goChiMounts, goDtoIndex));
       }
     } else if (ext === ".py") {
-      surfaces.push(...extractPythonSurfaces(absFile, relFile, pkgRoot));
+      surfaces.push(...extractPythonSurfaces(absFile, relFile, pkgRoot, pyDtoIndex));
     } else if (ext === ".ts" || ext === ".tsx" || ext === ".js" || ext === ".jsx" || ext === ".mjs" || ext === ".cjs") {
-      const found = extractTsJsSurfaces(absFile, relFile, pkgRoot, pkgByPath.get(pkgRoot)?.frameworks.some(f => f.name === "next") ?? false, generatedFileSet, readFile);
-      surfaces.push(...found.filter(s => s.extractor !== "ts-router" || !expressRegistrations.has(`${s.file}:${s.lines?.[0]}`)));
+      const found = extractTsJsSurfaces(absFile, relFile, pkgRoot, pkgByPath.get(pkgRoot)?.frameworks.some(f => f.name === "next") ?? false, generatedFileSet, readFile, tsDtoIndex);
+      const mountPrefix = mountedFilePrefixes.get(relFile);
+      // File-based Express/TS routing: `src/router/api/v1/customers/[customerId]/get.ts` with `router.get('/', ...)`
+      const fileRouteMatch = !mountPrefix
+        ? relFile.replace(/\\/g, "/").match(/(?:^|\/)(?:router|routes)\/(.+)\/(?:get|post|put|patch|delete|head|options)\.(?:[cm]?[jt]sx?)$/i)
+        : undefined;
+      const fileRoutePrefix = fileRouteMatch?.[1]
+        ? "/" + fileRouteMatch[1].replace(/\[([^\]]+)\]/g, ":$1")
+        : undefined;
+      for (const s of found) {
+        if ((s.extractor === "ts-router" || s.extractor === "hono") && expressRegistrations.has(`${s.file}:${s.lines?.[0]}`)) continue;
+        if (s.kind === "route" && (s.extractor === "hono" || s.extractor === "ts-router") && !s.details?.mount_target) {
+          const curPath = typeof s.details?.path === "string" ? s.details.path : "";
+          const prefix = mountPrefix ?? (curPath === "/" ? fileRoutePrefix : undefined);
+          if (prefix && !curPath.startsWith(prefix)) {
+            const fullPath = joinPaths(prefix, curPath);
+            const method = String(s.details?.method ?? "ANY");
+            surfaces.push({
+              ...s,
+              surface_id: `route:${method}:${fullPath}`,
+              details: { ...s.details, path: fullPath, ...(fileRoutePrefix && !mountPrefix ? { unresolved_mount: undefined } : {}) },
+            });
+            continue;
+          }
+        }
+        surfaces.push(s);
+      }
     } else if (ext === ".rs") {
       const crateName = pkgByPath.get(pkgRoot)?.name ?? path.basename(pkgRoot);
       surfaces.push(...extractRustSurfaces(absFile, relFile, pkgRoot, crateName));
     } else if (ext === ".java" || ext === ".kt") {
-      surfaces.push(...extractJavaKotlinSurfaces(absFile, relFile, pkgRoot));
+      surfaces.push(...extractJavaKotlinSurfaces(absFile, relFile, pkgRoot, repoJavaConsts, springInterfaceImpls, javaDtoIndex));
     } else if (ext === ".cs") {
-      surfaces.push(...extractCSharpSurfaces(absFile, relFile, pkgRoot, csDtoIndex));
+      surfaces.push(...extractCSharpSurfaces(absFile, relFile, pkgRoot, csDtoIndex, csAppSettingsMap));
     } else if (ext === ".cls") {
       surfaces.push(...extractApexClassSurfaces(absFile, relFile, pkgRoot, sfNamedCreds, readFile));
     } else if (ext === ".trigger") {
@@ -4678,39 +5432,103 @@ export function extractHeuristicSurfaces(
   if (neededCsEntities.size > 0) {
     const resolvedByClass = new Map<string, ReturnType<typeof extractCSharpClassColumnsAst> extends Map<string, infer V> ? V : never>();
     const definedClasses = new Set<string>();
-    for (const absFile of allFiles) {
-      if (!absFile.endsWith(".cs")) continue;
-      const relFile = path.relative(repoDir, absFile);
-      if (isTestFile(relFile)) continue;
-      let content: string | undefined;
-      try {
-        content = readFile ? readFile(absFile) : fs.readFileSync(absFile, "utf8");
-      } catch {
-        content = undefined;
-      }
-      if (!content) continue;
-      let hasCandidate = false;
-      for (const name of neededCsEntities) {
-        if (content.includes(name)) {
-          if (new RegExp(`\\b(?:class|record|struct)\\s+${name}\\b`).test(content)) {
-            definedClasses.add(name);
-          }
-          if (!resolvedByClass.has(name)) {
-            hasCandidate = true;
+    const baseClassByEntity = new Map<string, string>();
+    const scanCsClasses = (targets: Set<string>): void => {
+      for (const absFile of allFiles) {
+        if (!absFile.endsWith(".cs")) continue;
+        const relFile = path.relative(repoDir, absFile);
+        if (isTestFile(relFile)) continue;
+        let content: string | undefined;
+        try {
+          content = readFile ? readFile(absFile) : fs.readFileSync(absFile, "utf8");
+        } catch {
+          content = undefined;
+        }
+        if (!content) continue;
+        let hasCandidate = false;
+        for (const name of targets) {
+          if (content.includes(name)) {
+            const declMatch = content.match(new RegExp(`\\b(?:class|record|struct)\\s+${name}(?:<[^>]+>)?(?:\\s*:\\s*([A-Za-z_][A-Za-z0-9_.]*))?`));
+            if (declMatch) {
+              definedClasses.add(name);
+              const baseName = declMatch[1]?.replace(/^.*\./, "").trim();
+              if (baseName && !/^I[A-Z]/.test(baseName)) {
+                baseClassByEntity.set(name, baseName);
+              }
+            }
+            if (!resolvedByClass.has(name)) {
+              hasCandidate = true;
+            }
           }
         }
+        if (!hasCandidate) continue;
+        const extracted = extractCSharpClassColumnsAst(content, targets);
+        for (const [clsName, cols] of extracted) {
+          if (!resolvedByClass.has(clsName)) resolvedByClass.set(clsName, cols);
+        }
       }
-      if (!hasCandidate) continue;
-      const extracted = extractCSharpClassColumnsAst(content, neededCsEntities);
-      for (const [clsName, cols] of extracted) {
-        if (!resolvedByClass.has(clsName)) resolvedByClass.set(clsName, cols);
+    };
+    scanCsClasses(neededCsEntities);
+    // Resolve inherited columns for subclasses that declare no own properties (e.g. `class Sub : Base {}`)
+    const neededBaseClasses = new Set<string>();
+    for (const name of neededCsEntities) {
+      if (!resolvedByClass.has(name)) {
+        const base = baseClassByEntity.get(name);
+        if (base && !resolvedByClass.has(base)) neededBaseClasses.add(base);
+      }
+    }
+    if (neededBaseClasses.size > 0) {
+      scanCsClasses(neededBaseClasses);
+    }
+    // Fallback: extract EF Core Fluent API columns from OnModelCreating `Entity<T>().Property(e => e.Prop)`
+    // when entity classes live in an external package (e.g. NuGet) not present in this repo.
+    const stillUnresolvedCs = new Set([...neededCsEntities].filter((n) => !resolvedByClass.has(n)));
+    if (stillUnresolvedCs.size > 0) {
+      for (const absFile of allFiles) {
+        if (!absFile.endsWith(".cs")) continue;
+        const relFile = path.relative(repoDir, absFile);
+        if (isTestFile(relFile)) continue;
+        let content: string | undefined;
+        try {
+          content = readFile ? readFile(absFile) : fs.readFileSync(absFile, "utf8");
+        } catch {
+          content = undefined;
+        }
+        if (!content || !content.includes("Entity<") || !content.includes(".Property(")) continue;
+        for (const entName of stillUnresolvedCs) {
+          if (!content.includes(`Entity<${entName}>`)) continue;
+          const cols: Array<{ name: string; type?: string; nullable?: boolean }> = [];
+          const seen = new Set<string>();
+          const propRx = new RegExp(
+            `Entity<${entName}>\\s*\\([^)]*\\)\\s*\\.Property\\s*\\(\\s*[A-Za-z_][A-Za-z0-9_]*\\s*=>\\s*[A-Za-z_][A-Za-z0-9_]*\\.([A-Za-z_][A-Za-z0-9_]*)\\s*\\)([\\s\\S]{0,180}?);`,
+            "g",
+          );
+          let pm: RegExpExecArray | null;
+          while ((pm = propRx.exec(content)) !== null) {
+            const propName = pm[1]!;
+            if (seen.has(propName)) continue;
+            seen.add(propName);
+            const chain = pm[2] ?? "";
+            const colType = chain.match(/\.HasColumnType\(\s*["']([^"']+)["']\s*\)/)?.[1];
+            const isRequired = /\.IsRequired\(\s*\)/.test(chain);
+            cols.push({
+              name: propName,
+              type: colType ?? "unknown",
+              ...(isRequired ? { nullable: false } : {}),
+            });
+          }
+          if (cols.length > 0 && !resolvedByClass.has(entName)) {
+            resolvedByClass.set(entName, cols);
+          }
+        }
       }
     }
     for (let idx = 0; idx < surfaces.length; idx++) {
       const s = surfaces[idx]!;
       if (s.kind === "table" && s.extractor === "efcore-dbset" && !hasCols(s)) {
         const ent = typeof s.details?.entity === "string" ? s.details.entity.replace(/^.*\./, "").trim() : "";
-        const cols = ent ? resolvedByClass.get(ent) : undefined;
+        const base = ent ? baseClassByEntity.get(ent) : undefined;
+        const cols = ent ? (resolvedByClass.get(ent) ?? (base ? resolvedByClass.get(base) : undefined)) : undefined;
         if (cols && cols.length > 0) {
           surfaces[idx] = {
             ...s,
@@ -4733,6 +5551,33 @@ export function extractHeuristicSurfaces(
           };
         }
       }
+    }
+  }
+
+  // Inherit columns from parent @Entity/@MappedSuperclass for Java/Kotlin single-table subclasses
+  const tableColsBySymbol = new Map<string, { columns: unknown; column_defs: unknown }>();
+  for (const s of surfaces) {
+    if (s.kind === "table" && s.symbol && hasCols(s) && !tableColsBySymbol.has(s.symbol)) {
+      tableColsBySymbol.set(s.symbol, {
+        columns: s.details?.columns,
+        column_defs: s.details?.column_defs,
+      });
+    }
+  }
+  for (let idx = 0; idx < surfaces.length; idx++) {
+    const s = surfaces[idx]!;
+    if (s.kind !== "table" || hasCols(s)) continue;
+    const parent = typeof s.details?.extends === "string" ? s.details.extends : undefined;
+    const parentCols = parent ? tableColsBySymbol.get(parent) : undefined;
+    if (parentCols) {
+      surfaces[idx] = {
+        ...s,
+        details: {
+          ...(s.details ?? {}),
+          columns: parentCols.columns,
+          column_defs: parentCols.column_defs,
+        },
+      };
     }
   }
 

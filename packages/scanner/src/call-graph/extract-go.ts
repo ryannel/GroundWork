@@ -1,3 +1,4 @@
+import path from "node:path";
 import type Parser from "web-tree-sitter";
 import type {
   CallGraphEdge,
@@ -21,9 +22,56 @@ import {
 import type {
   FileExtractionContext,
   FileExtractionResult,
+  FileImports,
   FileSurfaceIndex,
   LanguageCallGraphExtractor,
 } from "./types.js";
+
+function resolveGoImportDir(importPath: string, fileSet: ReadonlySet<string>): string | undefined {
+  const clean = importPath.replace(/^["'`]|["'`]$/g, "").trim();
+  if (!clean || !clean.includes("/")) return undefined;
+  const parts = clean.split("/").filter(Boolean);
+  // Try longest suffix first (e.g. "internal/config" from "github.com/org/repo/internal/config")
+  for (let start = 0; start < parts.length; start++) {
+    const candidate = parts.slice(start).join("/");
+    const prefix = `${candidate}/`;
+    for (const f of fileSet) {
+      if (f.endsWith(".go") && f.startsWith(prefix) && !f.slice(prefix.length).includes("/")) {
+        return candidate;
+      }
+    }
+  }
+  return undefined;
+}
+
+function collectGoImportsFromTree(tree: Parser.Tree, fileSet: ReadonlySet<string>): FileImports {
+  const imports: FileImports = { named: new Map() };
+  for (const top of tree.rootNode.namedChildren) {
+    if (top.type !== "import_declaration") continue;
+    const specs: Parser.SyntaxNode[] = [];
+    for (const child of top.namedChildren) {
+      if (child.type === "import_spec") specs.push(child);
+      else if (child.type === "import_spec_list") {
+        for (const s of child.namedChildren) {
+          if (s.type === "import_spec") specs.push(s);
+        }
+      }
+    }
+    for (const spec of specs) {
+      const pathNode = spec.childForFieldName("path") ?? spec.namedChildren.find((c) => c.type === "interpreted_string_literal");
+      if (!pathNode) continue;
+      const rawPath = unquoteAstString(pathNode.text);
+      const aliasNode = spec.childForFieldName("name");
+      const alias = aliasNode?.text ?? path.posix.basename(rawPath);
+      if (!alias || alias === "_" || alias === ".") continue;
+      const dir = resolveGoImportDir(rawPath, fileSet);
+      if (dir) {
+        imports.named.set(alias, { fromFile: `${dir}/*`, importedName: "*" });
+      }
+    }
+  }
+  return imports;
+}
 
 const GO_STDLIB_METHODS = new Set([
   "Println", "Printf", "Print", "Sprintf", "Errorf", "Fprint", "Fprintf", "Sprint",
@@ -491,12 +539,14 @@ function extractGoFromTree(
   tree: Parser.Tree,
   relFile: string,
   pkgRoot: string,
+  fileSet: ReadonlySet<string>,
   surfaceIdx: FileSurfaceIndex,
 ): FileExtractionResult {
   const symbols: CallGraphSymbol[] = [];
   const edges: CallGraphEdge[] = [];
   const wrappers: HttpWrapperDef[] = [];
   const logic: Record<string, CallGraphLogicNode[]> = {};
+  const imports = collectGoImportsFromTree(tree, fileSet);
 
   // Pass A: structs and their typed fields
   const structFieldsByType = new Map<string, Record<string, string>>();
@@ -573,7 +623,7 @@ function extractGoFromTree(
     }
   }
 
-  return { symbols, edges, wrappers, logic };
+  return { symbols, edges, wrappers, logic, imports };
 }
 
 export const goCallGraphExtractor: LanguageCallGraphExtractor = {
@@ -581,7 +631,7 @@ export const goCallGraphExtractor: LanguageCallGraphExtractor = {
   extensions: new Set([".go"]),
   extract(ctx: FileExtractionContext): FileExtractionResult {
     if (ctx.tree) {
-      return extractGoFromTree(ctx.tree, ctx.relFile, ctx.pkgRoot, ctx.surfaceIdx);
+      return extractGoFromTree(ctx.tree, ctx.relFile, ctx.pkgRoot, ctx.fileSet, ctx.surfaceIdx);
     }
     return extractGoFile(ctx.relFile, ctx.content, ctx.pkgRoot, ctx.surfaceIdx);
   },

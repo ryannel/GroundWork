@@ -1,14 +1,43 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkCiteAnchors, normalizeRouteKey, scanRepository } from "../src/index.js";
+import { ArchivedRepositoryError, checkCiteAnchors, normalizeRouteKey, parseGitHubRepoSlug, scanRepository } from "../src/index.js";
 
 describe("packages/scanner", () => {
   it("normalizes path parameters across OpenAPI, Express/Chi, and Flask styles", async () => {
     expect(normalizeRouteKey("get", "/v1/orders/{orderId}/")).toBe("GET /v1/orders/{}");
     expect(normalizeRouteKey("GET", "/v1/orders/:id")).toBe("GET /v1/orders/{}");
     expect(normalizeRouteKey("post", "/v1/orders/<int:id>")).toBe("POST /v1/orders/{}");
+  });
+
+  it("parses GitHub repo slugs and refuses to scan archived repositories", async () => {
+    expect(parseGitHubRepoSlug("volvo-cars/gpe-price")).toBe("volvo-cars/gpe-price");
+    expect(parseGitHubRepoSlug("https://github.com/volvo-cars/gpe-price.git")).toBe("volvo-cars/gpe-price");
+    expect(parseGitHubRepoSlug("git@github.com:volvo-cars/gpe-price.git")).toBe("volvo-cars/gpe-price");
+    expect(parseGitHubRepoSlug("ssh://git@github.com/volvo-cars/gpe-price")).toBe("volvo-cars/gpe-price");
+    expect(parseGitHubRepoSlug("https://gitlab.example.com/org/repo.git")).toBeUndefined();
+    expect(parseGitHubRepoSlug("../local-repo")).toBeUndefined();
+
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-archived-"));
+    try {
+      execFileSync("git", ["init", "-b", "main"], { cwd: tmp, stdio: "ignore" });
+      execFileSync("git", ["remote", "add", "origin", "https://github.com/volvo-cars/old-archived-svc.git"], {
+        cwd: tmp,
+        stdio: "ignore",
+      });
+      fs.writeFileSync(path.join(tmp, "package.json"), JSON.stringify({ name: "old-archived-svc" }));
+
+      await expect(
+        scanRepository(tmp, { checkArchived: (remote) => remote.includes("old-archived-svc") }),
+      ).rejects.toThrow(ArchivedRepositoryError);
+
+      const allowed = await scanRepository(tmp, { checkArchived: () => false });
+      expect(allowed.repository.repo_name).toBe(path.basename(tmp));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it("resolves Python HTTP calls using same-scope literal URLs without guessing reassigned values", async () => {
@@ -1017,6 +1046,10 @@ describe("packages/scanner", () => {
       fs.writeFileSync(
         path.join(base, "classes/LeadSyncService.cls"),
         [
+          `/**`,
+          ` * A class that implements Schedulable for syncing leads.`,
+          ` * // class BogusLineComment implements Database.Batchable`,
+          ` */`,
           `public class LeadSyncService implements Schedulable {`,
           `  private static final String USER_NC = 'callout:VolvoIdUserAccountAPIAdmin';`,
           `  private static final String USER_PATH = '/v1/users/';`,
@@ -1088,10 +1121,12 @@ describe("packages/scanner", () => {
         ),
       ).toBe(true);
 
-      // Platform Event publish + trigger subscription + Schedulable job
+      // Platform Event publish + trigger subscription + Schedulable job (comments must not create bogus jobs)
       expect(ids.has("topic:Lead_Update__e")).toBe(true);
       expect(ids.has("subscription:Lead_Update__e")).toBe(true);
       expect(ids.has("job:LeadSyncService")).toBe(true);
+      expect(ids.has("job:that")).toBe(false);
+      expect(ids.has("job:BogusLineComment")).toBe(false);
 
       // Standard Salesforce Platform Data API routes emitted from sfdx-project.json
       expect(ids.has("route:POST:/services/data/v{version}/composite")).toBe(true);
@@ -1771,6 +1806,90 @@ describe("packages/scanner", () => {
         { name: "price-data-management", path: "../price-data-management", repo_name: "price-data-management", source: "price-core.code-workspace" },
         { name: "nested-sub", path: "../other-repo/sub", source: "price-core.code-workspace" },
       ]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts multiline Azure Functions triggers/outputs with %Config:Key% resolution, nested CosmosDB stores, and csproj declared_dependencies", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-azfn-"));
+    try {
+      fs.writeFileSync(
+        path.join(tmp, "DataServices.Contract.Function.csproj"),
+        [
+          `<Project Sdk="Microsoft.NET.Sdk">`,
+          `  <ItemGroup>`,
+          `    <PackageReference Include="Microsoft.Azure.Functions.Worker" Version="1.21.0" />`,
+          `    <PackageReference Include="DataServices.Azure.Blob" Version="2.0.0" />`,
+          `    <PackageReference Include="DataServices.Azure.CosmosDB" Version="2.1.0" />`,
+          `  </ItemGroup>`,
+          `</Project>`,
+        ].join("\n"),
+      );
+      fs.writeFileSync(
+        path.join(tmp, "appsettings.Production.json"),
+        JSON.stringify(
+          {
+            ServiceBus: {
+              ContractEventsTopic: "sbt-contract-events-prod",
+              OutboundQueue: "sbq-contract-outbound",
+            },
+            Cosmos: {
+              Contract: {
+                AccountEndpoint: "https://emea-vista-logic-cosmosdb.documents.azure.com:443/",
+                DatabaseId: "ContractDb",
+                ContainerId: "Contracts",
+              },
+            },
+          },
+          null,
+          2,
+        ),
+      );
+      fs.writeFileSync(
+        path.join(tmp, "ContractFunction.cs"),
+        [
+          `using Microsoft.Azure.Functions.Worker;`,
+          `public class ContractFunction {`,
+          `  [Function("ProcessContract")]`,
+          `  [ServiceBusOutput(`,
+          `    "%ServiceBus:OutboundQueue%",`,
+          `    Connection = "ServiceBusConnection")]`,
+          `  public string Run(`,
+          `    [ServiceBusTrigger(`,
+          `      "%ServiceBus:ContractEventsTopic%",`,
+          `      "contract-sub",`,
+          `      Connection = "ServiceBusConnection")] string body) {`,
+          `    return body;`,
+          `  }`,
+          `}`,
+        ].join("\n"),
+      );
+
+      const res = await scanRepository(tmp);
+      const surfaces = res.inventory.surfaces;
+
+      // Multiline ServiceBusTrigger with %ServiceBus:ContractEventsTopic% resolved
+      const sub = surfaces.find((s) => s.kind === "subscription" && s.surface_id.includes("sbt-contract-events-prod"));
+      expect(sub).toBeDefined();
+
+      // Multiline ServiceBusOutput with %ServiceBus:OutboundQueue% resolved
+      const pub = surfaces.find((s) => s.kind === "topic" && s.surface_id.includes("sbq-contract-outbound"));
+      expect(pub).toBeDefined();
+
+      // Nested CosmosDB container + database + account_host extracted
+      const cosmosTable = surfaces.find(
+        (s) => s.kind === "table" && s.extractor === "dotnet-appsettings-store" && s.details?.container === "Contracts",
+      );
+      expect(cosmosTable).toBeDefined();
+      expect(cosmosTable?.details?.database).toBe("ContractDb");
+      expect(cosmosTable?.details?.account_host).toBe("emea-vista-logic-cosmosdb.documents.azure.com");
+
+      // declared_dependencies captures internal NuGet packages (filtering Microsoft.*)
+      const pkg = res.repository.package_roots[0];
+      expect(pkg?.declared_dependencies).toContain("DataServices.Azure.Blob");
+      expect(pkg?.declared_dependencies).toContain("DataServices.Azure.CosmosDB");
+      expect(pkg?.declared_dependencies).not.toContain("Microsoft.Azure.Functions.Worker");
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

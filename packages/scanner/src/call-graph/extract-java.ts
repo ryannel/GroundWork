@@ -586,6 +586,30 @@ function walkJavaOrKotlinAstNodes(
       continue;
     }
 
+    if (t === "return_statement" || t === "jump_expression") {
+      const mResp = child.text.match(
+        /\b(?:ResponseEntity|Response|ObjectResponse)\.(ok|created|accepted|noContent|badRequest|notFound|unprocessableEntity|internalServerError|status|simple|of|error)\s*\(([^)]*)\)/,
+      );
+      if (mResp?.[1]) {
+        const map: Record<string, string> = {
+          ok: "200",
+          created: "201",
+          accepted: "202",
+          noContent: "204",
+          badRequest: "400",
+          notFound: "404",
+          unprocessableEntity: "422",
+          internalServerError: "500",
+        };
+        const code =
+          mResp[1] === "status" || mResp[1] === "simple" || mResp[1] === "of" || mResp[1] === "error"
+            ? mResp[2]?.match(/\b([1-5]\d{2})\b/)?.[1] ?? (/OK\b/.test(mResp[2] ?? "") ? "200" : /NOT_FOUND\b/.test(mResp[2] ?? "") ? "404" : /CREATED\b/.test(mResp[2] ?? "") ? "201" : "200")
+            : map[mResp[1]] ?? "200";
+        out.push({ kind: "return", line: lineNo, target: code });
+      }
+      // Continue descending into return expression so `return service.get(...)` records the call
+    }
+
     // Java method invocation
     if (!isKotlin && t === "method_invocation") {
       const nameNode = child.childForFieldName("name");
