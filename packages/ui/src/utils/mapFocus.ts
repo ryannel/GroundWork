@@ -99,6 +99,7 @@ export function computeFocusScope(
     const visibleExternalIds = new Set<string>();
 
     for (const e of edges) {
+      if (e.kind === "observed") continue;
       const fromIn = ownedSystemIds.has(e.from_system);
       const toIn = Boolean(e.to_system && ownedSystemIds.has(e.to_system));
       if (fromIn && !toIn) {
@@ -215,6 +216,7 @@ export function computeFocusScope(
     };
 
     for (const e of edges) {
+      if (e.kind === "observed") continue;
       const fromIn = unitEntityIds.has(e.from);
       const toIn = unitEntityIds.has(e.to);
       if (fromIn && !toIn) {
@@ -248,6 +250,7 @@ export function computeFocusScope(
   const visibleExternalIds = new Set<string>();
 
   for (const e of edges) {
+    if (e.kind === "observed") continue;
     if (e.from_system === focusedId) {
       if (e.to_system) visibleSystemIds.add(e.to_system);
       if (e.to.startsWith("external:")) visibleExternalIds.add(e.to);

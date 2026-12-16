@@ -627,7 +627,7 @@ describe("packages/scanner", () => {
 
       // Java
       expect(ids.has("route:GET:/v1/cart/{id}")).toBe(true);
-      expect(ids.has("route:GRAPHQL:cartById")).toBe(true);
+      expect(ids.has("route:GQL_QUERY:/graphql#Query.cartById")).toBe(true);
       expect(ids.has("subscription:order-events")).toBe(true);
       expect(ids.has("topic:cart-updated")).toBe(true);
       expect(ids.has("job:sweepExpiredCarts")).toBe(true);
@@ -1890,6 +1890,155 @@ describe("packages/scanner", () => {
       expect(pkg?.declared_dependencies).toContain("DataServices.Azure.Blob");
       expect(pkg?.declared_dependencies).toContain("DataServices.Azure.CosmosDB");
       expect(pkg?.declared_dependencies).not.toContain("Microsoft.Azure.Functions.Worker");
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("extracts project artifactId past Maven <parent>, multiline/pathless @RequestLine, and suppresses multi-module sibling no_observed_outbound_api", async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "gw-maven-feign-"));
+    try {
+      fs.mkdirSync(path.join(tmp, "bnpp-adapter/src/main/java/com/acme/bnpp"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "starter-api/src/main/java/com/acme/starter"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "starter-api/src/main/resources"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, "starter-api-client/src/main/java/com/acme/client"), { recursive: true });
+
+      fs.writeFileSync(
+        path.join(tmp, "pom.xml"),
+        [
+          `<project>`,
+          `  <parent>`,
+          `    <groupId>org.springframework.boot</groupId>`,
+          `    <artifactId>spring-boot-starter-parent</artifactId>`,
+          `    <version>3.3.0</version>`,
+          `  </parent>`,
+          `  <!-- <artifactId>commented-out</artifactId> -->`,
+          `  <groupId>com.acme</groupId>`,
+          `  <artifactId>bnpp-client-parent</artifactId>`,
+          `  <dependencyManagement>`,
+          `    <dependencies>`,
+          `      <dependency>`,
+          `        <groupId>com.acme</groupId>`,
+          `        <artifactId>unused-bom-dep</artifactId>`,
+          `      </dependency>`,
+          `    </dependencies>`,
+          `  </dependencyManagement>`,
+          `</project>`,
+        ].join("\n"),
+      );
+
+      fs.writeFileSync(
+        path.join(tmp, "bnpp-adapter/pom.xml"),
+        [
+          `<project>`,
+          `  <parent>`,
+          `    <groupId>com.acme</groupId>`,
+          `    <artifactId>bnpp-client-parent</artifactId>`,
+          `  </parent>`,
+          `  <artifactId>bnpp-adapter</artifactId>`,
+          `  <dependencies>`,
+          `    <dependency>`,
+          `      <artifactId>feign-core</artifactId>`,
+          `      <groupId>io.github.openfeign</groupId>`,
+          `    </dependency>`,
+          `  </dependencies>`,
+          `</project>`,
+        ].join("\n"),
+      );
+
+      fs.writeFileSync(
+        path.join(tmp, "bnpp-adapter/src/main/java/com/acme/bnpp/ProductApi.java"),
+        [
+          `import feign.RequestLine;`,
+          `public interface ProductApi {`,
+          `  String BASE_PATH = "v2/products";`,
+          `  @RequestLine(`,
+          `      "POST /v2/{country}/financial-products/search")`,
+          `  String searchProducts();`,
+          `  @RequestLine(value = "GET " + BASE_PATH + "/{id}")`,
+          `  String getProduct();`,
+          `  @RequestLine("POST")`,
+          `  String fetchToken();`,
+          `}`,
+        ].join("\n"),
+      );
+
+      fs.writeFileSync(
+        path.join(tmp, "starter-api/pom.xml"),
+        [
+          `<project>`,
+          `  <parent>`,
+          `    <groupId>com.acme</groupId>`,
+          `    <artifactId>bnpp-client-parent</artifactId>`,
+          `  </parent>`,
+          `  <artifactId>starter-api</artifactId>`,
+          `  <dependencies>`,
+          `    <dependency>`,
+          `      <groupId>org.springframework.boot</groupId>`,
+          `      <artifactId>spring-boot-starter-web</artifactId>`,
+          `    </dependency>`,
+          `    <dependency>`,
+          `      <groupId>com.acme</groupId>`,
+          `      <!-- comment inside dependency -->`,
+          `      <artifactId>bnpp-adapter</artifactId>`,
+          `    </dependency>`,
+          `  </dependencies>`,
+          `</project>`,
+        ].join("\n"),
+      );
+
+      fs.writeFileSync(
+        path.join(tmp, "starter-api/src/main/java/com/acme/starter/StarterController.java"),
+        [
+          `import org.springframework.web.bind.annotation.PostMapping;`,
+          `public class StarterController {`,
+          `  @PostMapping("/v1/bnpp/products")`,
+          `  public String products() { return "ok"; }`,
+          `}`,
+        ].join("\n"),
+      );
+
+      fs.writeFileSync(
+        path.join(tmp, "starter-api/src/main/resources/application.yml"),
+        `bnpp:\n  base-url: https://apis.staging.bnpparibas-pf.com/gl\n`,
+      );
+
+      // Published self-client SDK submodule (not depended on by starter-api)
+      fs.writeFileSync(
+        path.join(tmp, "starter-api-client/pom.xml"),
+        `<project><parent><groupId>com.acme</groupId><artifactId>bnpp-client-parent</artifactId></parent><artifactId>starter-api-client</artifactId></project>`,
+      );
+      fs.writeFileSync(
+        path.join(tmp, "starter-api-client/src/main/java/com/acme/client/StarterClientApi.java"),
+        `import feign.RequestLine;\npublic interface StarterClientApi {\n  @RequestLine("POST /v1/bnpp/products")\n  String callSelf();\n}\n`,
+      );
+
+      const res = await scanRepository(tmp);
+      const pkgNames = new Map(res.repository.package_roots.map((p) => [p.path, p.name]));
+      expect(pkgNames.get(".")).toBe("bnpp-client-parent");
+      expect(pkgNames.get("bnpp-adapter")).toBe("bnpp-adapter");
+      expect(pkgNames.get("starter-api")).toBe("starter-api");
+
+      const rootPkg = res.repository.package_roots.find((p) => p.path === ".");
+      expect(rootPkg?.declared_dependencies ?? []).not.toContain("unused-bom-dep");
+
+      const adapterPkg = res.repository.package_roots.find((p) => p.path === "bnpp-adapter");
+      expect(adapterPkg?.declared_dependencies).toContain("feign-core");
+
+      const starterPkg = res.repository.package_roots.find((p) => p.path === "starter-api");
+      expect(starterPkg?.declared_dependencies).toContain("bnpp-adapter");
+
+      const feignCalls = res.inventory.surfaces.filter(
+        (s) => s.kind === "outbound_call" && s.extractor === "java-feign",
+      );
+      expect(feignCalls.some((s) => s.details?.method === "POST" && s.details?.path === "/v2/{country}/financial-products/search")).toBe(true);
+      expect(feignCalls.some((s) => s.details?.method === "GET" && s.details?.path === "/v2/products/{id}")).toBe(true);
+      expect(feignCalls.some((s) => s.details?.method === "POST" && s.details?.dynamic === true)).toBe(true);
+      // Published self-client SDK submodule is not treated as an outbound call made by this repo
+      expect(feignCalls.some((s) => s.package_root === "starter-api-client")).toBe(false);
+
+      // starter-api depends on sibling bnpp-adapter which has outbound calls, so no false-positive no_observed_outbound_api
+      expect((res.repository.warnings ?? []).filter((w) => w.includes("no_observed_outbound_api"))).toHaveLength(0);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

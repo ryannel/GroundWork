@@ -1027,4 +1027,85 @@ const routes: Routes = [{ path: "dashboard", component: HomeComponent }];
     expect(stRes.inventory.surfaces.some((s) => s.kind === "screen" && s.surface_id === "screen:/")).toBe(true);
     expect(stRes.inventory.surfaces.some((s) => s.kind === "screen" && s.surface_id === "screen:/price_ladders")).toBe(true);
   });
+
+  it("propagates caller HTTP method through fetch wrappers and strips trailing query-string template expressions", async () => {
+    const repo = makeTmpDir();
+    fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "cle-explorer-like" }));
+    fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(repo, "src/client.ts"),
+      `
+export async function cleFetch(url: string, options?: RequestInit) {
+  return fetch(\`https://cle.internal.acme.com\${url}\`, options);
+}
+
+export async function searchCars(query: string, paginatedQuery: string) {
+  await cleFetch(\`/base-store-cars\${query}\`);
+  await cleFetch(\`/graph-cars\${paginatedQuery}\`, { method: "POST", body: "{}" });
+}
+`,
+    );
+
+    const res = await scanRepository(repo);
+    const searchSym = res.callGraph.symbols.find((s) => s.file === "src/client.ts" && s.name === "searchCars");
+    expect(searchSym).toBeDefined();
+    const httpCalls = (res.callGraph.logic_by_symbol[searchSym!.id] ?? []).filter((n) => n.kind === "http_call");
+    expect(httpCalls).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ target: "ANY /base-store-cars" }),
+        expect.objectContaining({ target: "POST /graph-cars" }),
+      ]),
+    );
+    expect(httpCalls.some((n) => String(n.target).includes("{query}") || String(n.target).includes("{paginatedQuery}"))).toBe(false);
+  });
+
+  it("skips bare C# re-throws and recognizes batch/EventGrid publish calls in C# call-graph extraction", async () => {
+    const repo = makeTmpDir();
+    fs.writeFileSync(
+      path.join(repo, "Worker.csproj"),
+      `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>`,
+    );
+    fs.writeFileSync(
+      path.join(repo, "EventPublisher.cs"),
+      `using System;
+using System.Threading.Tasks;
+using Microsoft.Azure.EventGrid;
+namespace Worker;
+public class EventPublisher(
+    IKafkaProducer kafkaProducer,
+    IEventGridClient eventGridClient,
+    IServiceBusMessageSender messageSender
+)
+{
+    private const string ReservationTopic = "cle-reservation-events";
+    public async Task DispatchAsync(object evt)
+    {
+        try
+        {
+            await kafkaProducer.ProduceBatchAsync(ReservationTopic, new[] { evt });
+            await eventGridClient.PublishEventsAsync("vcep.eventgrid.azure.net", new[] { evt });
+            await messageSender.SendMessageBatch(new[] { evt });
+        }
+        catch (Exception)
+        {
+            throw;
+        }
+    }
+}
+`,
+    );
+
+    const res = await scanRepository(repo);
+    const symId = "EventPublisher.cs::EventPublisher.DispatchAsync";
+    const nodes = res.callGraph.logic_by_symbol[symId] ?? [];
+    const tryNode = nodes.find((n) => n.kind === "try");
+    expect(tryNode).toBeDefined();
+    // Bare `throw;` inside catch block must NOT emit a noisy `throw` logic node
+    expect(tryNode?.else ?? []).toHaveLength(0);
+    // All three publish verbs emit publish logic nodes
+    const publishNodes = (tryNode?.then ?? []).filter((n) => n.kind === "publish");
+    expect(publishNodes.length).toBeGreaterThanOrEqual(3);
+    // Azure EventGrid client publish also emits a topic surface
+    expect(res.inventory.surfaces.some((s) => s.kind === "topic" && s.extractor === "azure-eventgrid")).toBe(true);
+  });
 });

@@ -123,6 +123,224 @@ function computeScreensSummary(
   }
 }
 
+export interface ResolvedEntityTarget {
+  readonly entity_id: string;
+  readonly tab?: string;
+  readonly endpoint?: string;
+  readonly handler?: string;
+  readonly table?: string;
+}
+
+const TOP_LEVEL_KINDS = new Set(["system", "component", "store", "topic", "external"]);
+
+function parseRecordTable(payloadJson: string | null | undefined, fallbackName?: string): string | undefined {
+  if (payloadJson) {
+    try {
+      const parsed = JSON.parse(payloadJson) as { table?: string };
+      if (typeof parsed.table === "string" && parsed.table.trim()) return parsed.table;
+    } catch {
+      // Ignore malformed payload JSON.
+    }
+  }
+  return fallbackName?.trim() || undefined;
+}
+
+function findFirstTopLevelEntity(store: SpaceStore, candidates: readonly string[]) {
+  for (const id of candidates) {
+    if (!id) continue;
+    const row = store.getEntity(id);
+    if (row && TOP_LEVEL_KINDS.has(row.kind)) return row;
+  }
+  return null;
+}
+
+/**
+ * Resolves any entity ID (top-level or child such as endpoint:, handler:, procedure:,
+ * subscription:, job:, screen:, schema:/record, message:, interface:) to its canonical
+ * owning top-level entity row and UI deep-link target.
+ */
+export function resolveCanonicalEntityTarget(
+  rawEntityId: string,
+  store: SpaceStore,
+): { readonly targetRow: NonNullable<ReturnType<SpaceStore["getEntity"]>>; readonly resolvedTarget: ResolvedEntityTarget } | null {
+  const baseId = rawEntityId.split("#")[0] ?? rawEntityId;
+  const entityRow = store.getEntity(baseId);
+
+  if (entityRow) {
+    if (TOP_LEVEL_KINDS.has(entityRow.kind)) {
+      return { targetRow: entityRow, resolvedTarget: { entity_id: entityRow.id } };
+    }
+
+    if (entityRow.kind === "record") {
+      const m = /^schema:([^/]+)\/(.+)$/.exec(entityRow.id);
+      const slug = m?.[1];
+      const storeRow = slug
+        ? findFirstTopLevelEntity(store, [`store:${slug}`, `cache:${slug}`, slug])
+        : null;
+      const fallbackRow = storeRow ?? findFirstTopLevelEntity(store, [entityRow.component_id ?? "", entityRow.system_id ?? ""]);
+      if (!fallbackRow) return null;
+      const table = parseRecordTable(entityRow.payload_json, entityRow.name);
+      return {
+        targetRow: fallbackRow,
+        resolvedTarget: {
+          entity_id: fallbackRow.id,
+          ...(fallbackRow.kind === "store" && table ? { table } : {}),
+        },
+      };
+    }
+
+    if (entityRow.kind === "message") {
+      const m = /^message:([^/]+)\/(.+)$/.exec(entityRow.id);
+      const slug = m?.[1];
+      const topicRow = slug
+        ? findFirstTopLevelEntity(store, [`topic:${slug}`, slug])
+        : null;
+      const fallbackRow = topicRow ?? findFirstTopLevelEntity(store, [entityRow.component_id ?? "", entityRow.system_id ?? ""]);
+      if (!fallbackRow) return null;
+      return {
+        targetRow: fallbackRow,
+        resolvedTarget: { entity_id: fallbackRow.id },
+      };
+    }
+
+    const ownerRow = findFirstTopLevelEntity(store, [entityRow.component_id ?? "", entityRow.system_id ?? ""]);
+    if (!ownerRow) return null;
+
+    if (entityRow.kind === "endpoint") {
+      return {
+        targetRow: ownerRow,
+        resolvedTarget: {
+          entity_id: ownerRow.id,
+          ...(ownerRow.kind === "component" ? { tab: "entrypoints" } : {}),
+          endpoint: entityRow.id,
+        },
+      };
+    }
+
+    if (entityRow.kind === "handler" || entityRow.kind === "procedure") {
+      return {
+        targetRow: ownerRow,
+        resolvedTarget: {
+          entity_id: ownerRow.id,
+          ...(ownerRow.kind === "component" ? { tab: "entrypoints" } : {}),
+          handler: entityRow.id,
+        },
+      };
+    }
+
+    if (entityRow.kind === "subscription" || entityRow.kind === "job") {
+      return {
+        targetRow: ownerRow,
+        resolvedTarget: {
+          entity_id: ownerRow.id,
+          ...(ownerRow.kind === "component" ? { tab: "entrypoints" } : {}),
+          endpoint: entityRow.id,
+        },
+      };
+    }
+
+    if (entityRow.kind === "screen" || entityRow.kind === "screen_blueprint") {
+      return {
+        targetRow: ownerRow,
+        resolvedTarget: {
+          entity_id: ownerRow.id,
+          ...(ownerRow.kind === "component" ? { tab: "screens" } : {}),
+        },
+      };
+    }
+
+    return { targetRow: ownerRow, resolvedTarget: { entity_id: ownerRow.id } };
+  }
+
+  // Fallback for child IDs not stored as rows in `entities` (e.g. interface:, component schema:, unindexed screen:)
+  const m = /^(endpoint|handler|procedure|subscription|job|screen|interface|schema|message):([^/]+)\/(.+)$/.exec(baseId);
+  if (!m) return null;
+  const prefix = m[1]!;
+  const ownerSlug = m[2]!;
+  const childSlug = m[3]!;
+  const candidates =
+    prefix === "message"
+      ? [`topic:${ownerSlug}`, ownerSlug]
+      : prefix === "schema"
+        ? [
+            `store:${ownerSlug}`,
+            `cache:${ownerSlug}`,
+            ownerSlug,
+            `service:${ownerSlug}`,
+            `svc:${ownerSlug}`,
+            `app:${ownerSlug}`,
+            `module:${ownerSlug}`,
+            `comp:${ownerSlug}`,
+            `external:${ownerSlug}`,
+            `system:${ownerSlug}`,
+          ]
+        : [
+            ownerSlug,
+            `service:${ownerSlug}`,
+            `svc:${ownerSlug}`,
+            `app:${ownerSlug}`,
+            `module:${ownerSlug}`,
+            `comp:${ownerSlug}`,
+            `external:${ownerSlug}`,
+            `system:${ownerSlug}`,
+          ];
+
+  const ownerRow = findFirstTopLevelEntity(store, candidates);
+  if (!ownerRow) return null;
+
+  if (prefix === "message") {
+    return { targetRow: ownerRow, resolvedTarget: { entity_id: ownerRow.id } };
+  }
+  if (prefix === "schema") {
+    if (ownerRow.kind === "store") {
+      return { targetRow: ownerRow, resolvedTarget: { entity_id: ownerRow.id, table: childSlug } };
+    }
+    return {
+      targetRow: ownerRow,
+      resolvedTarget: {
+        entity_id: ownerRow.id,
+        ...(ownerRow.kind === "component" ? { tab: "entrypoints" } : {}),
+      },
+    };
+  }
+  if (prefix === "screen") {
+    return {
+      targetRow: ownerRow,
+      resolvedTarget: {
+        entity_id: ownerRow.id,
+        ...(ownerRow.kind === "component" ? { tab: "screens" } : {}),
+      },
+    };
+  }
+  if (prefix === "handler" || prefix === "procedure") {
+    return {
+      targetRow: ownerRow,
+      resolvedTarget: {
+        entity_id: ownerRow.id,
+        ...(ownerRow.kind === "component" ? { tab: "entrypoints" } : {}),
+        handler: baseId,
+      },
+    };
+  }
+  if (prefix === "interface") {
+    return {
+      targetRow: ownerRow,
+      resolvedTarget: {
+        entity_id: ownerRow.id,
+        ...(ownerRow.kind === "component" ? { tab: "entrypoints" } : {}),
+      },
+    };
+  }
+  return {
+    targetRow: ownerRow,
+    resolvedTarget: {
+      entity_id: ownerRow.id,
+      ...(ownerRow.kind === "component" ? { tab: "entrypoints" } : {}),
+      endpoint: baseId,
+    },
+  };
+}
+
 /**
  * Builds a minimal SpacePayload slice for a single entity detail view
  * (system, component, store, topic, or external) using SQLite + targeted
@@ -137,8 +355,10 @@ export function serializeEntityDetail(args: {
   readonly readCachedEvidenceJson: ReadCachedEvidenceJson;
 }): Record<string, unknown> | null {
   const { spaceDir, workspace, effectiveProject, entityId, store, readCachedEvidenceJson } = args;
-  const entityRow = store.getEntity(entityId);
-  if (!entityRow) return null;
+  const resolvedEntity = resolveCanonicalEntityTarget(entityId, store);
+  if (!resolvedEntity) return null;
+  const { targetRow: entityRow, resolvedTarget } = resolvedEntity;
+  const canonicalEntityId = entityRow.id;
 
   const { config } = readSpaceConfig(spaceDir, defaultFileCache);
   const rawDomains = defaultFileCache.readYaml<DomainsFile>(path.join(spaceDir, "domains.yaml"));
@@ -152,9 +372,15 @@ export function serializeEntityDetail(args: {
   const repoKeys = new Set<string>();
 
   let scopeSystemId: string | undefined;
-  const scopeEntityIds = new Set<string>([entityId]);
+  const scopeEntityIds = new Set<string>([canonicalEntityId]);
 
-  if (entityRow.kind === "system" || entityRow.system_id) {
+  if (entityRow.kind === "external") {
+    const extSlug = entityRow.file_path
+      ? path.basename(path.dirname(entityRow.file_path))
+      : entityRow.id.replace(/^external:/, "");
+    const { external } = loadSingleExternal(spaceDir, extSlug, defaultFileCache);
+    if (external) externals.push(external);
+  } else if (entityRow.kind === "system" || entityRow.system_id) {
     const sysRow = entityRow.kind === "system" ? entityRow : store.getEntity(entityRow.system_id!);
     if (sysRow) {
       scopeSystemId = sysRow.id;
@@ -173,12 +399,6 @@ export function serializeEntityDetail(args: {
         }
       }
     }
-  } else if (entityRow.kind === "external") {
-    const extSlug = entityRow.file_path
-      ? path.basename(path.dirname(entityRow.file_path))
-      : entityRow.id.replace(/^external:/, "");
-    const { external } = loadSingleExternal(spaceDir, extSlug, defaultFileCache);
-    if (external) externals.push(external);
   } else if (entityRow.kind === "store") {
     const rawStore = readSingleYamlEntity<StoreFile>(path.resolve(spaceDir, entityRow.file_path));
     if (rawStore) unassigned_stores.push({ ...rawStore, id: entityRow.id });
@@ -220,9 +440,9 @@ export function serializeEntityDetail(args: {
   // For system detail views, resolve all components in that single system.
   for (const sys of systems) {
     for (const comp of sys.components) {
-      if (entityRow.kind === "component" && comp.id !== entityId) continue;
+      if (entityRow.kind === "component" && comp.id !== canonicalEntityId) continue;
       if (entityRow.kind === "store") {
-        const st = sys.stores.find((s) => s.id === entityId);
+        const st = sys.stores.find((s) => s.id === canonicalEntityId);
         if (st && st.owner && st.owner !== comp.id) continue;
       }
       const resolved = resolveComponentEvidence(miniSpace, sys, comp);
@@ -292,6 +512,13 @@ export function serializeEntityDetail(args: {
     if (e.to_system_id) neighborIds.push(e.to_system_id);
     if (e.via_entity_id) neighborIds.push(e.via_entity_id);
   }
+  for (const s of systems) {
+    for (const c of s.components) {
+      for (const obs of c.component.observed_edges ?? []) {
+        if (obs.to) neighborIds.push(obs.to);
+      }
+    }
+  }
   const entity_names = store.getEntityNames(neighborIds);
 
   // Pull component completeness for this slice from the precomputed SQLite quality overview
@@ -326,6 +553,7 @@ export function serializeEntityDetail(args: {
     evidence: lightEvidence,
     component_code_info,
     entity_names,
+    resolved_target: resolvedTarget,
     problems: [],
     plans: [],
     initiatives: [],

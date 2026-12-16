@@ -96,6 +96,17 @@ export function connectionDiagnostics(
     byPackage.set(s.package_root, records);
   }
   const structures = new Map(structure.map(p => [p.package_root, p]));
+  const pkgNamesWithOutboundCalls = new Set<string>();
+  for (const p of packages) {
+    const pRecords = byPackage.get(p.path) ?? [];
+    if (
+      pRecords.some(
+        s => s.kind === "outbound_call" && s.denominator === "source_heuristic" && !isDeclarationOnlyOutbound(s),
+      )
+    ) {
+      pkgNamesWithOutboundCalls.add(p.name.toLowerCase());
+    }
+  }
   for (const pkg of packages) {
     const pkgStructure = structures.get(pkg.path);
     if (
@@ -169,7 +180,10 @@ export function connectionDiagnostics(
       }
     }
     const nonAssetCalls = calls.filter(c => !isRelativeAssetFetch(c, opts?.absRepo, opts?.readFile));
-    if (hostEvidence && hints.length && !calls.length) {
+    const hasSiblingDepOutbound = (pkg.declared_dependencies ?? []).some(dep =>
+      pkgNamesWithOutboundCalls.has(dep.toLowerCase()),
+    );
+    if (hostEvidence && hints.length && !calls.length && !hasSiblingDepOutbound) {
       issue("no_observed_outbound_api",
         `Found ${hints.length} client/configuration observation(s) but no outbound API call in source. Check whether the client is invoked or the configuration is unused.`, hints[0]!.file);
     } else if (nonAssetCalls.length && nonAssetCalls.every(c => !hasConcreteOutboundPath(c))) {

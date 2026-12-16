@@ -19,7 +19,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { EntityNavOptions } from "../router";
-import type { LoadedCapabilityPayload, LoadedPlanPayload, SpacePayload } from "../types";
+import type { LoadedCapabilityPayload, SpacePayload } from "../types";
 import { getComponentRichEndpoints, getStoreTables } from "../utils/spaceLookup";
 import { humanizeId, renderInlineBackticks } from "./entity/entityHelpers";
 import { StoreDetailView } from "./entity/StoreDetailView";
@@ -40,12 +40,10 @@ interface Props {
   initialHandler?: string;
   initialTable?: string;
   initialDbView?: "tables" | "er";
-  fromPlan?: LoadedPlanPayload;
   fromCapability?: LoadedCapabilityPayload;
   stateMode?: "proposed" | "as-is";
   onRoutePatch?: (patch: { tab?: string; endpoint?: string; handler?: string; table?: string; dbview?: "tables" | "er"; state?: "proposed" | "as-is" }) => void;
   onBack: () => void;
-  onBackToPlan?: () => void;
   onBackToCapability?: () => void;
   onOpenEntity: (entityId: string, opts?: string | EntityNavOptions) => void;
   onOpenMap: (selectedId?: string) => void;
@@ -63,17 +61,16 @@ export function EntityDetailPage({
   initialHandler,
   initialTable,
   initialDbView,
-  fromPlan,
   fromCapability,
   stateMode = "proposed",
   onRoutePatch,
   onBack,
-  onBackToPlan,
   onBackToCapability,
   onOpenEntity,
   onOpenMap,
 }: Props) {
-  const normalizeTab = (t?: string) => (t === "api" || t === "logic" ? "entrypoints" : t ?? "overview");
+  const normalizeTab = (t?: string) =>
+    t === "api" || t === "logic" ? "entrypoints" : t === "architecture" ? "code" : (t ?? "overview");
   const [tab, setTab] = useState(normalizeTab(initialTab));
   const [selectedEndpoint, setSelectedEndpoint] = useState<string | undefined>(initialEndpoint);
   const [selectedHandler, setSelectedHandler] = useState<string | undefined>(initialHandler);
@@ -115,15 +112,15 @@ export function EntityDetailPage({
     onRoutePatch?.({ state: next });
   };
 
-  const hasPlanContext = Boolean(fromCapability || fromPlan);
+  const hasPlanContext = Boolean(fromCapability);
   const showingProposed = Boolean(hasPlanContext && viewState === "proposed");
   const activeSystems = showingProposed
-    ? (fromCapability?.after_systems ?? fromPlan?.after_systems ?? space.systems)
+    ? (fromCapability?.after_systems ?? space.systems)
     : space.systems;
   const activeEdges = showingProposed
-    ? (fromCapability?.after_edges ?? fromPlan?.after_edges ?? space.edges)
+    ? (fromCapability?.after_edges ?? space.edges)
     : space.edges;
-  const rawPlanDiffs = fromCapability?.diff ?? fromPlan?.diff ?? [];
+  const rawPlanDiffs = fromCapability?.diff ?? [];
 
   const diffMap = useMemo(() => {
     const m = new Map<string, "added" | "modified" | "removed">();
@@ -274,25 +271,11 @@ export function EntityDetailPage({
             <ArrowLeft size={13} /> Back to Capability
           </button>
         )}
-        {!fromCapability && fromPlan && onBackToPlan && (
-          <button
-            type="button"
-            className="secondary-btn"
-            style={{ padding: "4px 10px", fontSize: 12, fontWeight: 600 }}
-            onClick={onBackToPlan}
-          >
-            <ArrowLeft size={13} /> Return to Plan
-          </button>
-        )}
         <div className="plan-context-label">
-          {fromCapability ? (
-            <Compass size={14} color={showingProposed ? "var(--accent)" : "var(--text-muted)"} />
-          ) : (
-            <GitCompare size={14} color={showingProposed ? "var(--accent)" : "var(--text-muted)"} />
-          )}
+          <Compass size={14} color={showingProposed ? "var(--accent)" : "var(--text-muted)"} />
           <span style={{ color: "var(--text-muted)" }}>Viewing in context of:</span>
           <strong style={{ color: showingProposed ? "var(--accent-ink)" : "var(--text)" }}>
-            {fromCapability ? fromCapability.manifest.title : fromPlan!.manifest.title}
+            {fromCapability!.manifest.title}
           </strong>
           {!showingProposed && !hideExternalToggle && (
             <span className="badge" style={{ fontSize: 10.5 }}>Current system only</span>
@@ -323,17 +306,78 @@ export function EntityDetailPage({
     </div>
   ) : null;
 
-  const dedupeEdges = (list: typeof outgoing, targetField: "to" | "from") => {
-    const map = new Map<string, { id: string; kind: string; count: number }>();
+  const edgeBadgeTone = (kind: string): string => {
+    switch (kind) {
+      case "call":
+        return "indigo";
+      case "read":
+        return "sky";
+      case "write":
+        return "teal";
+      case "publish":
+      case "subscribe":
+      case "consume":
+        return "violet";
+      case "observed":
+      case "unresolved_call":
+        return "amber";
+      default:
+        return "";
+    }
+  };
+
+  const normalizeEdgeNote = (kind: string, label?: string): string | undefined => {
+    const trimmed = label?.trim();
+    if (!trimmed) return undefined;
+    const normLabel = trimmed.toLowerCase().replace(/[_-]+/g, " ");
+    const normKind = kind.toLowerCase().replace(/[_-]+/g, " ");
+    if (normLabel === normKind || normLabel === `${normKind}s`) return undefined;
+    return trimmed;
+  };
+
+  const dedupeEdges = (
+    list: typeof outgoing,
+    targetField: "to" | "from",
+    extraObserved?: ReadonlyArray<{ to: string; source?: string; status?: string; notes?: string }>,
+  ) => {
+    const map = new Map<string, { id: string; kind: string; count: number; notes: Set<string> }>();
     for (const e of list) {
       const target = e[targetField];
       if (target === entityId) continue;
       const k = `${target}|${e.kind}`;
+      const note = normalizeEdgeNote(e.kind, e.label);
       const cur = map.get(k);
-      if (cur) cur.count += 1;
-      else map.set(k, { id: target, kind: e.kind, count: 1 });
+      if (cur) {
+        cur.count += 1;
+        if (note) cur.notes.add(note);
+      } else {
+        const notes = new Set<string>();
+        if (note) notes.add(note);
+        map.set(k, { id: target, kind: e.kind, count: 1, notes });
+      }
     }
-    return [...map.values()];
+    for (const obs of extraObserved ?? []) {
+      if (obs.status === "unused_registration" || !obs.to || obs.to === entityId) continue;
+      const k = `${obs.to}|observed`;
+      if (map.has(k)) continue;
+      const notes = new Set<string>();
+      const note = normalizeEdgeNote("observed", obs.notes ?? obs.source);
+      if (note) notes.add(note);
+      map.set(k, { id: obs.to, kind: "observed", count: 1, notes });
+    }
+    return [...map.values()]
+      .map((item) => ({
+        id: item.id,
+        kind: item.kind,
+        count: item.count,
+        note: item.notes.size > 0 ? [...item.notes].slice(0, 2).join(" · ") : undefined,
+      }))
+      .sort((a, b) => {
+        const aPartial = a.kind === "observed" || a.kind === "unresolved_call" ? 1 : 0;
+        const bPartial = b.kind === "observed" || b.kind === "unresolved_call" ? 1 : 0;
+        if (aPartial !== bPartial) return aPartial - bPartial;
+        return 0;
+      });
   };
 
   const compEndpointSummary = useMemo(
@@ -350,7 +394,7 @@ export function EntityDetailPage({
     const { sys, comp } = compMatch;
     const compComplete = space.completeness.components.find((c) => c.component_id === comp.id);
     const codeInfo = space.component_code_info?.[comp.id];
-    const uniqueOutgoing = dedupeEdges(outgoing, "to");
+    const uniqueOutgoing = dedupeEdges(outgoing, "to", comp.component.observed_edges);
     const uniqueIncoming = dedupeEdges(incoming, "from");
 
     // Owned or accessed databases & topics
@@ -831,12 +875,35 @@ export function EntityDetailPage({
                     {uniqueOutgoing.length === 0 ? (
                       <div style={{ fontSize: 12.5, color: "var(--text-faint)" }}>No outgoing dependencies recorded.</div>
                     ) : (
-                      uniqueOutgoing.map((e) => (
-                        <div key={`${e.id}|${e.kind}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "7px 0", borderBottom: "1px solid var(--border)" }}>
-                          <span className="badge">{e.kind}{e.count > 1 ? ` ×${e.count}` : ""}</span>
-                          <EntityLink id={e.id} label={entityDisplayName(e.id)} onOpen={(id) => onOpenEntity(id)} />
-                        </div>
-                      ))
+                      uniqueOutgoing.map((e) => {
+                        const isPartial = e.kind === "observed" || e.kind === "unresolved_call";
+                        const tone = edgeBadgeTone(e.kind);
+                        return (
+                          <div
+                            key={`${e.id}|${e.kind}`}
+                            style={{ padding: "7px 0", borderBottom: "1px solid var(--border)" }}
+                          >
+                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                              <span
+                                className={`badge ${tone}`}
+                                title={
+                                  e.kind === "observed"
+                                    ? "Inferred from scan evidence (config/shared account/channel) — not yet modeled in handlers or contracts"
+                                    : undefined
+                                }
+                              >
+                                {e.kind}{e.count > 1 ? ` ×${e.count}` : ""}
+                              </span>
+                              <EntityLink id={e.id} label={entityDisplayName(e.id)} onOpen={(id) => onOpenEntity(id)} />
+                            </div>
+                            {isPartial && (
+                              <div style={{ fontSize: 11.5, color: "var(--text-faint)", marginTop: 3 }}>
+                                {e.note ?? "Inferred from scan evidence — not yet modeled"}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
                     )}
                   </div>
 
@@ -845,12 +912,35 @@ export function EntityDetailPage({
                     {uniqueIncoming.length === 0 ? (
                       <div style={{ fontSize: 12.5, color: "var(--text-faint)" }}>No incoming callers recorded.</div>
                     ) : (
-                      uniqueIncoming.map((e) => (
-                        <div key={`${e.id}|${e.kind}`} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "7px 0", borderBottom: "1px solid var(--border)" }}>
-                          <EntityLink id={e.id} label={entityDisplayName(e.id)} onOpen={(id) => onOpenEntity(id)} />
-                          <span className="badge">{e.kind}{e.count > 1 ? ` ×${e.count}` : ""}</span>
-                        </div>
-                      ))
+                      uniqueIncoming.map((e) => {
+                        const isPartial = e.kind === "observed" || e.kind === "unresolved_call";
+                        const tone = edgeBadgeTone(e.kind);
+                        return (
+                          <div
+                            key={`${e.id}|${e.kind}`}
+                            style={{ padding: "7px 0", borderBottom: "1px solid var(--border)" }}
+                          >
+                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                              <EntityLink id={e.id} label={entityDisplayName(e.id)} onOpen={(id) => onOpenEntity(id)} />
+                              <span
+                                className={`badge ${tone}`}
+                                title={
+                                  e.kind === "observed"
+                                    ? "Inferred from scan evidence (config/shared account/channel) — not yet modeled in handlers or contracts"
+                                    : undefined
+                                }
+                              >
+                                {e.kind}{e.count > 1 ? ` ×${e.count}` : ""}
+                              </span>
+                            </div>
+                            {isPartial && (
+                              <div style={{ fontSize: 11.5, color: "var(--text-faint)", marginTop: 3 }}>
+                                {e.note ?? "Inferred from scan evidence — not yet modeled"}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
                     )}
                   </div>
                 </div>
@@ -1286,7 +1376,7 @@ export function EntityDetailPage({
               const externalCallers = [
                 ...new Set(
                   incoming
-                    .filter((e) => !systemMatch || e.from_system !== systemMatch.id)
+                    .filter((e) => (!systemMatch || e.from_system !== systemMatch.id) && (!systemMatch || e.kind !== "observed"))
                     .map((e) => e.from),
                 ),
               ];
@@ -1326,7 +1416,7 @@ export function EntityDetailPage({
               </div>
               <p style={{ margin: 0, fontSize: 13, color: "var(--text-muted)" }}>
                 This entity is newly added by{" "}
-                <strong>{fromCapability ? fromCapability.manifest.title : fromPlan!.manifest.title}</strong>.
+                <strong>{fromCapability!.manifest.title}</strong>.
               </p>
               <button type="button" className="primary-btn" onClick={() => changeViewState("proposed")}>
                 Switch to {toggleProposedLabel}

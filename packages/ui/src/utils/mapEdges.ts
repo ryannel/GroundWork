@@ -26,6 +26,11 @@ export function canonicalPairKey(a: string, b: string): string {
   return a < b ? `${a}|${b}` : `${b}|${a}`;
 }
 
+export interface EdgeKindCount {
+  readonly kind: string;
+  readonly count: number;
+}
+
 export interface VisibleEdge {
   readonly id: string;
   readonly src: string;
@@ -37,6 +42,7 @@ export interface VisibleEdge {
   readonly isBundle: boolean;
   readonly bidirectional: boolean;
   readonly kinds: readonly string[];
+  readonly kindCounts: readonly EdgeKindCount[];
   readonly subEdgeCount: number;
   readonly canExpand: boolean;
   readonly canCollapse: boolean;
@@ -72,6 +78,49 @@ function sortKinds(kinds: Iterable<string>): string[] {
   return [...new Set(kinds)].sort((a, b) => (KIND_ORDER[a] ?? 99) - (KIND_ORDER[b] ?? 99) || a.localeCompare(b));
 }
 
+export function formatEdgeKindCount(kind: string, count: number): string {
+  switch (kind) {
+    case "call":
+      return count === 1 ? "1 call" : `${count} calls`;
+    case "unresolved_call":
+      return `${count} unresolved`;
+    case "publish":
+      return `${count} publish`;
+    case "consume":
+      return `${count} consume`;
+    case "read":
+      return count === 1 ? "1 read" : `${count} reads`;
+    case "write":
+      return count === 1 ? "1 write" : `${count} writes`;
+    case "depends":
+      return `${count} depends`;
+    default:
+      return `${count} ${kind}`;
+  }
+}
+
+export function formatEdgeHoverLabel(edge: {
+  readonly isBundle: boolean;
+  readonly kind: string;
+  readonly count?: number;
+  readonly kinds: readonly string[];
+  readonly kindCounts?: readonly EdgeKindCount[];
+}): string {
+  const count = edge.count ?? 1;
+  if (edge.isBundle) {
+    if (edge.kindCounts && edge.kindCounts.length > 0) {
+      const maxParts = 3;
+      const shown = edge.kindCounts.slice(0, maxParts).map((kc) => formatEdgeKindCount(kc.kind, kc.count));
+      const remaining = edge.kindCounts.length - shown.length;
+      return remaining > 0 ? `${shown.join(" · ")} · +${remaining} more` : shown.join(" · ");
+    }
+    return edge.kinds.length > 1
+      ? `${count} · ${edge.kinds.join(", ")}`
+      : formatEdgeKindCount(edge.kinds[0] ?? edge.kind, count);
+  }
+  return formatEdgeKindCount(edge.kind, count);
+}
+
 export function buildVisibleEdges({
   edges,
   compToVisible,
@@ -93,6 +142,8 @@ export function buildVisibleEdges({
   const countedByLayerKey = new Set<string>();
 
   for (const e of edges) {
+    // Partial scanner-inferred `observed` connections belong on the Gaps page and service dependency views, not map lines/pills
+    if (e.kind === "observed") continue;
     // When a module is docked as a library chip, don't fallback to system-level self-loops or dangling edges
     if (e.kind === "depends" && !compToVisible.has(e.to)) continue;
     const src = compToVisible.get(e.from) ?? compToVisible.get(e.from_system);
@@ -194,6 +245,7 @@ export function buildVisibleEdges({
           isBundle: false,
           bidirectional: false,
           kinds: [item.kind],
+          kindCounts: [{ kind: item.kind, count: item.count }],
           subEdgeCount: 1,
           canExpand: false,
           canCollapse: isSelectivelyExpanded,
@@ -206,6 +258,14 @@ export function buildVisibleEdges({
       const hasReverse = items.some((e) => e.src === first.dst && e.dst === first.src);
       const bidirectional = hasForward && hasReverse;
       const kinds = sortKinds(items.map((e) => e.kind));
+      const countByKind = new Map<string, number>();
+      for (const item of items) {
+        countByKind.set(item.kind, (countByKind.get(item.kind) ?? 0) + item.count);
+      }
+      const kindCounts: EdgeKindCount[] = kinds.map((kind) => ({
+        kind,
+        count: countByKind.get(kind) ?? 0,
+      }));
       const totalCount = items.reduce((sum, e) => sum + e.count, 0);
 
       visibleEdges.push({
@@ -219,6 +279,7 @@ export function buildVisibleEdges({
         isBundle: true,
         bidirectional,
         kinds,
+        kindCounts,
         subEdgeCount: items.length,
         canExpand: true,
         canCollapse: false,

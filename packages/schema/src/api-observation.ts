@@ -41,7 +41,7 @@ export function isDeclarationOnlyOutbound(s: ApiObservation): boolean {
 }
 
 const configuredClients = new Set(["appsettings-http-client", "spring-config-http-client", "apollo-router-subgraph",
-  "nswag-client", "config-service-url", "ocelot-gateway"]);
+  "nswag-client", "config-service-url", "ocelot-gateway", "k8s-config-url", "k8s-env-url", "helm-release-url"]);
 
 export function isConfiguredApiClient(s: ApiObservation): boolean {
   return s.kind === "outbound_call" && s.denominator !== "source_heuristic" &&

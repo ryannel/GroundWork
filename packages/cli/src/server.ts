@@ -65,8 +65,8 @@ import type {
   WalkthroughsFile,
 } from "@groundwork/schema";
 import yaml from "js-yaml";
+import { serializeCapabilitiesPayload, serializeCapabilitySnapshot } from "./capabilities-payload.js";
 import { serializeEntityDetail } from "./entity-detail.js";
-import { LegacySpaceCache } from "./legacy-space-cache.js";
 import {
   MIME_TYPES,
   countSubdirs,
@@ -214,74 +214,6 @@ function resolveCapabilityFileForRev(
   return undefined;
 }
 
-function serializeCapabilitySnapshot(
-  space: SpaceModel,
-  cap: LoadedCapability,
-  snapshot: LoadedCapabilitySnapshot,
-  baseCompiledTokens: ReturnType<typeof compileDtcgTokens>["tokens"] | undefined,
-  revisions: readonly CapabilityRevisionSummary[],
-  rev?: LoadedCapabilityRevision,
-) {
-  const validation = rev ? evaluateCapabilityRevision(space, cap, rev) : evaluateCapability(space, snapshot);
-  const readiness = computeChangeReadiness(space, snapshot);
-  const projection_checks = checkProjectionBoundaries(snapshot);
-  const amendment_summary = summarizeAmendments(snapshot);
-  const coverage = computeCapabilityCoverage(snapshot);
-  const synthesized = synthesizeCapabilityDiff(space, snapshot);
-  const parentInit =
-    (snapshot.manifest.initiative
-      ? space.initiatives.find((i) => i.id === snapshot.manifest.initiative)
-      : undefined) ??
-    space.initiatives.find((i) => i.manifest.capabilities.some((ref) => ref.capability === snapshot.id));
-  const parent_initiative = parentInit
-    ? { id: parentInit.id, slug: parentInit.slug, title: parentInit.manifest.title }
-    : undefined;
-  const inherited_decisions = parentInit
-    ? (parentInit.manifest.decisions ?? []).filter(
-        (d) =>
-          !d.applies_to ||
-          d.applies_to.length === 0 ||
-          d.applies_to.includes(snapshot.id) ||
-          d.applies_to.includes(snapshot.slug),
-      )
-    : [];
-  const walkthroughs: WalkthroughsFile | undefined =
-    snapshot.walkthroughs ??
-    (snapshot.manifest.walkthroughs && snapshot.manifest.walkthroughs.length > 0
-      ? {
-          schema_version: 2,
-          capability: snapshot.id,
-          walkthroughs: snapshot.manifest.walkthroughs,
-        }
-      : undefined);
-
-  return {
-    id: snapshot.id,
-    slug: snapshot.slug,
-    manifest: snapshot.manifest,
-    ...(cap.manifest.revision ? { revision: cap.manifest.revision } : {}),
-    revisions,
-    ...(parent_initiative ? { parent_initiative } : {}),
-    inherited_decisions,
-    ...(walkthroughs ? { walkthroughs } : {}),
-    ...(snapshot.design ? { design: snapshot.design } : {}),
-    ...(snapshot.data ? { data: snapshot.data } : {}),
-    ...(snapshot.topology ? { topology: snapshot.topology } : {}),
-    ...(snapshot.delivery ? { delivery: snapshot.delivery } : {}),
-    ...(snapshot.proof ? { proof: snapshot.proof } : {}),
-    reviews: cap.reviews,
-    validation,
-    readiness,
-    projection_checks,
-    amendment_summary,
-    coverage,
-    after_systems: synthesized.after_systems,
-    after_edges: synthesized.after_edges,
-    diff: synthesized.diff,
-    ...(baseCompiledTokens ? { compiled_tokens: baseCompiledTokens } : {}),
-  };
-}
-
 export interface SerializedCapabilityRevisionPayload {
   readonly revision: CapabilityRevisionSummary;
   readonly capability: ReturnType<typeof serializeCapabilitySnapshot>;
@@ -410,7 +342,7 @@ export function serializeSpace(groundworkRoot: string, wsId: string, projectId?:
   const stepGraph = buildStepGraph(space);
   const bindings = buildSpaceBindings(space, stepGraph);
   const index = buildIndex(space, { stepGraph, bindings });
-  const completeness = computeCompleteness(space, { stepGraph, bindings });
+  const completeness = computeCompleteness(space, { stepGraph, bindings, edges: index.edges });
   const ledger = includeFindings
     ? buildSpaceGapLedger({ model: space, index, completeness, stepGraph, bindings })
     : undefined;
@@ -862,7 +794,6 @@ export function startServer(options: ServeOptions): http.Server {
   const { groundworkRoot, port, uiDistDir } = options;
   const sseClients = new Set<http.ServerResponse>();
   const storePool = new Map<string, { store: SpaceStore; inode: number }>();
-  const spaceResponseCache = new LegacySpaceCache();
   const emit = (event: unknown) => {
     const data = `data: ${JSON.stringify(event)}\n\n`;
     for (const client of sseClients) client.write(data);
@@ -918,12 +849,11 @@ export function startServer(options: ServeOptions): http.Server {
   // Watch bundled and registered workspace roots, including external pointers.
   const watchers: fs.FSWatcher[] = [];
   const watchedDirs = new Set<string>();
-  const legacySpaces = new Map<string, IndexedSpace>();
+  const watchedSpaces = new Map<string, IndexedSpace>();
   const reloadTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const broadcastReload = (file: string) => {
-    for (const [spaceDir, space] of legacySpaces) {
+    for (const [spaceDir, space] of watchedSpaces) {
       if (!workspaceIncludesFile(space, file)) continue;
-      spaceResponseCache.invalidate(space.workspace, space.project);
       clearTimeout(reloadTimers.get(spaceDir));
       reloadTimers.set(spaceDir, setTimeout(() => {
         reloadTimers.delete(spaceDir);
@@ -1064,16 +994,33 @@ export function startServer(options: ServeOptions): http.Server {
         return;
       }
 
-      if (pathname === "/api/space") {
+      if (pathname === "/api/capabilities") {
         const space = resolveRequestSpaceDir(reqUrl);
         if (!space) {
           sendJson(res, 404, { error: "Workspace not found" });
           return;
         }
         addWatchDir(space.spaceDir);
-        legacySpaces.set(space.spaceDir, space);
-        const cached = await spaceResponseCache.get({ groundworkRoot, workspace: space.workspace, project: space.project });
-        if (res.destroyed) return;
+        watchedSpaces.set(space.spaceDir, space);
+        const workspaces = getWorkspaces();
+        const ws = workspaces.find((w) => w.id === space.workspace);
+        if (!ws) {
+          sendJson(res, 404, { error: "Workspace not found" });
+          return;
+        }
+        let store: SpaceStore | null = null;
+        try {
+          store = getStoreForSpaceDir(space);
+        } catch {
+          // Index may still be building; serializeCapabilitiesPayload falls back cleanly.
+        }
+        const payload = serializeCapabilitiesPayload({
+          spaceDir: space.spaceDir,
+          workspace: ws,
+          effectiveProject: space.project,
+          store,
+        });
+        const body = Buffer.from(JSON.stringify(payload));
         const acceptsGzip = typeof req.headers["accept-encoding"] === "string" && req.headers["accept-encoding"].includes("gzip");
         res.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8",
@@ -1082,7 +1029,7 @@ export function startServer(options: ServeOptions): http.Server {
           ...serverTimingHeader(res),
           ...(acceptsGzip ? { "Content-Encoding": "gzip" } : {}),
         });
-        res.end(acceptsGzip ? cached.gzip : cached.json);
+        res.end(acceptsGzip ? zlib.gzipSync(body, { level: 1 }) : body);
         return;
       }
 
@@ -1184,6 +1131,7 @@ export function startServer(options: ServeOptions): http.Server {
           return;
         }
         addWatchDir(resolved.spaceDir);
+        watchedSpaces.set(resolved.spaceDir, resolved);
         const workspaces = getWorkspaces();
         const ws = workspaces.find((w) => w.id === resolved.workspace);
         if (!ws) {
@@ -1885,91 +1833,6 @@ export function startServer(options: ServeOptions): http.Server {
         return;
       }
 
-      // Serve static design assets (baselines, visual artifacts) safely from plans/<plan>/design/
-      if (pathname === "/api/plan-asset" && req.method === "GET") {
-        const wsId = reqUrl.searchParams.get("workspace") ?? "";
-        const projectId = reqUrl.searchParams.get("project") ?? undefined;
-        const planSlug = reqUrl.searchParams.get("plan") ?? "";
-        const relFile = reqUrl.searchParams.get("file") ?? "";
-        const workspaces = discoverWorkspaces(groundworkRoot);
-        const ws = workspaces.find((w) => w.id === wsId || w.id === `workspace:${wsId}`);
-        if (!ws) {
-          res.writeHead(404);
-          res.end("Workspace not found");
-          return;
-        }
-        const spaceDir = resolveSpaceDir(ws, projectId);
-        const designRoot = path.resolve(spaceDir, "plans", planSlug, "design");
-        const targetPath = path.resolve(designRoot, relFile);
-        if (!targetPath.startsWith(designRoot) || !fs.existsSync(targetPath)) {
-          res.writeHead(404);
-          res.end("Asset not found");
-          return;
-        }
-        const ext = path.extname(targetPath).toLowerCase();
-        const mime =
-          ext === ".png"
-            ? "image/png"
-            : ext === ".webp"
-              ? "image/webp"
-              : ext === ".jpg" || ext === ".jpeg"
-                ? "image/jpeg"
-                : ext === ".svg"
-                  ? "image/svg+xml"
-                  : ext === ".mp4"
-                    ? "video/mp4"
-                    : "application/octet-stream";
-        res.writeHead(200, { "Content-Type": mime, "Cache-Control": "no-store" });
-        res.end(fs.readFileSync(targetPath));
-        return;
-      }
-
-      // Upload pasted/dropped baseline screenshot -> plans/<plan>/design/assets/<screen>-baseline.png
-      if (pathname === "/api/plan-asset" && req.method === "POST") {
-        const body = JSON.parse(await readRequestBody(req)) as {
-          workspace: string;
-          project?: string;
-          plan_slug: string;
-          screen_id: string;
-          data_url: string;
-        };
-        const workspaces = discoverWorkspaces(groundworkRoot);
-        const ws = workspaces.find((w) => w.id === body.workspace || w.id === `workspace:${body.workspace}`);
-        if (!ws) {
-          sendJson(res, 404, { error: "Workspace not found" });
-          return;
-        }
-        const spaceDir = resolveSpaceDir(ws, body.project);
-        const designRoot = path.resolve(spaceDir, "plans", body.plan_slug, "design");
-        const match = body.data_url.match(/^data:image\/(png|webp|jpeg);base64,(.+)$/);
-        if (!match) {
-          sendJson(res, 400, { error: "Expected base64 PNG/WebP/JPEG data URL" });
-          return;
-        }
-        const ext = match[1] === "jpeg" ? "jpg" : match[1]!;
-        const safeSlug = body.screen_id.replace(/[^a-zA-Z0-9_-]+/g, "-").replace(/^-|-$/g, "");
-        const relAsset = `./assets/${safeSlug}-baseline.${ext}`;
-        const outPath = path.resolve(designRoot, relAsset);
-        fs.mkdirSync(path.dirname(outPath), { recursive: true });
-        fs.writeFileSync(outPath, Buffer.from(match[2]!, "base64"));
-
-        // Wire baseline into design.yaml if the screen exists
-        const designYamlPath = path.join(designRoot, "design.yaml");
-        if (fs.existsSync(designYamlPath)) {
-          const parsed = yaml.load(fs.readFileSync(designYamlPath, "utf8")) as {
-            screens?: Array<{ screen: string; baseline?: string; baseline_source?: string }>;
-          };
-          const scr = parsed?.screens?.find((s) => s.screen === body.screen_id);
-          if (scr) {
-            scr.baseline = relAsset;
-            scr.baseline_source = "screenshot";
-            fs.writeFileSync(designYamlPath, yaml.dump(parsed, { lineWidth: 120, noRefs: true }), "utf8");
-          }
-        }
-        sendJson(res, 201, { baseline: relAsset });
-        return;
-      }
-
       // Serve static capability design/prototype assets safely bounded inside spaceDir
       if (pathname === "/api/capability-asset" && req.method === "GET") {
         const wsId = reqUrl.searchParams.get("workspace") ?? "";
@@ -2113,7 +1976,6 @@ export function startServer(options: ServeOptions): http.Server {
     reloadTimers.clear();
     for (const w of watchers) w.close();
     indexer.close();
-    spaceResponseCache.close();
     for (const { store } of storePool.values()) {
       try {
         store.close();

@@ -233,7 +233,7 @@ export function resolveCallGraph(input: ResolveCallGraphInput): CallGraphBuildRe
     const parsed = extractHttpPathFromLiteral(rawArg);
     if (!parsed) continue;
 
-    const method = wrapper.method_hint ?? inferMethodFromName(edge.to_name) ?? "ANY";
+    const method = edge.method_hint ?? wrapper.method_hint ?? inferMethodFromName(edge.to_name) ?? "ANY";
     const fromSym = symById.get(edge.from_symbol);
     const pkgRoot = fromSym?.package_root ?? resolvePackageRoot(edge.file, packageRoots);
     const surfaceId = `outbound:${method}:${parsed.path}@${edge.file}#L${edge.line}`;

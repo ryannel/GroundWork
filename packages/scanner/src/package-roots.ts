@@ -152,6 +152,15 @@ function parseGoMod(filePath: string, relManifest: string): {
     } else if (dep.includes("go-httpserver")) {
       frameworks.push({ name: "go-httpserver", version: ver, facet: "interfaces", support: "supported", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
+    } else if (dep.includes("99designs/gqlgen")) {
+      frameworks.push({ name: "gqlgen", version: ver, facet: "interfaces", support: "supported", source: relManifest });
+      keyDeps.push(`${dep}@${ver}`);
+    } else if (dep.includes("graphql-go/graphql")) {
+      frameworks.push({ name: "graphql-go", version: ver, facet: "interfaces", support: "supported", source: relManifest });
+      keyDeps.push(`${dep}@${ver}`);
+    } else if (dep.includes("connectrpc.com/connect") || dep.includes("bufbuild/connect-go")) {
+      frameworks.push({ name: "connect-rpc", version: ver, facet: "interfaces", support: "partial", source: relManifest });
+      keyDeps.push(`${dep}@${ver}`);
     } else if (dep.includes("grpc-ecosystem/grpc-gateway")) {
       frameworks.push({ name: "grpc-gateway", version: ver, facet: "interfaces", support: "partial", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
@@ -232,6 +241,9 @@ function parsePythonDeps(content: string, relManifest: string): {
   if (lower.includes("django")) checkDep("django", "interfaces", "supported");
   if (lower.includes("starlette")) checkDep("starlette", "interfaces", "supported");
   if (lower.includes("litestar")) checkDep("litestar", "interfaces", "supported");
+  if (lower.includes("strawberry-graphql")) checkDep("strawberry-graphql", "interfaces", "supported");
+  if (lower.includes("graphene")) checkDep("graphene", "interfaces", "supported");
+  if (lower.includes("ariadne")) checkDep("ariadne", "interfaces", "supported");
   if (lower.includes("gradio")) checkDep("gradio", "screens", "partial");
   if (lower.includes("httpx")) checkDep("httpx", "outbound_calls", "supported");
   if (lower.includes("requests")) checkDep("requests", "outbound_calls", "supported");
@@ -324,6 +336,14 @@ function parsePackageJson(filePath: string, relManifest: string): {
   check("fastify", "interfaces", "supported");
   check("hono", "interfaces", "supported");
   check("@nestjs/core", "interfaces", "supported");
+  check("@nestjs/graphql", "interfaces", "supported");
+  check("@apollo/server", "interfaces", "supported");
+  check("apollo-server", "interfaces", "supported");
+  check("graphql-yoga", "interfaces", "supported");
+  check("type-graphql", "interfaces", "supported");
+  check("@pothos/core", "interfaces", "supported");
+  check("nexus", "interfaces", "supported");
+  check("mercurius", "interfaces", "supported");
   check("@grpc/grpc-js", "interfaces", "partial");
   check("@grpc/grpc-js", "outbound_calls", "partial");
   check("@trpc/server", "interfaces", "partial");
@@ -410,6 +430,8 @@ function parseCargoToml(filePath: string, relManifest: string): {
         frameworks.push({ name: depName, facet: "messages_published", support: "partial", source: relManifest });
       } else if (depName === "axum" || depName === "actix-web" || depName === "rocket" || depName === "warp") {
         frameworks.push({ name: depName, facet: "interfaces", support: "supported", source: relManifest });
+      } else if (depName === "async-graphql" || depName === "juniper") {
+        frameworks.push({ name: depName, facet: "interfaces", support: "supported", source: relManifest });
       } else if (depName === "reqwest") {
         frameworks.push({ name: "reqwest", facet: "outbound_calls", support: "supported", source: relManifest });
       } else if (depName === "tonic") {
@@ -442,20 +464,34 @@ function parseJavaManifest(filePath: string, relManifest: string): {
   const content = fs.readFileSync(filePath, "utf8");
   const lower = content.toLowerCase();
   const base = path.basename(filePath);
+  const xmlNoComments = base === "pom.xml" ? content.replace(/<!--[\s\S]*?-->/g, "") : content;
+  const pomProjectLevel =
+    base === "pom.xml"
+      ? xmlNoComments.replace(
+          /<(parent|dependencies|dependencyManagement|build|profiles|reporting|distributionManagement|pluginRepositories|repositories|scm)\b[^>]*>[\s\S]*?<\/\1>/gi,
+          "",
+        )
+      : content;
   const artifactMatch =
     base === "pom.xml"
-      ? content.match(/<artifactId>([^<]+)<\/artifactId>/)
+      ? pomProjectLevel.match(/<artifactId>([^<]+)<\/artifactId>/)
       : content.match(/rootProject\.name\s*=\s*["']([^"']+)["']/);
-  const name = artifactMatch?.[1] ?? path.basename(path.dirname(filePath));
+  const name = artifactMatch?.[1]?.trim() || path.basename(path.dirname(filePath));
   const frameworks: FrameworkDetection[] = [];
   const keyDeps: string[] = [];
   const declaredDeps: string[] = [];
   if (base === "pom.xml") {
-    const depRx = /<dependency>\s*<groupId>([^<]+)<\/groupId>\s*<artifactId>([^<]+)<\/artifactId>/gi;
+    const xmlWithoutDepMgmt = xmlNoComments.replace(
+      /<dependencyManagement\b[^>]*>[\s\S]*?<\/dependencyManagement>/gi,
+      "",
+    );
+    const depBlockRx = /<dependency\b[^>]*>([\s\S]*?)<\/dependency>/gi;
     let dm: RegExpExecArray | null;
-    while ((dm = depRx.exec(content)) !== null) {
-      const gid = dm[1]!.trim();
-      const aid = dm[2]!.trim();
+    while ((dm = depBlockRx.exec(xmlWithoutDepMgmt)) !== null) {
+      const block = dm[1]!;
+      const gid = block.match(/<groupId>([^<]+)<\/groupId>/i)?.[1]?.trim();
+      const aid = block.match(/<artifactId>([^<]+)<\/artifactId>/i)?.[1]?.trim();
+      if (!gid || !aid) continue;
       if (!/^(?:org\.springframework|org\.apache|org\.junit|org\.mockito|org\.slf4j|ch\.qos|com\.fasterxml|io\.micrometer|io\.opentelemetry|jakarta\.|javax\.|org\.projectlombok)/i.test(gid)) {
         declaredDeps.push(aid);
       }
@@ -483,6 +519,8 @@ function parseJavaManifest(filePath: string, relManifest: string): {
   check("spring-boot-starter-webflux", "spring-webflux", "interfaces", "supported");
   check("spring-boot-starter-graphql", "spring-graphql", "interfaces", "supported");
   check("graphql-dgs", "netflix-dgs", "interfaces", "supported");
+  check("quarkus-smallrye-graphql", "quarkus-graphql", "interfaces", "supported");
+  check("graphql-spqr", "graphql-spqr", "interfaces", "supported");
   check("quarkus-rest", "quarkus-rest", "interfaces", "supported");
   check("micronaut-http", "micronaut-http", "interfaces", "supported");
   check("jakarta.ws.rs", "jax-rs", "interfaces", "supported");
@@ -612,6 +650,15 @@ function parseCsproj(
       keyDeps.push(ver ? `${pkg}@${ver}` : pkg);
     } else if (lp.includes("microsoft.extensions.http") || lp.includes("microsoft.kiota") || lp.includes("nswag")) {
       frameworks.push({ name: pkg, version: ver, facet: "outbound_calls", support: "supported", source: relManifest });
+      keyDeps.push(ver ? `${pkg}@${ver}` : pkg);
+    } else if (lp.startsWith("hotchocolate")) {
+      frameworks.push({ name: "hotchocolate", version: ver, facet: "interfaces", support: "supported", source: relManifest });
+      keyDeps.push(ver ? `${pkg}@${ver}` : pkg);
+    } else if (lp.startsWith("graphql.server") || lp === "graphql") {
+      frameworks.push({ name: "graphql-dotnet", version: ver, facet: "interfaces", support: "supported", source: relManifest });
+      keyDeps.push(ver ? `${pkg}@${ver}` : pkg);
+    } else if (lp === "fastendpoints" || lp.startsWith("fastendpoints.")) {
+      frameworks.push({ name: "fastendpoints", version: ver, facet: "interfaces", support: "supported", source: relManifest });
       keyDeps.push(ver ? `${pkg}@${ver}` : pkg);
     } else if (lp.includes("grpc.aspnetcore")) {
       frameworks.push({ name: "grpc-dotnet", version: ver, facet: "interfaces", support: "partial", source: relManifest });

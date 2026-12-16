@@ -303,4 +303,71 @@ pillars:
     expect(matchesTriageSurfacePattern("outbound:http:GET:/api/v1/health", "outbound:http:get:/api/*/health")).toBe(true);
     expect(matchesTriageSurfacePattern("outbound:http:GET:/api/v1/sub/health", "outbound:http:get:/api/*/health")).toBe(false);
   });
+
+  it("flags nonexistent modified topology targets as errors and unknown prefixed walkthrough participants as warnings in modeled workspaces", () => {
+    const dir = makeTempSpace({
+      "workspace.yaml": "schema_version: 1\nid: workspace:test\nname: Test\n",
+      "systems/orders/system.yaml": "id: orders\nname: Orders\npurpose: Order management.\n",
+      "systems/orders/components/order-api/component.yaml":
+        "id: order-api\nname: Order API\nkind: service\ndoes: Handles order requests.\n",
+      "capabilities/expand/capability.yaml": `
+schema_version: 2
+id: capability:expand
+title: Expand Orders
+posture: shaping
+approach:
+  disposition: build
+  rationale: Adds new service and modifies existing API.
+brief:
+  system_context: Orders manages customer orders.
+  problem: Need expanded order routing.
+`,
+      "capabilities/expand/system/topology.yaml": `
+schema_version: 2
+components:
+  - target: service:order-api
+    change_kind: modified
+    summary: Updates routing logic.
+  - target: service:new-worker
+    change_kind: added
+    summary: Processes background updates.
+  - target: service:ghost-service
+    change_kind: modified
+    summary: References a service that does not exist.
+`,
+      "capabilities/expand/walkthroughs.yaml": `
+schema_version: 2
+walkthroughs:
+  - id: walkthrough:expand/main
+    title: Main flow
+    summary: Customer places an order.
+    steps:
+      - step: 1
+        from: actor:customer
+        to: service:order-api
+        title: Submit order
+      - step: 2
+        from: service:order-api
+        to: service:new-worker
+        title: Enqueue background work
+      - step: 3
+        from: service:new-worker
+        to: service:unmodeled-comms
+        title: Send notification
+`,
+    });
+
+    const model = loadSpace(dir);
+    const report = evaluateCapability(model, model.capabilities[0]!);
+    expect(report.passed).toBe(false);
+    expect(report.errors.map((e) => [e.code, e.entity_id])).toContainEqual([
+      "modified_target_not_found",
+      "service:ghost-service",
+    ]);
+    // actor:customer, service:order-api (modeled), and service:new-worker (added) are accepted;
+    // service:unmodeled-comms is flagged as unknown_walkthrough_participant!
+    const unknownParts = report.warnings.filter((w) => w.code === "unknown_walkthrough_participant");
+    expect(unknownParts).toHaveLength(1);
+    expect(unknownParts[0]!.message).toContain("service:unmodeled-comms");
+  });
 });

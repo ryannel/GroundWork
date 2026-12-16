@@ -9,7 +9,7 @@ import type {
 } from "../../../types";
 import { buildRichEndpoints, type RichEndpointSpec } from "../ApiReferenceView";
 
-export type EntrypointKind = "http" | "websocket" | "subscription" | "job" | "screen" | "interaction" | "procedure";
+export type EntrypointKind = "graphql" | "http" | "websocket" | "subscription" | "job" | "screen" | "interaction" | "procedure";
 
 export interface ResolvedTarget {
   readonly id: string;
@@ -47,7 +47,7 @@ export interface EntrypointItem {
   readonly title: string;
   readonly summary?: string;
   readonly group: string;
-  readonly section: "realtime" | "events" | "jobs" | "screens" | "http" | "procedures";
+  readonly section: "graphql" | "realtime" | "events" | "jobs" | "screens" | "http" | "procedures";
   readonly triageDisposition?: string;
   readonly diffKind?: "added" | "modified" | "removed";
   readonly richEndpoint?: RichEndpointSpec;
@@ -78,6 +78,15 @@ export function verbClass(verb: string, kind: EntrypointKind): string {
   if (kind === "screen" || kind === "interaction") return "verb-screen";
   if (kind === "procedure") return "verb-proc";
   switch (verb.toUpperCase()) {
+    case "QUERY":
+    case "GQL_QUERY":
+      return "verb-gql-query";
+    case "MUT":
+    case "MUTATION":
+    case "GQL_MUTATION":
+      return "verb-gql-mutation";
+    case "SUB":
+      return "verb-sub";
     case "GET":
       return "verb-get";
     case "POST":
@@ -427,13 +436,23 @@ export function buildUnifiedEntrypoints(
     if (!scannedSurfaceIdByRoute.has(rk)) scannedSurfaceIdByRoute.set(rk, s.surface_id);
   }
 
-  // 1. HTTP + WebSocket endpoints (authored + scanned)
+  // 1. GraphQL, HTTP & WebSocket endpoints (authored + scanned)
   for (const ep of richEndpoints) {
     const isWs = wsEndpointIds.has(ep.id) || ep.method.toUpperCase() === "WS" || ep.path === "/ws";
-    const kind: EntrypointKind = isWs ? "websocket" : "http";
+    const gql = ep.graphql;
+    const isGql = !isWs && Boolean(gql);
+    const kind: EntrypointKind = isWs ? "websocket" : isGql ? "graphql" : "http";
     const cleaned = sanitizeEndpointDisplay(isWs ? "WS" : ep.method.toUpperCase(), ep.path, ep.group);
-    const verb = isWs ? "WS" : cleaned.verb;
-    const displayPath = cleaned.path;
+    const gqlVerb =
+      gql?.operationType === "mutation"
+        ? "MUT"
+        : gql?.operationType === "subscription"
+          ? "SUB"
+          : gql?.operationType === "query"
+            ? "QUERY"
+            : cleaned.verb;
+    const verb = isWs ? "WS" : isGql ? gqlVerb : cleaned.verb;
+    const displayPath = isGql && gql?.operation ? gql.operation : isGql && gql ? gql.endpointPath : cleaned.path;
     const normKey = `${ep.method.toUpperCase()} ${normalizePath(ep.path)}`;
     const matchedId = epRouteToId.get(normKey) ?? ep.id;
     const h = handlerByOn.get(ep.id) ?? handlerByOn.get(matchedId);
@@ -450,11 +469,11 @@ export function buildUnifiedEntrypoints(
       kind,
       verb,
       pathOrName: displayPath,
-      signature: `${verb} ${displayPath}`,
+      signature: isGql && gql?.operation ? `${gql.operationType} ${gql.operation}` : `${verb} ${displayPath}`,
       title: /^endpoint:/i.test(ep.title) ? displayPath : ep.title,
       summary: h?.summary ?? ep.description,
-      group: isWs ? "realtime (ws)" : cleaned.group,
-      section: isWs ? "realtime" : "http",
+      group: isWs ? "realtime (ws)" : isGql ? ep.group : cleaned.group,
+      section: isWs ? "realtime" : isGql ? "graphql" : "http",
       triageDisposition: ep.triageDisposition,
       diffKind: resolveEndpointDiffKind(diffByEntity, {
         epId: ep.id,
@@ -469,6 +488,58 @@ export function buildUnifiedEntrypoints(
       calledBy: [],
       effects,
       touches: buildTouches(effects, resolveTarget),
+    });
+  }
+
+  // 1b. Scanned GraphQL Subscriptions (surfaced under GraphQL API -> Subscriptions)
+  const seenGqlSubs = new Set(items.filter((i) => i.kind === "graphql" && i.verb === "SUB").map((i) => i.pathOrName));
+  for (const s of matchedSurfaces) {
+    if (s.kind !== "subscription" || s.details?.protocol !== "graphql") continue;
+    const op = String(s.details?.operation ?? s.symbol?.replace(/^Subscription\./, "") ?? s.surface_id);
+    if (seenGqlSubs.has(op)) continue;
+    seenGqlSubs.add(op);
+    const schemaName = typeof s.details?.schema_name === "string" ? s.details.schema_name : undefined;
+    const returnType = typeof s.details?.return_type === "string" ? s.details.return_type : undefined;
+    const endpointPath = typeof s.details?.path === "string" ? s.details.path.split("#")[0] || "/graphql" : "/graphql";
+    const group = schemaName && schemaName.toLowerCase() !== "default" ? `${schemaName} · Subscriptions` : "Subscriptions";
+    const richSub: RichEndpointSpec = {
+      key: s.surface_id,
+      id: s.surface_id,
+      method: "GQL_SUBSCRIPTION",
+      path: `${endpointPath}#Subscription.${op}`,
+      title: op,
+      description: typeof s.details?.description === "string" ? s.details.description : undefined,
+      group,
+      knownFrom: s.extractor,
+      source: "scanned",
+      graphql: {
+        operationType: "subscription",
+        operation: op,
+        endpointPath,
+        ...(returnType ? { returnType } : {}),
+        ...(schemaName ? { schemaName } : {}),
+      },
+      parameters: Array.isArray(s.details?.parameters) ? (s.details.parameters as RichEndpointSpec["parameters"]) : [],
+      responses: returnType
+        ? [{ status: "200", description: "Subscription event payload", contentType: "application/json", schemaId: returnType, fields: [] }]
+        : [],
+      hasPlanChange: false,
+    };
+    items.push({
+      key: s.surface_id,
+      triggerId: s.surface_id,
+      kind: "graphql",
+      verb: "SUB",
+      pathOrName: op,
+      signature: `subscription ${op}`,
+      title: op,
+      summary: richSub.description,
+      group,
+      section: "graphql",
+      richEndpoint: richSub,
+      calledBy: [],
+      effects: EMPTY_EFFECTS,
+      touches: [],
     });
   }
 

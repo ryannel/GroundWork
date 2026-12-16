@@ -437,6 +437,7 @@ export const callGraphEvidenceSchema: AnySchema = {
             type: "array",
             items: { type: ["string", "null"] },
           },
+          method_hint: { type: "string" },
           resolved_via: { enum: ["direct", "import", "member", "di_interface"] },
         },
       },

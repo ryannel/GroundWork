@@ -204,7 +204,8 @@ export type AttestableRedFlagCode =
   | "no_observed_outbound_api"
   | "no_observed_inbound_api"
   | "no_observed_api_connections"
-  | "empty_api_spec";
+  | "empty_api_spec"
+  | "invalid_api_spec";
 
 export const ATTESTABLE_RED_FLAG_CODES: ReadonlySet<AttestableRedFlagCode> = new Set<AttestableRedFlagCode>([
   "no_observed_callers",
@@ -221,6 +222,7 @@ export const ATTESTABLE_RED_FLAG_CODES: ReadonlySet<AttestableRedFlagCode> = new
   "no_observed_inbound_api",
   "no_observed_api_connections",
   "empty_api_spec",
+  "invalid_api_spec",
 ]);
 
 export type GapCode =

@@ -83,8 +83,13 @@ function edgeKindTone(kind: string): string {
       return "teal";
     case "publish":
     case "subscribe":
+    case "consume":
       return "violet";
+    case "observed":
+    case "unresolved_call":
+      return "amber";
     case "depends_on":
+    case "depends":
     case "groups":
       return "";
     default:
@@ -111,15 +116,29 @@ function kindMeta(
   store?: MapStore,
   topic?: MapTopic,
   external?: MapGraph["externals"][number],
-  isSystem?: boolean,
+  directSys?: MapGraph["systems"][number],
+  isOtherOrg?: boolean,
 ): { label: string; tone: string; icon: typeof Server } {
-  if (selection.startsWith("domain:")) return { label: "Domain", tone: "indigo", icon: Layers };
+  if (selection.startsWith("domain:")) {
+    return isOtherOrg
+      ? { label: "Other Org Domain", tone: "sky", icon: Layers }
+      : { label: "Domain", tone: "indigo", icon: Layers };
+  }
   if (selection.startsWith("edge:")) return { label: "Connection", tone: "indigo", icon: ArrowRight };
   if (selection.startsWith("unit:")) return { label: "Service Group", tone: "indigo", icon: Package };
-  if (isSystem || selection.startsWith("system:")) return { label: "System", tone: "indigo", icon: Layers };
+  if (directSys || selection.startsWith("system:")) {
+    if (isOtherOrg) return { label: "Other Org System", tone: "sky", icon: Layers };
+    if (directSys && !directSys.system.mapped) return { label: "Unscanned System", tone: "amber", icon: Layers };
+    return { label: "System", tone: "indigo", icon: Layers };
+  }
   if (store || selection.startsWith("store:")) return { label: store?.form ?? "Database", tone: "teal", icon: Database };
   if (topic || selection.startsWith("topic:")) return { label: topic?.form ?? "Queue", tone: "violet", icon: MessageSquare };
-  if (external || selection.startsWith("external:")) return { label: "External", tone: "violet", icon: Globe };
+  if (external || selection.startsWith("external:")) {
+    const boundary = external?.external.boundary;
+    if (boundary === "third_party") return { label: "3rd Party External", tone: "plum", icon: Globe };
+    if (boundary === "internal_unmapped") return { label: "Internal Edge", tone: "orange", icon: Globe };
+    return { label: "Unclassified External", tone: "slate", icon: Globe };
+  }
   if (component?.component.kind === "app" || selection.startsWith("app:")) return { label: "App", tone: "sky", icon: Smartphone };
   if (component?.component.kind === "module" || selection.startsWith("module:")) return { label: "Module", tone: "neutral", icon: Box };
   return { label: "Service", tone: "indigo", icon: Server };
@@ -375,12 +394,14 @@ export function MapInspector({
       if (isBundledEdge) {
         return graph.edges.filter(
           (e) =>
-            (matchesTarget(e.from, e.from_system, edgeFrom) && matchesTarget(e.to, e.to_system, edgeTo)) ||
-            (matchesTarget(e.from, e.from_system, edgeTo) && matchesTarget(e.to, e.to_system, edgeFrom)),
+            e.kind !== "observed" &&
+            ((matchesTarget(e.from, e.from_system, edgeFrom) && matchesTarget(e.to, e.to_system, edgeTo)) ||
+              (matchesTarget(e.from, e.from_system, edgeTo) && matchesTarget(e.to, e.to_system, edgeFrom))),
         );
       }
       return graph.edges.filter(
         (e) =>
+          e.kind !== "observed" &&
           e.kind === edgeKind &&
           matchesTarget(e.from, e.from_system, edgeFrom) &&
           matchesTarget(e.to, e.to_system, edgeTo),
@@ -388,6 +409,7 @@ export function MapInspector({
     }
     if (isDomain) {
       return graph.edges.filter((e) => {
+        if (e.kind === "observed") return false;
         const fromIn = matchesTarget(e.from, e.from_system, selection);
         const toIn = matchesTarget(e.to, e.to_system, selection);
         return fromIn !== toIn;
@@ -396,25 +418,43 @@ export function MapInspector({
     if (unitInfo) {
       const memberSet = new Set(unitInfo.members.map((m) => m.id));
       return graph.edges.filter((e) => {
+        if (e.kind === "observed") return false;
         const fromIn = memberSet.has(e.from);
         const toIn = memberSet.has(e.to);
         return fromIn !== toIn;
       });
     }
-    return graph.edges.filter((e) => {
-      if (directSys) {
+    if (directSys) {
+      return graph.edges.filter((e) => {
+        if (e.kind === "observed") return false;
         const fromIn = e.from === selection || e.from_system === selection;
         const toIn = e.to === selection || e.to_system === selection;
         return fromIn !== toIn;
-      }
-      return e.from === selection || e.to === selection;
-    });
-  }, [isConnection, isDomain, unitInfo, directSys, graph.edges, edgeKind, edgeFrom, edgeTo, selection]);
+      });
+    }
+    if (detail?.connections) {
+      return detail.connections.map(
+        (c): MapEdge => ({
+          kind: c.kind,
+          from: c.direction === "in" ? c.peer_id : selection,
+          to: c.direction === "in" ? selection : c.peer_id,
+          from_system: "",
+          count: c.count,
+          ...(c.label ? { label: c.label } : {}),
+        }),
+      );
+    }
+    return graph.edges.filter((e) => e.from === selection || e.to === selection);
+  }, [isConnection, isDomain, unitInfo, directSys, detail?.connections, graph.edges, edgeKind, edgeFrom, edgeTo, selection]);
 
   const { incomingLinks, outgoingLinks } = useMemo(() => {
     const incoming: Array<{ peerId: string; peerName: string; edge: MapEdge }> = [];
     const outgoing: Array<{ peerId: string; peerName: string; edge: MapEdge }> = [];
     const memberSet = unitInfo ? new Set(unitInfo.members.map((m) => m.id)) : null;
+    const peerNamesFromDetail = new Map<string, string>();
+    for (const c of detail?.connections ?? []) {
+      peerNamesFromDetail.set(c.peer_id, c.peer_name);
+    }
 
     for (const edge of links) {
       let isIn = false;
@@ -428,12 +468,12 @@ export function MapInspector({
         isIn = edge.to === selection;
       }
       const peerId = isIn ? edge.from : edge.to;
-      const peerName = labels.get(peerId) ?? peerId;
+      const peerName = peerNamesFromDetail.get(peerId) ?? labels.get(peerId) ?? peerId;
       if (isIn) incoming.push({ peerId, peerName, edge });
       else outgoing.push({ peerId, peerName, edge });
     }
     return { incomingLinks: incoming, outgoingLinks: outgoing };
-  }, [links, isDomain, unitInfo, directSys, selection, labels]);
+  }, [links, isDomain, unitInfo, directSys, detail?.connections, selection, labels]);
 
   const title = isDomain
     ? domainInfo?.name ?? selection.slice("domain:".length).replaceAll("-", " ")
@@ -458,7 +498,22 @@ export function MapInspector({
     directSys?.system.purpose ??
     undefined;
 
-  const meta = kindMeta(selection, component, store, topic, external, Boolean(directSys));
+  const isOtherOrgSelection = useMemo(() => {
+    const startDomId = isDomain ? selection : directSys?.system.domain;
+    if (!startDomId || !graph.domains) return false;
+    const byId = new Map(graph.domains.map((d) => [d.id, d]));
+    const seen = new Set<string>();
+    let curr: string | undefined = startDomId;
+    while (curr && !seen.has(curr)) {
+      seen.add(curr);
+      const dom = byId.get(curr);
+      if (dom?.org_scope === "other_org") return true;
+      curr = dom?.parent;
+    }
+    return false;
+  }, [isDomain, selection, directSys, graph.domains]);
+
+  const meta = kindMeta(selection, component, store, topic, external, directSys, isOtherOrgSelection);
   const KindIcon = meta.icon;
 
   const fullViewLabel = store
@@ -1106,7 +1161,19 @@ export function MapInspector({
                     <span className="badge">{detail?.tech ?? component?.component.tech ?? store?.tech ?? topic?.tech}</span>
                   )}
                   {detail?.team && <span className="badge">{detail.team}</span>}
-                  {directSys && !directSys.system.mapped && <span className="badge amber">External / unmapped system</span>}
+                  {directSys && isOtherOrgSelection && <span className="badge sky">Other org</span>}
+                  {directSys && !directSys.system.mapped && (
+                    <span className={`badge ${isOtherOrgSelection ? "sky" : "amber"}`}>Unscanned system</span>
+                  )}
+                  {external?.external.boundary === "third_party" && (
+                    <span className="badge plum">{external.external.vendor || "3rd party"}</span>
+                  )}
+                  {external?.external.boundary === "internal_unmapped" && (
+                    <span className="badge orange">Internal edge (unmapped)</span>
+                  )}
+                  {external && (!external.external.boundary || external.external.boundary === "unclassified") && (
+                    <span className="badge slate">Unclassified external</span>
+                  )}
                   {(detail?.owner ?? store?.owner ?? topic?.owner) && (
                     (detail?.owner ?? store?.owner ?? topic?.owner) === "unknown" ? (
                       <span className="badge amber">owner: unknown</span>
@@ -1229,7 +1296,7 @@ export function MapInspector({
                       key={z.id}
                       type="button"
                       className="mi-surface-chip"
-                      onClick={() => onOpen(selection, { tab: "architecture" })}
+                      onClick={() => onOpen(selection, { tab: "code" })}
                       title={z.summary}
                     >
                       {z.name}
@@ -1481,7 +1548,12 @@ export function MapInspector({
                               key={ep.id}
                               type="button"
                               className="mi-ep-row"
-                              onClick={() => onOpen(ep.id)}
+                              onClick={() =>
+                                onOpen(
+                                  selection,
+                                  component ? { tab: "entrypoints", endpoint: ep.id } : { endpoint: ep.id },
+                                )
+                              }
                               title={ep.summary ?? ep.path}
                             >
                               <span
@@ -1501,7 +1573,7 @@ export function MapInspector({
                             <button
                               type="button"
                               className="mi-more-row"
-                              onClick={() => onOpen(selection, { tab: "api" })}
+                              onClick={() => onOpen(selection, { tab: "entrypoints" })}
                             >
                               +{group.items.length - 30} more in Full API View ↗
                             </button>
@@ -1521,7 +1593,7 @@ export function MapInspector({
                       {jobs
                         .filter((j) => !qLower || j.name.toLowerCase().includes(qLower) || (j.summary?.toLowerCase().includes(qLower) ?? false))
                         .map((j) => (
-                          <button key={j.id} type="button" className="mi-conn-row" onClick={() => onOpen(j.id)}>
+                          <button key={j.id} type="button" className="mi-conn-row" onClick={() => onOpen(selection, { tab: "entrypoints", endpoint: j.id })}>
                             <div className="mi-conn-main">
                               <span className="mi-conn-icon"><Clock size={13} /></span>
                               <span className="mi-conn-name">{j.name}</span>
@@ -1544,7 +1616,7 @@ export function MapInspector({
                       {subscriptions
                         .filter((s) => !qLower || s.name.toLowerCase().includes(qLower) || (s.surface?.toLowerCase().includes(qLower) ?? false))
                         .map((s) => (
-                          <button key={s.id} type="button" className="mi-conn-row" onClick={() => onOpen(s.id)}>
+                          <button key={s.id} type="button" className="mi-conn-row" onClick={() => onOpen(selection, { tab: "entrypoints", endpoint: s.id })}>
                             <div className="mi-conn-main">
                               <span className="mi-conn-icon"><Radio size={13} /></span>
                               <span className="mi-conn-name">{s.name}</span>
@@ -1566,7 +1638,7 @@ export function MapInspector({
                       {screens
                         .filter((s) => !qLower || s.name.toLowerCase().includes(qLower) || (s.route?.toLowerCase().includes(qLower) ?? false))
                         .map((s) => (
-                          <button key={s.id} type="button" className="mi-conn-row" onClick={() => onOpen(s.id)}>
+                          <button key={s.id} type="button" className="mi-conn-row" onClick={() => onOpen(selection, { tab: "screens" })}>
                             <div className="mi-conn-main">
                               <span className="mi-conn-icon"><Smartphone size={13} /></span>
                               <span className="mi-conn-name">{s.name}</span>
@@ -1642,7 +1714,7 @@ export function MapInspector({
                       key={m.id || m.name}
                       type="button"
                       className="mi-conn-row"
-                      onClick={() => onOpen(m.id || topic.id)}
+                      onClick={() => onOpen(topic.id)}
                     >
                       <div className="mi-conn-main">
                         <span className="mi-conn-icon"><Zap size={13} /></span>

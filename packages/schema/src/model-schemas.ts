@@ -265,6 +265,7 @@ const redFlagAttestationsSchema: AnySchema = {
           "no_observed_inbound_api",
           "no_observed_api_connections",
           "empty_api_spec",
+          "invalid_api_spec",
         ],
       },
       target: { type: "string", minLength: 1 },

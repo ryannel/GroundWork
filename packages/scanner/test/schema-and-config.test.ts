@@ -810,4 +810,141 @@ public class PricingClient {
     expect(priceCall?.details?.host).toBe("pricing.internal.acme.com");
     expect(priceCall?.details?.resolved_via_config).toBe(true);
   });
+
+  it("ignores local datastore container hostnames in docker-compose env URLs while keeping real service URLs", async () => {
+    const repo = makeTempRepo({
+      "docker-compose.yml": `
+services:
+  api:
+    image: acme/search-api:latest
+    environment:
+      - OPENSEARCH_URL=http://opensearch:9200
+      - REDIS_URL=http://redis:6379
+      - MONGO_URL=http://mongodb:27017
+      - PARTNER_API_URL=https://partner.internal.acme.com/v1/vehicles
+`,
+    });
+
+    const res = await scanRepository(repo);
+    const composeOutbounds = res.inventory.surfaces.filter((s) => s.extractor === "docker-compose-env");
+    expect(composeOutbounds.map((s) => s.details?.host)).toEqual(["partner.internal.acme.com"]);
+  });
+
+  it("extracts .NET appsettings Kafka consumers (via ConsumerGroup), Elasticsearch/MongoDB collections, GrpcEndpoint, Azure KafkaTrigger, C# IEventHandler, ProduceBatchAsync, target-typed HttpRequestMessage, and fluent HTTP builders", async () => {
+    const repo = makeTempRepo({
+      "App.csproj": `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>`,
+      "Environments/appsettings.prod.json": JSON.stringify({
+        FinanceApplicationBridgeKafkaOptions: {
+          ConsumerGroup: "app1922-cg-1",
+          KafkaTopic: "app5981.fae-external",
+          KafkaEndpoint: "broker.internal:9092",
+        },
+        ElasticSearch: {
+          IndexName: "cars-write",
+        },
+        MongoDb: {
+          DatabaseName: "cle",
+          ReservationCollection: "reservations",
+          CarsCollection: "cars",
+        },
+        GrpcClientOptions: {
+          GrpcEndpoint: "api.deu.pubsub.salesforce.com:443",
+        },
+      }),
+      "Triggers/FinanceApplicationEventTrigger.cs": `
+using Microsoft.Azure.Functions.Worker;
+public class FinanceApplicationEventTrigger
+{
+    [Function("FinanceApplicationEventTrigger")]
+    public async Task Run(
+        [KafkaTrigger("FinanceApplicationBridgeKafkaOptions:KafkaEndpoint", "FinanceApplicationBridgeKafkaOptions:KafkaTopic", ConsumerGroup = "app1922-cg-1")]
+        string kafkaEvent)
+    {
+    }
+}
+`,
+      "Handlers/UpdateReservationTtlEventHandler.cs": `
+public class UpdateReservationTtlEventHandler(
+    IKafkaProducer kafkaProducer
+) : IEventHandler<UpdateReservationTtlEvent>
+{
+    private const string StockCarReservationEventTopic = "app4687-cle-stock-car-reservation-events";
+    public async Task HandleAsync(UpdateReservationTtlEvent evt)
+    {
+        await kafkaProducer.ProduceBatchAsync(
+            StockCarReservationEventTopic,
+            new[] { evt });
+    }
+}
+`,
+      "Services/InterestApiService.cs": `
+using System.Net.Http;
+public class InterestApiService
+{
+    private readonly IHttpRequestBuilder _httpRequestBuilder;
+    private readonly string _baseUrl = "https://interest.internal.acme.com";
+    public async Task UpdateMonitoring(string id)
+    {
+        var uri = $"{_baseUrl}/vcep/interest/v2/opportunities/{opportunityMonitoring?.Id}/monitoring";
+        await _httpRequestBuilder.New()
+            .WithMethod(HttpMethod.Put)
+            .WithContent(null)
+            .WithUri(uri)
+            .ExecuteRequestAsync();
+    }
+    public async Task QueryRcxp(HttpClient client)
+    {
+        var query = "/services/data/v64.0/composite";
+        HttpRequestMessage req = new(HttpMethod.Get, new Uri(query));
+        await client.SendAsync(req);
+    }
+}
+`,
+    });
+
+    const res = await scanRepository(repo);
+    const surfaces = res.inventory.surfaces;
+
+    // 1. appsettings Kafka section with ConsumerGroup emits subscription (NOT inverted topic!)
+    expect(surfaces.some((s) => s.kind === "subscription" && s.surface_id === "subscription:app5981.fae-external")).toBe(true);
+    expect(surfaces.some((s) => s.kind === "topic" && s.surface_id === "topic:app5981.fae-external")).toBe(false);
+
+    // 2. Azure Functions [KafkaTrigger("Section:Endpoint", "Section:Topic")] resolves via appsettings.prod.json
+    expect(
+      surfaces.some(
+        (s) =>
+          s.kind === "subscription" &&
+          s.extractor === "azure-functions-kafka" &&
+          s.details?.channel === "app5981.fae-external",
+      ),
+    ).toBe(true);
+
+    // 3. Elasticsearch index + MongoDB named collections + gRPC endpoint
+    expect(surfaces.some((s) => s.kind === "table" && s.details?.table === "cars-write" && s.details?.store_kind === "elasticsearch")).toBe(true);
+    expect(surfaces.some((s) => s.kind === "table" && s.details?.table === "reservations" && s.details?.store_kind === "mongodb")).toBe(true);
+    expect(surfaces.some((s) => s.kind === "table" && s.details?.table === "cars" && s.details?.store_kind === "mongodb")).toBe(true);
+    expect(surfaces.some((s) => s.kind === "outbound_call" && s.details?.method === "gRPC" && s.details?.host === "api.deu.pubsub.salesforce.com")).toBe(true);
+
+    // 4. C# 12 primary-ctor IEventHandler<T> + multi-line ProduceBatchAsync with const topic
+    expect(surfaces.some((s) => s.kind === "subscription" && s.surface_id === "subscription:UpdateReservationTtlEvent")).toBe(true);
+    expect(surfaces.some((s) => s.kind === "topic" && s.surface_id === "topic:app4687-cle-stock-car-reservation-events")).toBe(true);
+
+    // 5. Fluent HTTP builder (.WithMethod/.WithUri) with C# null-conditional {obj?.Prop} + target-typed HttpRequestMessage = new(...)
+    expect(
+      surfaces.some(
+        (s) =>
+          s.kind === "outbound_call" &&
+          s.details?.method === "PUT" &&
+          s.details?.path === "/vcep/interest/v2/opportunities/{Id}/monitoring",
+      ),
+    ).toBe(true);
+    expect(
+      surfaces.some(
+        (s) =>
+          s.kind === "outbound_call" &&
+          s.details?.method === "GET" &&
+          s.details?.path === "/services/data/v64.0/composite",
+      ),
+    ).toBe(true);
+  });
 });

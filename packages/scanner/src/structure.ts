@@ -37,7 +37,7 @@ const SOURCE_EXTS = new Set([
   ".trigger",
 ]);
 
-const ASSET_EXTS = new Set([".wgsl", ".glsl", ".hlsl", ".sql", ".proto", ".graphql", ".gql"]);
+const ASSET_EXTS = new Set([".wgsl", ".glsl", ".hlsl", ".sql", ".proto", ".graphql", ".gql", ".graphqls"]);
 
 const SKIP_TOP_NAMES = new Set([
   "node_modules",

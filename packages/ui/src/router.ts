@@ -6,7 +6,6 @@ export interface EntityNavOptions {
   readonly handler?: string;
   readonly table?: string;
   readonly dbview?: "tables" | "er";
-  readonly plan?: string;
   readonly capability?: string;
   readonly fromCapability?: string;
   readonly state?: "proposed" | "as-is";
@@ -31,16 +30,6 @@ export type AppRoute =
       readonly project?: string;
     }
   | {
-      readonly kind: "plans";
-      readonly ws: string;
-      readonly project?: string;
-      readonly plan?: string;
-      readonly tab?: string;
-      readonly op?: string;
-      readonly step?: number;
-      readonly mode?: "architecture" | "sequence";
-    }
-  | {
       readonly kind: "capabilities";
       readonly ws: string;
       readonly project?: string;
@@ -62,7 +51,6 @@ export type AppRoute =
       readonly handler?: string;
       readonly table?: string;
       readonly dbview?: "tables" | "er";
-      readonly plan?: string;
       readonly capability?: string;
       readonly fromCapability?: string;
       readonly state?: "proposed" | "as-is";
@@ -93,16 +81,6 @@ export function buildHref(route: AppRoute): string {
 
   if (route.kind === "gaps") return wrap(`${prefix}/gaps`);
 
-  if (route.kind === "plans") {
-    const path = route.plan ? `${prefix}/plans/${encodeURIComponent(route.plan)}` : `${prefix}/plans`;
-    if (route.tab && route.tab !== "overview") qs.set("tab", route.tab);
-    if (route.op) qs.set("op", route.op);
-    if (route.step !== undefined && route.step >= 0) qs.set("step", String(route.step));
-    if (route.mode && route.mode !== "architecture") qs.set("mode", route.mode);
-    const q = qs.toString();
-    return wrap(q ? `${path}?${q}` : path);
-  }
-
   if (route.kind === "capabilities") {
     const path =
       route.initiative && !route.capability
@@ -127,7 +105,6 @@ export function buildHref(route: AppRoute): string {
   if (route.handler) qs.set("handler", route.handler);
   if (route.table) qs.set("table", route.table);
   if (route.dbview && route.dbview !== "tables") qs.set("dbview", route.dbview);
-  if (route.plan) qs.set("plan", route.plan);
   const capRef = route.capability ?? route.fromCapability;
   if (capRef) qs.set("capability", capRef);
   if (route.state && route.state !== "proposed") qs.set("state", route.state);
@@ -180,23 +157,6 @@ export function parseRoute(pathname: string, search: string): AppRoute {
     return { kind: "gaps", ws, ...(project ? { project } : {}) };
   }
 
-  if (section === "plans") {
-    const plan = segs[idx + 1];
-    const stepRaw = qs.get("step");
-    const stepNum = stepRaw !== null && /^\d+$/.test(stepRaw) ? Number(stepRaw) : undefined;
-    const modeRaw = qs.get("mode");
-    return {
-      kind: "plans",
-      ws,
-      ...(project ? { project } : {}),
-      ...(plan ? { plan } : {}),
-      ...(qs.get("tab") ? { tab: qs.get("tab")! } : {}),
-      ...(qs.get("op") ? { op: qs.get("op")! } : {}),
-      ...(stepNum !== undefined ? { step: stepNum } : {}),
-      ...(modeRaw === "sequence" ? { mode: "sequence" } : {}),
-    };
-  }
-
   if (section === "capabilities") {
     const capability = segs[idx + 1];
     const stepRaw = qs.get("step");
@@ -245,7 +205,6 @@ export function parseRoute(pathname: string, search: string): AppRoute {
       ...(qs.get("handler") ? { handler: qs.get("handler")! } : {}),
       ...(qs.get("table") ? { table: qs.get("table")! } : {}),
       ...(dbviewRaw === "er" ? { dbview: "er" } : {}),
-      ...(qs.get("plan") ? { plan: qs.get("plan")! } : {}),
       ...(capRef ? { capability: capRef, fromCapability: capRef } : {}),
       ...(stateRaw === "as-is" ? { state: "as-is" } : {}),
       ...(qs.get("returnTo") ? { returnTo: qs.get("returnTo")! } : {}),

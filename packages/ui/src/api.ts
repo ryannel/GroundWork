@@ -31,9 +31,14 @@ export async function fetchWorkspaces(): Promise<{ workspaces: WorkspaceSummary[
 }
 
 export async function fetchSpace(wsId: string, projectId?: string, signal?: AbortSignal): Promise<SpacePayload> {
+  const url = `./demo-data/space/${safeWorkspaceKey(wsId, projectId)}.json`;
+  return requestJson<SpacePayload>(url, signal);
+}
+
+export async function fetchCapabilities(wsId: string, projectId?: string, signal?: AbortSignal): Promise<SpacePayload> {
   const url = IS_STATIC_DEMO
     ? `./demo-data/space/${safeWorkspaceKey(wsId, projectId)}.json`
-    : `/api/space?workspace=${encodeURIComponent(wsId)}${projectId ? `&project=${encodeURIComponent(projectId)}` : ""}`;
+    : `/api/capabilities?${spaceQuery(wsId, projectId)}`;
   return requestJson<SpacePayload>(url, signal);
 }
 
@@ -46,26 +51,6 @@ export async function fetchEntityDetail(
   const params = spaceQuery(wsId, projectId);
   params.set("id", entityId);
   return requestJson<SpacePayload>(`/api/entity-detail?${params}`, signal);
-}
-
-export function buildPrototypeUrl(
-  wsId: string,
-  projectId: string | null | undefined,
-  planSlug: string,
-  file: string,
-  xray: boolean,
-  state: string,
-  theme?: "light" | "dark",
-  tokens?: string,
-): string {
-  const themeQuery = theme ? `&theme=${encodeURIComponent(theme)}` : "";
-  const tokensQuery = tokens ? `&tokens=${encodeURIComponent(tokens)}` : "";
-  if (IS_STATIC_DEMO) {
-    const fileName = file.replace(/^\.\//, "").replace(/^prototypes\//, "");
-    const key = safeWorkspaceKey(wsId, projectId ?? undefined);
-    return `./demo-data/prototypes/${key}/${encodeURIComponent(planSlug)}/${encodeURIComponent(fileName)}?xray=${xray ? "1" : "0"}&state=${encodeURIComponent(state)}${themeQuery}${tokensQuery}`;
-  }
-  return `/api/prototype?workspace=${encodeURIComponent(wsId)}${projectId ? `&project=${encodeURIComponent(projectId)}` : ""}&plan=${encodeURIComponent(planSlug)}&file=${encodeURIComponent(file)}&xray=${xray ? "1" : "0"}&state=${encodeURIComponent(state)}${themeQuery}${tokensQuery}`;
 }
 
 export interface CapabilityPrototypeUrlOptions {
@@ -262,6 +247,15 @@ export interface MapEntityFinding {
   readonly message: string;
 }
 
+export interface MapEntityConnectionSummary {
+  readonly direction: "in" | "out";
+  readonly peer_id: string;
+  readonly peer_name: string;
+  readonly kind: string;
+  readonly count: number;
+  readonly label?: string;
+}
+
 export interface MapEntityDetail {
   readonly id: string;
   readonly kind: string;
@@ -297,6 +291,7 @@ export interface MapEntityDetail {
   readonly records?: readonly MapEntityRecordSummary[];
   readonly messages?: readonly MapEntityMessageSummary[];
   readonly children?: readonly MapEntityChildSummary[];
+  readonly connections?: readonly MapEntityConnectionSummary[];
   readonly gaps: number;
   readonly findings: readonly MapEntityFinding[];
 }

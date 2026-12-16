@@ -61,18 +61,40 @@ export function WireRail({
 }) {
   const [reqTab, setReqTab] = useState<"curl" | "json">("curl");
 
-  // 1. HTTP / gRPC / RPC: Tabbed Request (cURL | JSON) + Status-tabbed Response JSON (synced with activeStatus)
-  if (item.kind === "http" && item.richEndpoint) {
+  // 1. HTTP / GraphQL / gRPC / RPC: Tabbed Request (cURL | JSON) + Status-tabbed Response JSON (synced with activeStatus)
+  if ((item.kind === "http" || item.kind === "graphql") && item.richEndpoint) {
     const ep = item.richEndpoint;
+    if (ep.graphql?.operationType === "endpoint") {
+      const endpointPath = ep.graphql.endpointPath.startsWith("/")
+        ? ep.graphql.endpointPath
+        : `/${ep.graphql.endpointPath}`;
+      const gqlCurl = `curl -X POST "https://api.example.com${endpointPath}" \\\n  -H "Content-Type: application/json" \\\n  -d '{"query":"{ __typename }"}'`;
+      return (
+        <div className="ep-wire-rail">
+          <div className="ep-code-card">
+            <div className="ep-code-hdr">
+              <span>GraphQL Endpoint (cURL)</span>
+              <CopyBtn text={gqlCurl} />
+            </div>
+            <pre className="ep-code-pre">{gqlCurl}</pre>
+          </div>
+          <DownstreamLinksCard item={item} onNavigate={onNavigate} />
+        </div>
+      );
+    }
+
     const activeResp = ep.responses.find((r) => r.status === activeStatus) ?? ep.responses[0];
     const reqJson = ep.requestBody && ep.requestBody.fields.length > 0 ? buildSampleJson(ep.requestBody.fields) : null;
     const respJson = activeResp && activeResp.fields.length > 0 ? buildSampleJson(activeResp.fields) : null;
     const verbUp = item.verb.toUpperCase();
-    const isRpc = verbUp === "GRPC" || verbUp === "RPC" || !item.pathOrName.startsWith("/");
+    const isGraphql = item.kind === "graphql";
+    const isRpc = !isGraphql && (verbUp === "GRPC" || verbUp === "RPC" || !item.pathOrName.startsWith("/"));
     const rpcTarget = item.pathOrName.replace(/^\/+/, "");
-    const requestExample = isRpc
-      ? `grpcurl -d '${reqJson ? reqJson.replace(/\s+/g, " ").trim() : "{}"}' \\\n  localhost:50051 \\\n  ${rpcTarget}`
-      : buildCurlExample({ ...ep, method: verbUp, path: item.pathOrName });
+    const requestExample = isGraphql
+      ? buildCurlExample(ep)
+      : isRpc
+        ? `grpcurl -d '${reqJson ? reqJson.replace(/\s+/g, " ").trim() : "{}"}' \\\n  localhost:50051 \\\n  ${rpcTarget}`
+        : buildCurlExample({ ...ep, method: verbUp, path: item.pathOrName });
 
     const effectiveReqTab = reqTab === "json" && !reqJson ? "curl" : reqTab;
     const reqSnippet = effectiveReqTab === "json" && reqJson ? reqJson : requestExample;
@@ -87,7 +109,7 @@ export function WireRail({
                 className={`ep-code-tab ${effectiveReqTab === "curl" ? "active" : ""}`}
                 onClick={() => setReqTab("curl")}
               >
-                {isRpc ? "gRPC" : "cURL"}
+                {isGraphql ? "GraphQL cURL" : isRpc ? "gRPC" : "cURL"}
               </button>
               {reqJson && (
                 <button
@@ -95,7 +117,7 @@ export function WireRail({
                   className={`ep-code-tab ${effectiveReqTab === "json" ? "active" : ""}`}
                   onClick={() => setReqTab("json")}
                 >
-                  Request JSON
+                  {isGraphql ? "Input Variables" : "Request JSON"}
                 </button>
               )}
             </div>

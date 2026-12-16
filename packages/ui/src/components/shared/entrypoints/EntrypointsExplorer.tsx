@@ -1,8 +1,10 @@
 import {
   ArrowUpRight,
+  Braces,
   Check,
   ChevronDown,
   ChevronRight,
+  Code2,
   Copy,
   Database,
   ExternalLink,
@@ -20,8 +22,14 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { EntityNavOptions } from "../../../router";
 import type { InterfaceDef, LoadedComponent, SchemaDef, SpacePayload } from "../../../types";
-import { buildCurlExample } from "../ApiReferenceView";
+import { buildCurlExample, type RichEndpointSpec } from "../ApiReferenceView";
 import { CallGraphView } from "../CallGraphView";
+import {
+  GraphqlSdlView,
+  GraphqlTypeInspectorView,
+  type UnifiedSchemaBreadcrumb,
+} from "../GraphqlSchemaExplorer";
+import { buildGraphqlSchemaIndex, unwrapGraphqlTypeName } from "../graphqlSchemaModel";
 import { RequestSignatureCard, ResponsesSection } from "./ContractSections";
 import {
   EntrypointEffectIcons,
@@ -149,6 +157,12 @@ export function EntrypointsExplorer({
   const [activeStatus, setActiveStatus] = useState<string>("");
   const [highlightStatus, setHighlightStatus] = useState<string | null>(null);
   const [copiedSig, setCopiedSig] = useState(false);
+  const [schemaView, setSchemaView] = useState<
+    | null
+    | { kind: "type"; typeName: string; trail: UnifiedSchemaBreadcrumb[] }
+    | { kind: "sdl" }
+  >(null);
+  const [schemaTypesOpen, setSchemaTypesOpen] = useState<boolean | null>(null);
 
   const searchRef = useRef<HTMLInputElement>(null);
   const railScrollRef = useRef<HTMLDivElement>(null);
@@ -161,6 +175,37 @@ export function EntrypointsExplorer({
         : buildExternalEntrypoints(interfaces, schemas, diffByEntity),
     [comp, space, interfaces, schemas, diffByEntity],
   );
+
+  const graphqlEndpoints = useMemo(
+    () =>
+      data.items
+        .map((i) => i.richEndpoint)
+        .filter((e): e is RichEndpointSpec => Boolean(e?.graphql)),
+    [data.items],
+  );
+  const graphqlSchema = useMemo(
+    () => (graphqlEndpoints.length > 0 ? buildGraphqlSchemaIndex(graphqlEndpoints) : null),
+    [graphqlEndpoints],
+  );
+  const knownGraphqlTypes = useMemo(
+    () => new Set(graphqlSchema ? graphqlSchema.types.keys() : []),
+    [graphqlSchema],
+  );
+  const filteredGraphqlTypes = useMemo(() => {
+    if (!graphqlSchema) return [];
+    const q = query.trim().toLowerCase();
+    if (!q) return graphqlSchema.typeList;
+    return graphqlSchema.typeList.filter(
+      (t) =>
+        t.name.toLowerCase().includes(q) ||
+        t.fields.some((f) => f.name.toLowerCase().includes(q) || f.type.toLowerCase().includes(q)),
+    );
+  }, [graphqlSchema, query]);
+
+  useEffect(() => {
+    setSchemaView(null);
+    setSchemaTypesOpen(null);
+  }, [comp?.id]);
 
   // Sync deep-linked entry key (supports endpoint ID, handler ID, procedure ID, or route key)
   useEffect(() => {
@@ -317,6 +362,7 @@ export function EntrypointsExplorer({
       for (const sg of g.subGroups) next[sg.id] = nextOpen;
     }
     setGroupOpenMap(next);
+    setSchemaTypesOpen(nextOpen);
   };
 
   // Reset per-item ephemeral state on switch
@@ -331,6 +377,7 @@ export function EntrypointsExplorer({
   const selectEntry = (key: string) => {
     const target = data.items.find((i) => i.key === key || i.handler?.id === key || i.triggerId === key);
     if (!target) return;
+    setSchemaView(null);
     setActiveKey(target.key);
     if (target.isProcedure) setShowProcedures(true);
     onSelectEntry?.(target.key);
@@ -344,6 +391,23 @@ export function EntrypointsExplorer({
         container.scrollTop = elBottom - container.clientHeight + 12;
       }
     }
+  };
+
+  const openGraphqlType = (typeName: string, fromOperation?: EntrypointItem | null) => {
+    const clean = unwrapGraphqlTypeName(typeName);
+    if (!clean) return;
+    setSchemaView((prev) => {
+      if (prev?.kind === "type") {
+        if (prev.typeName === clean) return prev;
+        return { kind: "type", typeName: clean, trail: [...prev.trail.slice(-6), { kind: "type", typeName: clean }] };
+      }
+      const trail: UnifiedSchemaBreadcrumb[] = [];
+      if (fromOperation) {
+        trail.push({ kind: "op", key: fromOperation.key, label: fromOperation.pathOrName });
+      }
+      trail.push({ kind: "type", typeName: clean });
+      return { kind: "type", typeName: clean, trail };
+    });
   };
 
   // Keyboard shortcuts: j/k or ↑/↓ navigate triggers, / focuses search, Esc clears, s toggles sequence, c copies cURL
@@ -617,6 +681,17 @@ export function EntrypointsExplorer({
                           </span>
                           <span className="ep-tree-count">{sec.totalCount}</span>
                         </button>
+                        {sectionOpen && sec.section === "graphql" && graphqlSchema && (
+                          <button
+                            type="button"
+                            className={`ep-tree-expand-all ${schemaView?.kind === "sdl" ? "active" : ""}`}
+                            style={{ display: "inline-flex", alignItems: "center", gap: 3 }}
+                            onClick={() => setSchemaView((v) => (v?.kind === "sdl" ? null : { kind: "sdl" }))}
+                            title="View full GraphQL Schema SDL"
+                          >
+                            <Code2 size={11} /> SDL
+                          </button>
+                        )}
                         {sectionOpen && sec.section === "http" && hasCollapsibleGroups && (
                           <button
                             type="button"
@@ -701,6 +776,75 @@ export function EntrypointsExplorer({
                           </div>
                         );
                       })}
+
+                      {/* Integrated GraphQL Schema Types folder inside GraphQL API section */}
+                      {sec.section === "graphql" && filteredGraphqlTypes.length > 0 && (() => {
+                        const typesOpen = schemaTypesOpen !== null ? schemaTypesOpen : query.trim().length > 0;
+                        return (
+                          <div className="ep-tree-group" style={{ marginTop: 2 }}>
+                            <button
+                              type="button"
+                              className={`ep-tree-folder ${typesOpen ? "is-open" : ""} ${schemaView?.kind === "type" && !typesOpen ? "has-active" : ""}`}
+                              onClick={() => setSchemaTypesOpen(!typesOpen)}
+                              aria-expanded={typesOpen}
+                              title="GraphQL Schema Types"
+                            >
+                              <span className="ep-tree-folder-left">
+                                {typesOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                                <Braces size={12} color="var(--accent)" />
+                                <span className="ep-tree-folder-label">Schema Types</span>
+                              </span>
+                              <span className="ep-tree-count">{filteredGraphqlTypes.length}</span>
+                            </button>
+                            {typesOpen && (
+                              <div className="ep-tree-children">
+                                {filteredGraphqlTypes.map((t) => {
+                                  const isTypeActive = schemaView?.kind === "type" && schemaView.typeName === t.name;
+                                  const kindTag = t.kind === "input" ? "IN" : t.kind === "enum" ? "ENUM" : "TYPE";
+                                  return (
+                                    <button
+                                      key={t.name}
+                                      type="button"
+                                      className={`ep-rail-item ${isTypeActive ? "active" : ""}`}
+                                      onClick={() =>
+                                        setSchemaView({
+                                          kind: "type",
+                                          typeName: t.name,
+                                          trail: [{ kind: "type", typeName: t.name }],
+                                        })
+                                      }
+                                      title={`${t.kind} ${t.name} (${t.fields.length} fields)`}
+                                    >
+                                      <div style={{ display: "flex", alignItems: "center", gap: 6, minWidth: 0, flex: 1 }}>
+                                        <span
+                                          className={`ep-verb ep-verb-compact ${
+                                            t.kind === "input" ? "verb-gql-mutation" : "verb-gql-query"
+                                          }`}
+                                          style={{ opacity: 0.85 }}
+                                        >
+                                          {kindTag}
+                                        </span>
+                                        <span
+                                          className="mono ep-rail-path"
+                                          style={{
+                                            fontWeight: isTypeActive ? 700 : 500,
+                                            color: isTypeActive ? "var(--text)" : "var(--text-muted)",
+                                          }}
+                                        >
+                                          {t.name}
+                                        </span>
+                                      </div>
+                                      <span style={{ fontSize: 10, color: "var(--text-faint)", flexShrink: 0 }}>
+                                        {t.fields.length}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                     )}
                   </div>
@@ -764,8 +908,51 @@ export function EntrypointsExplorer({
           </aside>
         )}
 
-        {/* Pane 2: Center Cause-and-Effect Canvas (Header -> Request -> Execution -> Responses) */}
-        {activeItem && (
+        {/* Pane 2: Center Cause-and-Effect Canvas (Unified Operations, Types & SDL) */}
+        {schemaView?.kind === "sdl" && graphqlSchema ? (
+          <div className="ep-center">
+            <GraphqlSdlView index={graphqlSchema} onBack={() => setSchemaView(null)} />
+          </div>
+        ) : schemaView?.kind === "type" && graphqlSchema ? (
+          <div className="ep-center">
+            <GraphqlTypeInspectorView
+              index={graphqlSchema}
+              typeName={schemaView.typeName}
+              trail={schemaView.trail}
+              onSelectType={(nextType) => openGraphqlType(nextType, activeItem)}
+              onSelectOperation={(opKey) => selectEntry(opKey)}
+              onSelectBreadcrumb={(idx) => {
+                const crumb = schemaView.trail[idx];
+                if (!crumb) return;
+                if (crumb.kind === "op") {
+                  selectEntry(crumb.key);
+                } else {
+                  setSchemaView({
+                    kind: "type",
+                    typeName: crumb.typeName,
+                    trail: schemaView.trail.slice(0, idx + 1),
+                  });
+                }
+              }}
+              onBack={() => {
+                if (schemaView.trail.length <= 1) {
+                  setSchemaView(null);
+                  return;
+                }
+                const prev = schemaView.trail[schemaView.trail.length - 2]!;
+                if (prev.kind === "op") {
+                  selectEntry(prev.key);
+                } else {
+                  setSchemaView({
+                    kind: "type",
+                    typeName: prev.typeName,
+                    trail: schemaView.trail.slice(0, -1),
+                  });
+                }
+              }}
+            />
+          </div>
+        ) : activeItem && (
           <div className="ep-center">
             {/* Unified Header Card */}
             <div className="ep-card">
@@ -837,6 +1024,34 @@ export function EntrypointsExplorer({
                   >
                     <PathTokens path={activeItem.pathOrName} />
                   </span>
+                  {activeItem.richEndpoint?.graphql?.operation && (
+                    <>
+                      {activeItem.richEndpoint.graphql.returnType && (
+                        <button
+                          type="button"
+                          className="badge mono"
+                          style={{
+                            fontSize: 10.5,
+                            flexShrink: 0,
+                            cursor: "pointer",
+                            border: "1px solid color-mix(in oklab, var(--accent) 30%, transparent)",
+                            background: "var(--accent-soft)",
+                            color: "var(--accent)",
+                          }}
+                          title={`Inspect ${unwrapGraphqlTypeName(activeItem.richEndpoint.graphql.returnType)} type definition`}
+                          onClick={() => {
+                            const base = unwrapGraphqlTypeName(activeItem.richEndpoint?.graphql?.returnType);
+                            if (base) openGraphqlType(base, activeItem);
+                          }}
+                        >
+                          → {activeItem.richEndpoint.graphql.returnType}
+                        </button>
+                      )}
+                      <span className="badge mono" style={{ fontSize: 10.5, flexShrink: 0 }} title="GraphQL HTTP endpoint">
+                        {activeItem.richEndpoint.graphql.endpointPath}
+                      </span>
+                    </>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -972,9 +1187,15 @@ export function EntrypointsExplorer({
             </div>
 
             {/* 1. Request Contract (open by default, collapsible) */}
-            {activeItem.richEndpoint && <RequestSignatureCard ep={activeItem.richEndpoint} />}
+            {activeItem.richEndpoint && (
+              <RequestSignatureCard
+                ep={activeItem.richEndpoint}
+                knownGraphqlTypes={knownGraphqlTypes}
+                onSelectGraphqlType={(t) => openGraphqlType(t, activeItem)}
+              />
+            )}
 
-            {/* 2. Responses & Failure Modes (contract-first, synced with WireRail) */}
+            {/* 2. Responses & Failure Modes / Return Type (contract-first, synced with WireRail) */}
             <ResponsesSection
               item={activeItem}
               activeStatus={activeStatus}
@@ -982,6 +1203,8 @@ export function EntrypointsExplorer({
                 setActiveStatus(st);
                 setHighlightStatus((cur) => (cur === st ? null : st));
               }}
+              knownGraphqlTypes={knownGraphqlTypes}
+              onSelectGraphqlType={(t) => openGraphqlType(t, activeItem)}
             />
 
             {/* 3. Execution Logic (collapsed by default — Timeline Spine, Sequence Diagram, or AST Call Graph) */}

@@ -202,7 +202,8 @@ export interface RedFlagAttestation {
     | "no_observed_outbound_api"
     | "no_observed_inbound_api"
     | "no_observed_api_connections"
-    | "empty_api_spec";
+    | "empty_api_spec"
+    | "invalid_api_spec";
   /** Optional sub-target (e.g. table name for orphan_table, screen ID for screen_without_api_or_nav). */
   readonly target?: string;
   readonly state: "verified_exception";

@@ -241,7 +241,7 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
   const SOURCE_OR_SPEC_EXTS = new Set([
     ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs",
     ".cs", ".java", ".kt", ".go", ".py", ".rs", ".cls", ".trigger",
-    ".sql", ".prisma", ".graphql", ".gql", ".proto", ".tf",
+    ".sql", ".prisma", ".graphql", ".gql", ".graphqls", ".proto", ".tf",
   ]);
   const skippedLargeFilesSet = new Set<string>();
   const fileCache = new Map<string, string>();
@@ -262,7 +262,8 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
           base.endsWith(".bundle.js") ||
           base.endsWith(".d.ts") ||
           ext === ".graphql" ||
-          ext === ".gql";
+          ext === ".gql" ||
+          ext === ".graphqls";
         if (SOURCE_OR_SPEC_EXTS.has(ext) && !isGeneratedOrTest) {
           skippedLargeFilesSet.add(rel);
         }
@@ -323,9 +324,37 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
       (span) => span.file === s.file && (line === undefined || (line >= span.startLine && line <= span.endLine)),
     );
   };
+  // Published self-client SDK submodules (e.g. foo-api-client / foo-client inside a multi-module server repo):
+  // when a sibling package serves inbound routes and no non-test sibling package depends on this *-client submodule,
+  // its client interfaces are published for other repos to call this service, not outbound calls made by this service.
+  const publishedSelfClientPkgRoots = new Set<string>();
+  const nonTestPackages = package_roots.filter(
+    (p) => !isNonProductionPath(p.path) && !/(?:^|[-_/])(?:api[-_]?|integration[-_]?|e2e[-_]?)?tests?$/i.test(p.path),
+  );
+  const pkgPathsWithRoutes = new Set(
+    initialSurfaces.filter((s) => s.kind === "route" && !isNonProductionPath(s.file)).map((s) => s.package_root),
+  );
+  if (pkgPathsWithRoutes.size > 0 && nonTestPackages.length > 1) {
+    const nonTestSiblingDeps = new Set<string>();
+    for (const p of nonTestPackages) {
+      for (const dep of p.declared_dependencies ?? []) nonTestSiblingDeps.add(dep.toLowerCase());
+    }
+    for (const p of nonTestPackages) {
+      if (p.path === ".") continue;
+      if (pkgPathsWithRoutes.has(p.path)) continue;
+      const looksLikeClientSdk =
+        /(?:^|[-_/])(?:api[-_]?)?client$/i.test(p.name) || /(?:^|[-_/])(?:api[-_]?)?client$/i.test(p.path);
+      if (looksLikeClientSdk && !nonTestSiblingDeps.has(p.name.toLowerCase())) {
+        publishedSelfClientPkgRoots.add(p.path);
+      }
+    }
+  }
   const isNonProdFilteredSurface = (s: SurfaceRecord): boolean => {
     const norm = s.file.replace(/\\/g, "/");
-    if (s.kind === "outbound_call" && (isNonProductionPath(norm) || isGeneratedClientSdkPath(norm))) {
+    if (
+      s.kind === "outbound_call" &&
+      (isNonProductionPath(norm) || isGeneratedClientSdkPath(norm) || publishedSelfClientPkgRoots.has(s.package_root))
+    ) {
       return true;
     }
     if (

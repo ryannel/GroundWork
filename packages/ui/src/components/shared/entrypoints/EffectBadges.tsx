@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Tooltip } from "../Tooltip";
 import { hasModeledLogic, type EntrypointItem } from "./model";
 
-export type EntrypointTypeFilter = "all" | "http" | "websocket" | "subscription" | "job" | "screen";
+export type EntrypointTypeFilter = "all" | "graphql" | "http" | "websocket" | "subscription" | "job" | "screen";
 export type EntrypointEffectFilter = "all" | "calls" | "data" | "events" | "unhandled";
 
 export function matchesTypeFilter(it: EntrypointItem, typeFilter: EntrypointTypeFilter): boolean {
@@ -60,6 +60,7 @@ const TYPE_META: Record<
   Exclude<EntrypointTypeFilter, "all">,
   { label: string; tooltip: string }
 > = {
+  graphql: { label: "GraphQL", tooltip: "GraphQL queries, mutations & subscriptions" },
   http: { label: "HTTP", tooltip: "HTTP / REST API routes" },
   websocket: { label: "WS", tooltip: "WebSocket realtime channels" },
   subscription: { label: "Subs", tooltip: "Event / message topic subscriptions" },
@@ -250,6 +251,7 @@ export function EntrypointFilterBar({
   showEffects = true,
 }: FilterBarProps) {
   const typeOrder: Exclude<EntrypointTypeFilter, "all">[] = [
+    "graphql",
     "http",
     "websocket",
     "subscription",

@@ -27,14 +27,16 @@ export interface SidebarSection {
 }
 
 const SECTION_ORDER: Record<string, number> = {
-  http: 0,
-  realtime: 1,
-  events: 2,
-  jobs: 3,
-  screens: 4,
+  graphql: 0,
+  http: 1,
+  realtime: 2,
+  events: 3,
+  jobs: 4,
+  screens: 5,
 };
 
 const SECTION_LABELS: Record<string, string> = {
+  graphql: "GraphQL API",
   http: "HTTP API",
   realtime: "Realtime",
   events: "Event Subscriptions",
@@ -238,11 +240,23 @@ export function buildSidebarTree(items: readonly EntrypointItem[]): SidebarGroup
     });
   }
 
-  // 3. Non-HTTP groups (realtime, events, jobs, screens)
+  // 3. Non-HTTP groups (graphql, realtime, events, jobs, screens)
+  const graphqlGroupRank = (group: string): number => {
+    const isNamedSchema = group.includes(" · ");
+    const base = isNamedSchema ? group.split(" · ").pop() ?? group : group;
+    const kindRank =
+      base === "Queries" ? 0 : base === "Mutations" ? 1 : base === "Subscriptions" ? 2 : 3;
+    return (isNamedSchema ? 10 : 0) + kindRank;
+  };
   otherGroups
     .sort((a, b) => {
       const diff = (SECTION_ORDER[a.section] ?? 9) - (SECTION_ORDER[b.section] ?? 9);
-      return diff !== 0 ? diff : a.group.localeCompare(b.group);
+      if (diff !== 0) return diff;
+      if (a.section === "graphql") {
+        const gDiff = graphqlGroupRank(a.group) - graphqlGroupRank(b.group);
+        if (gDiff !== 0) return gDiff;
+      }
+      return a.group.localeCompare(b.group);
     })
     .forEach((entry) => {
       result.push({

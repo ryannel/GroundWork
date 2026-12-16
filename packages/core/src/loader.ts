@@ -773,7 +773,7 @@ function loadPlansDir(
   return plans;
 }
 
-function loadInitiativesDir(
+export function loadInitiativesDir(
   initiativesDir: string,
   cache: IncrementalFileCache,
   problems: SpaceProblem[],
@@ -968,7 +968,7 @@ export function loadCapabilitySnapshot(
   };
 }
 
-function loadCapabilitiesDir(
+export function loadCapabilitiesDir(
   capabilitiesDir: string,
   cache: IncrementalFileCache,
   problems: SpaceProblem[],
@@ -1066,6 +1066,24 @@ function loadCapabilitiesDir(
     });
   }
   return capabilities;
+}
+
+export function loadDesignSystemDir(
+  spaceDir: string,
+  cache: IncrementalFileCache = defaultFileCache,
+): import("./model.js").LoadedDesignSystem | undefined {
+  const dsDir = path.join(spaceDir, "design-system");
+  if (!fs.existsSync(dsDir) || !fs.statSync(dsDir).isDirectory()) return undefined;
+  const tokens = cache.readJson<Record<string, unknown>>(path.join(dsDir, "tokens.json"));
+  const direction = cache.readYaml<DesignSystemDirection>(path.join(dsDir, "direction.yaml"));
+  const compsFile = cache.readYaml<DesignSystemComponentsFile>(path.join(dsDir, "components.yaml"));
+  if (!tokens && !direction && !compsFile) return undefined;
+  return {
+    dir: dsDir,
+    ...(tokens ? { tokens } : {}),
+    ...(direction ? { direction } : {}),
+    ...(compsFile?.components ? { components: compsFile.components } : {}),
+  };
 }
 
 export interface LoadSpaceOptions {
@@ -1257,21 +1275,7 @@ export function loadSpace(
   }
 
   // Design System (optional Space-level design-system/)
-  let design_system: import("./model.js").LoadedDesignSystem | undefined;
-  const dsDir = path.join(absDir, "design-system");
-  if (fs.existsSync(dsDir) && fs.statSync(dsDir).isDirectory()) {
-    const tokens = cache.readJson<Record<string, unknown>>(path.join(dsDir, "tokens.json"));
-    const direction = cache.readYaml<DesignSystemDirection>(path.join(dsDir, "direction.yaml"));
-    const compsFile = cache.readYaml<DesignSystemComponentsFile>(path.join(dsDir, "components.yaml"));
-    if (tokens || direction || compsFile) {
-      design_system = {
-        dir: dsDir,
-        ...(tokens ? { tokens } : {}),
-        ...(direction ? { direction } : {}),
-        ...(compsFile?.components ? { components: compsFile.components } : {}),
-      };
-    }
-  }
+  const design_system = loadDesignSystemDir(absDir, cache);
 
   // Plans (v1 legacy)
   const plans = loadPlansDir(path.join(absDir, "plans"), cache, problems);

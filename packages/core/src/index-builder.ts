@@ -1164,12 +1164,14 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       const seenObserved = new Set<string>();
       const compDepth = comp.component.depth ?? "full";
       const triageRules = comp.component.triage ?? [];
-      const isOutboundTriaged = (candidates: readonly (string | undefined)[]): boolean =>
-        triageRules.some(
+      const findMatchingTriage = (candidates: readonly (string | undefined)[]) =>
+        triageRules.find(
           (r) =>
             r.disposition !== "deferred" &&
             candidates.some((c) => Boolean(c) && matchesTriageSurfacePattern(c!, r.surface)),
         );
+      const isOutboundTriaged = (candidates: readonly (string | undefined)[]): boolean =>
+        Boolean(findMatchingTriage(candidates));
 
       for (const s of outbound) {
         if (isDeclarationOnlyOutbound(s)) continue;
@@ -1241,7 +1243,7 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
           : undefined;
         const gwSegs = gwStrippedPath ? gwStrippedPath.split("/").filter(Boolean) : [];
         const gwIsSpecific =
-          gwSegs.some((seg) => seg !== "{}" && seg !== "v{}") &&
+          gwSegs.some((seg) => seg !== "{}" && seg !== "v{}" && !/^v\d+\{\}$/.test(seg)) &&
           !(gwSegs.length === 1 && GENERIC_SINGLE_SEGMENTS.has(gwSegs[0]!));
         const gwKey = gwStrippedPath && gwIsSpecific ? `${method} ${gwStrippedPath}` : undefined;
         const gwMatches = gwKey ? routeIndex.get(gwKey)?.filter((c) => !c.surfaceId.startsWith("route:")) : undefined;
@@ -1323,7 +1325,28 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
           seenObserved.add(obsKey);
 
           const canonicalOutbound = `outbound:${target.method}:${target.path}`;
-          if (isOutboundTriaged([s.surface_id, canonicalOutbound])) continue;
+          const matchedTriage = findMatchingTriage([
+            s.surface_id,
+            s.surface_key,
+            ...(s.match_keys ?? []),
+            canonicalOutbound,
+          ]);
+          if (matchedTriage) {
+            // If an operational triage rule now matches a live mapped workspace target, emit a warning
+            // so newly onboarded downstream systems don't stay silently disconnected behind old triage rules.
+            const targetSysId = systemOfComponent.get(target.componentId);
+            const targetSys = targetSysId ? model.systems.find((ms) => ms.id === targetSysId) : undefined;
+            if (matchedTriage.disposition === "operational" && targetSys?.system.mapped !== false) {
+              problems.push({
+                severity: "warning",
+                code: "stale_triage_matches_mapped_target",
+                entity_id: comp.id,
+                file: s.file,
+                message: `Operational triage rule "${matchedTriage.surface}" on ${comp.id} suppresses outbound call ${target.method} ${target.path}, which now matches mapped target ${target.componentId} (${target.surfaceId}). Replace the triage exemption with a modeled call step in handlers.yaml.`,
+              });
+            }
+            continue;
+          }
 
           // At module-boundary / stub depth, surface unambiguous scanned internal HTTP calls as graph edges
           // (depth: full and contract-only enforce explicit handler call steps and emit no observed edges).
@@ -1358,7 +1381,27 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
           d.client_kind !== "openapi-client-spec"
         ) {
           // Case 2: Concrete outbound HTTP call to an external/unmapped API (not yet in routeIndex)
-          if (modeledCallRoutesByComp.get(comp.id)?.has(normKey)) continue;
+          const modeledRoutes = modeledCallRoutesByComp.get(comp.id);
+          const versionTail = (p: string): string | undefined => {
+            const m = p.match(/\/v(?:\d+|\{\})(\/.+)$/);
+            return m && m[1].split("/").filter(Boolean).length >= 2 ? m[1] : undefined;
+          };
+          const normVersionTail = versionTail(normPath);
+          const hasModeledRoute =
+            modeledRoutes?.has(normKey) ||
+            (hasLiteralSegment &&
+              modeledRoutes !== undefined &&
+              Array.from(modeledRoutes).some((r) => {
+                if (!r.startsWith(`${method} `)) return false;
+                const rPath = r.slice(method.length + 1);
+                if (rPath.endsWith(normPath)) return true;
+                if (normVersionTail) {
+                  const rTail = versionTail(rPath);
+                  if (rTail && rTail === normVersionTail) return true;
+                }
+                return false;
+              }));
+          if (hasModeledRoute) continue;
           const obsKey = `${comp.id}|external|${normKey}`;
           if (seenObserved.has(obsKey)) continue;
           seenObserved.add(obsKey);
@@ -2009,8 +2052,14 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
 
           const extId = info.kind === "cosmos" ? cosmosExternalId : storageExternalId;
           if (extId) {
+            const extSlug = extId.replace(/^[a-z]+:/, "");
+            const isTriaged = (comp.component.triage ?? []).some(
+              (r) =>
+                r.disposition !== "deferred" &&
+                matchesTriageSurfacePattern(`observed:${extSlug}`, r.surface),
+            );
             const extPairKey = `${comp.id}|${extId}`;
-            if (!modeledCallTargets.has(extPairKey) && !seenConfigEdges.has(extPairKey)) {
+            if (!isTriaged && !modeledCallTargets.has(extPairKey) && !seenConfigEdges.has(extPairKey)) {
               seenConfigEdges.add(extPairKey);
               edges.push({
                 from: comp.id,
@@ -2044,10 +2093,16 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
         }
       }
       if (ownerStore) {
+        const ownerStoreSlug = ownerStore.storeId.replace(/^[a-z]+:/, "");
         for (const m of members) {
           if (m.comp.id === ownerStore.ownerCompId) continue;
+          const isTriaged = (m.comp.component.triage ?? []).some(
+            (r) =>
+              r.disposition !== "deferred" &&
+              matchesTriageSurfacePattern(`observed:${ownerStoreSlug}`, r.surface),
+          );
           const pairKey = `${m.comp.id}|${ownerStore.storeId}`;
-          if (modeledCallTargets.has(pairKey) || seenConfigEdges.has(pairKey)) continue;
+          if (isTriaged || modeledCallTargets.has(pairKey) || seenConfigEdges.has(pairKey)) continue;
           seenConfigEdges.add(pairKey);
           edges.push({
             from: m.comp.id,
@@ -2069,8 +2124,14 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
         for (const r of readers) {
           for (const w of writers) {
             if (r.comp.id === w.comp.id) continue;
+            const wSlug = w.comp.id.replace(/^[a-z]+:/, "");
+            const isTriaged = (r.comp.component.triage ?? []).some(
+              (tr) =>
+                tr.disposition !== "deferred" &&
+                matchesTriageSurfacePattern(`observed:${wSlug}`, tr.surface),
+            );
             const pairKey = `${r.comp.id}|${w.comp.id}`;
-            if (modeledCallTargets.has(pairKey) || seenConfigEdges.has(pairKey)) continue;
+            if (isTriaged || modeledCallTargets.has(pairKey) || seenConfigEdges.has(pairKey)) continue;
             seenConfigEdges.add(pairKey);
             edges.push({
               from: r.comp.id,
@@ -2115,6 +2176,20 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       for (const comp of sys.components) {
         const resolved = bindings.byComponent.get(comp.id)?.evidence;
         if (!resolved) continue;
+        // Pre-collect channels this component explicitly subscribes to so ambiguous
+        // appsettings-derived topic surfaces cannot invert a consumer into a publisher.
+        const subscribedChans = new Set<string>();
+        for (const s of resolved.surfaces) {
+          if (s.kind !== "subscription") continue;
+          const d = (s.details ?? {}) as Record<string, unknown>;
+          const rawCh =
+            (typeof d.topic === "string" && d.topic) ||
+            (typeof d.queue === "string" && d.queue) ||
+            (typeof d.channel === "string" && d.channel) ||
+            s.surface_id.replace(/^subscription:/, "");
+          const ch = normChannel(rawCh);
+          if (ch.length >= 4) subscribedChans.add(ch);
+        }
         for (const s of resolved.surfaces) {
           if (s.kind !== "topic" && s.kind !== "subscription") continue;
           const d = (s.details ?? {}) as Record<string, unknown>;
@@ -2125,6 +2200,13 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
             s.surface_id.replace(/^(?:topic|subscription):/, "");
           const ch = normChannel(rawCh);
           if (ch.length < 4) continue;
+          if (
+            s.kind === "topic" &&
+            subscribedChans.has(ch) &&
+            s.extractor.startsWith("dotnet-appsettings-")
+          ) {
+            continue;
+          }
           const modeledTopic = modeledTopicBySlug.get(ch);
           if (modeledTopic) {
             if (s.kind === "topic") {
@@ -2173,8 +2255,14 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       for (const pub of pubMap.values()) {
         for (const sub of subMap.values()) {
           if (pub.comp.id === sub.comp.id) continue;
+          const subSlug = sub.comp.id.replace(/^[a-z]+:/, "");
+          const isTriaged = (pub.comp.component.triage ?? []).some(
+            (r) =>
+              r.disposition !== "deferred" &&
+              matchesTriageSurfacePattern(`observed:${subSlug}`, r.surface),
+          );
           const pairKey = `${pub.comp.id}|${sub.comp.id}`;
-          if (modeledCallTargets.has(pairKey) || seenConfigEdges.has(pairKey)) continue;
+          if (isTriaged || modeledCallTargets.has(pairKey) || seenConfigEdges.has(pairKey)) continue;
           seenConfigEdges.add(pairKey);
           edges.push({
             from: pub.comp.id,

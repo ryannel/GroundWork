@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { MapComponent, MapSystem } from "@groundwork/schema";
 import type { DerivedEdge, LoadedSystem } from "../src/types";
-import { computeSystemGrouping, getComponentPartition } from "../src/utils/mapGrouping";
+import { computeSystemGrouping, getComponentPartition, getFullDetailProgress } from "../src/utils/mapGrouping";
 
 function makeComp(
   id: string,
@@ -25,6 +26,43 @@ function makeComp(
     handlers: { handlers: [] },
   };
 }
+
+describe("full detail expansion", () => {
+  it("waits for requested system details and their service groups before completing", () => {
+    const component = (id: string): MapComponent => ({
+      id,
+      component: { name: id, kind: "service", group: "Orders" },
+      api_count: 0, handler_count: 0, job_count: 0, subscription_count: 0,
+      zone_count: 0, export_count: 0, dependency_count: 0,
+    });
+    const system: MapSystem = {
+      id: "system:orders",
+      system: { name: "Orders", purpose: "", mapped: true },
+      component_count: 2, store_count: 0, topic_count: 0,
+      components: [component("service:a"), component("service:b")],
+      stores: [], topics: [],
+    };
+    const dataOnly: MapSystem = {
+      id: "system:data",
+      system: { name: "Data", purpose: "", mapped: true },
+      component_count: 0, store_count: 1, topic_count: 0,
+      components: [], stores: [{ id: "store:orders", name: "Orders", form: "database", table_count: 1 }], topics: [],
+    };
+    const unrequested: MapSystem = { ...system, id: "system:other", components: [] };
+    const expandedSystems = new Set([system.id, dataOnly.id]);
+    const progress = (systems: MapSystem[], expandedUnits = new Set<string>()) =>
+      getFullDetailProgress({ systems, expandedSystems, expandedUnits, focusedSystemId: null, edges: [], hideLibraries: true });
+
+    expect(progress([{ ...system, components: [] }, { ...dataOnly, stores: [] }, unrequested]))
+      .toEqual({ pending: true, unitsToExpand: [] });
+    expect(progress([system, { ...dataOnly, stores: [] }, unrequested]))
+      .toEqual({ pending: true, unitsToExpand: ["unit:system:orders:orders"] });
+    expect(progress([system, dataOnly, unrequested]))
+      .toEqual({ pending: true, unitsToExpand: ["unit:system:orders:orders"] });
+    expect(progress([system, dataOnly, unrequested], new Set(["unit:system:orders:orders"])))
+      .toEqual({ pending: false, unitsToExpand: [] });
+  });
+});
 
 describe("computeSystemGrouping", () => {
   it("docks captive stores & single-publisher topics, keeps shared infra standalone, and groups CQRS triads", () => {

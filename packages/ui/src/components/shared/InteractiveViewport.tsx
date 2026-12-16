@@ -1,11 +1,33 @@
 import { Expand, HelpCircle, Maximize2, Minimize2, Minus, Plus } from "lucide-react";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+
+function formatZoomReadout(zoom: number): string {
+  return `${zoom >= 0.01 ? Math.round(zoom * 100) : (zoom * 100).toPrecision(2)}%`;
+}
 
 export interface ContentBounds {
   readonly minX: number;
   readonly minY: number;
   readonly width: number;
   readonly height: number;
+}
+
+export function fitContentToViewport(
+  bounds: ContentBounds,
+  viewWidth: number,
+  viewHeight: number,
+  maxFitZoom: number,
+  hasLegend: boolean,
+): { x: number; y: number; zoom: number } {
+  const padTop = 64;
+  const availableWidth = Math.max(160, viewWidth - 80);
+  const availableHeight = Math.max(160, viewHeight - padTop - (hasLegend ? 56 : 36));
+  const zoom = Math.min(maxFitZoom, availableWidth / bounds.width, availableHeight / bounds.height);
+  return {
+    x: Math.round((viewWidth - bounds.width * zoom) / 2 - bounds.minX * zoom),
+    y: Math.round(padTop + (availableHeight - bounds.height * zoom) / 2 - bounds.minY * zoom),
+    zoom,
+  };
 }
 
 export interface MinimapItem {
@@ -95,6 +117,8 @@ interface Props {
   onZoomChange?: (zoom: number) => void;
   /** Content rendered inside the transformed `<g>` of the SVG, OR render prop receiving transform */
   children: ReactNode | ((transform: { x: number; y: number; zoom: number }) => ReactNode);
+  /** Optional HTML overlay rendered inside the transformed stage above the SVG (avoids slow SVG foreignObject) */
+  htmlOverlay?: ReactNode;
   /** Optional SVG `<defs>` placed in the root SVG */
   svgDefs?: ReactNode;
 }
@@ -131,17 +155,74 @@ export function InteractiveViewport({
   onPanOrZoom,
   onZoomChange,
   children,
+  htmlOverlay,
   svgDefs,
 }: Props) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const zoomReadoutRef = useRef<HTMLSpanElement | null>(null);
+  const minimapViewportRef = useRef<SVGRectElement | null>(null);
+  const minimapGeomRef = useRef<{ scale: number; offX: number; offY: number; minimapW: number; minimapH: number } | null>(null);
   const [view, setView] = useState({ x: 32, y: 32, zoom: 1 });
-  const { x: panX, y: panY, zoom } = view;
+  const isRenderProp = typeof children === "function";
   const [isPanning, setIsPanning] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   // Ref updated synchronously on every gesture so rapid 120Hz trackpad/wheel events never read stale state
   const transformRef = useRef({ x: 32, y: 32, zoom: 1 });
   const cameraAnimRafRef = useRef<number | null>(null);
+  const isInteractingRef = useRef(false);
+  const isPointerDraggingRef = useRef(false);
+  const wheelIdleTimerRef = useRef<number | null>(null);
+
+  const setInteracting = useCallback((active: boolean) => {
+    if (isInteractingRef.current === active) return;
+    isInteractingRef.current = active;
+    containerRef.current?.classList.toggle("is-interacting", active);
+  }, []);
+
+  const markWheelInteraction = useCallback(() => {
+    const wasInteracting = isInteractingRef.current;
+    setInteracting(true);
+    if (!wasInteracting) onPanOrZoomRef.current?.();
+    if (wheelIdleTimerRef.current !== null) window.clearTimeout(wheelIdleTimerRef.current);
+    wheelIdleTimerRef.current = window.setTimeout(() => {
+      wheelIdleTimerRef.current = null;
+      if (!isPointerDraggingRef.current) setInteracting(false);
+    }, 120);
+  }, [setInteracting]);
+
+  useEffect(() => {
+    return () => {
+      if (wheelIdleTimerRef.current !== null) window.clearTimeout(wheelIdleTimerRef.current);
+    };
+  }, []);
+
+  const applyTransformToDom = useCallback((next: { x: number; y: number; zoom: number }) => {
+    const stage = stageRef.current;
+    if (stage) {
+      stage.style.transform = `translate3d(${next.x}px, ${next.y}px, 0) scale(${next.zoom})`;
+    }
+    const readout = zoomReadoutRef.current;
+    if (readout) {
+      readout.textContent = formatZoomReadout(next.zoom);
+    }
+    const mmRect = minimapViewportRef.current;
+    const geom = minimapGeomRef.current;
+    const container = containerRef.current;
+    if (mmRect && geom && container) {
+      const viewW = container.clientWidth || 960;
+      const viewH = container.clientHeight || 540;
+      const vx = (-next.x / next.zoom) * geom.scale + geom.offX;
+      const vy = (-next.y / next.zoom) * geom.scale + geom.offY;
+      const vw = (viewW / next.zoom) * geom.scale;
+      const vh = (viewH / next.zoom) * geom.scale;
+      mmRect.setAttribute("x", String(Math.max(1, Math.min(geom.minimapW - 8, vx))));
+      mmRect.setAttribute("y", String(Math.max(1, Math.min(geom.minimapH - 8, vy))));
+      mmRect.setAttribute("width", String(Math.max(10, Math.min(geom.minimapW - 2, vw))));
+      mmRect.setAttribute("height", String(Math.max(10, Math.min(geom.minimapH - 2, vh))));
+    }
+  }, []);
 
   const cancelCameraAnim = useCallback(() => {
     if (cameraAnimRafRef.current !== null) {
@@ -156,10 +237,11 @@ export function InteractiveViewport({
     (next: { x: number; y: number; zoom: number }) => {
       const zoomChanged = next.zoom !== transformRef.current.zoom;
       transformRef.current = next;
-      setView(next);
+      applyTransformToDom(next);
+      if (isRenderProp) setView(next);
       if (zoomChanged) onZoomChange?.(next.zoom);
     },
-    [onZoomChange],
+    [applyTransformToDom, isRenderProp, onZoomChange],
   );
 
   const animateViewTo = useCallback(
@@ -208,6 +290,8 @@ export function InteractiveViewport({
   const dragStartRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
   const dragMovedRef = useRef(false);
   const wasPinchRef = useRef(false);
+  const onPanOrZoomRef = useRef(onPanOrZoom);
+  onPanOrZoomRef.current = onPanOrZoom;
 
   const getEffectiveMinZoom = useCallback(() => {
     const el = containerRef.current;
@@ -216,7 +300,7 @@ export function InteractiveViewport({
     const availW = Math.max(160, (rect.width || 960) - 80);
     const availH = Math.max(160, (rect.height || 540) - 120);
     const fitScale = Math.min(availW / bounds.width, availH / bounds.height);
-    return Math.max(0.02, Math.min(minZoom, fitScale * 0.65));
+    return Math.min(minZoom, fitScale * 0.65);
   }, [bounds.width, bounds.height, minZoom]);
 
   const clampZoom = useCallback(
@@ -229,6 +313,7 @@ export function InteractiveViewport({
       cancelCameraAnim();
       const el = containerRef.current;
       if (!el) return;
+      onPanOrZoomRef.current?.();
       const rect = el.getBoundingClientRect();
       const px = clientX - rect.left;
       const py = clientY - rect.top;
@@ -252,33 +337,23 @@ export function InteractiveViewport({
       const rect = el.getBoundingClientRect();
       const viewW = rect.width || 960;
       const viewH = rect.height || 540;
-      const padX = 40;
-      const padTop = 64;
-      const padBottom = hasLegend ? 56 : 36;
-      const availW = Math.max(160, viewW - padX * 2);
-      const availH = Math.max(160, viewH - padTop - padBottom);
-      const effMinZoom = getEffectiveMinZoom();
-      const scale = Math.max(effMinZoom, Math.min(maxFitZoom, Math.min(availW / bounds.width, availH / bounds.height)));
-      const nextZoom = +scale.toFixed(3);
-      const nextX = Math.round((viewW - bounds.width * nextZoom) / 2 - bounds.minX * nextZoom);
-      const nextY = Math.round(padTop + (availH - bounds.height * nextZoom) / 2 - bounds.minY * nextZoom);
+      const next = fitContentToViewport(bounds, viewW, viewH, maxFitZoom, hasLegend);
       if (animate) {
-        animateViewTo({ x: nextX, y: nextY, zoom: nextZoom });
+        animateViewTo(next);
       } else {
-        commitView({ x: nextX, y: nextY, zoom: nextZoom });
+        commitView(next);
       }
     },
-    [bounds.minX, bounds.minY, bounds.width, bounds.height, hasLegend, maxFitZoom, getEffectiveMinZoom, cancelCameraAnim, animateViewTo, commitView],
+    [bounds, hasLegend, maxFitZoom, cancelCameraAnim, animateViewTo, commitView],
   );
 
   const fitToViewRef = useRef(fitToView);
   fitToViewRef.current = fitToView;
 
-  // Fit only when fitKey or fullscreen mode changes (not on every bounds change),
-  // so expanding/collapsing individual nodes preserves the user's pan & zoom.
-  useEffect(() => {
-    const raf = requestAnimationFrame(() => fitToViewRef.current());
-    return () => cancelAnimationFrame(raf);
+  // Fit synchronously before paint when fitKey or fullscreen mode changes (not on every bounds change),
+  // so expanding/collapsing individual nodes preserves pan & zoom and initial/re-fit has zero 1-frame flash.
+  useLayoutEffect(() => {
+    fitToViewRef.current();
   }, [fitKey, isFullscreen]);
 
   // Esc exits fullscreen
@@ -294,9 +369,6 @@ export function InteractiveViewport({
     return () => window.removeEventListener("keydown", onKey);
   }, [isFullscreen]);
 
-  const onPanOrZoomRef = useRef(onPanOrZoom);
-  onPanOrZoomRef.current = onPanOrZoom;
-
   // Native non-passive wheel & Safari gesture listeners for rock-solid MacBook trackpad ergonomics!
   useEffect(() => {
     const el = containerRef.current;
@@ -309,7 +381,7 @@ export function InteractiveViewport({
       }
       e.preventDefault();
       cancelCameraAnim();
-      onPanOrZoomRef.current?.();
+      markWheelInteraction();
       // macOS trackpad pinch sends wheel events with ctrlKey === true!
       // Cmd/Ctrl + mouse wheel also zooms around cursor.
       if (e.ctrlKey || e.metaKey) {
@@ -331,10 +403,12 @@ export function InteractiveViewport({
     const onGestureStart = (e: Event) => {
       e.preventDefault();
       cancelCameraAnim();
+      markWheelInteraction();
       gestureBaseZoom = transformRef.current.zoom;
     };
     const onGestureChange = (e: Event) => {
       e.preventDefault();
+      markWheelInteraction();
       const ge = e as Event & { scale?: number; clientX?: number; clientY?: number };
       if (typeof ge.scale === "number" && ge.scale > 0) {
         const rect = el.getBoundingClientRect();
@@ -357,7 +431,7 @@ export function InteractiveViewport({
       el.removeEventListener("gesturechange", onGestureChange);
       el.removeEventListener("gestureend", onGestureEnd);
     };
-  }, [cancelCameraAnim, zoomAroundPoint, commitView, isFullscreen]);
+  }, [cancelCameraAnim, zoomAroundPoint, commitView, markWheelInteraction, isFullscreen]);
 
   // Pointer events: unified Mouse drag + Touch 1-finger pan + Touch 2-finger pinch!
   const handlePointerDown = (e: React.PointerEvent) => {
@@ -372,7 +446,8 @@ export function InteractiveViewport({
 
     if (pointersRef.current.size === 1) {
       setIsPanning(true);
-      onPanOrZoomRef.current?.();
+      isPointerDraggingRef.current = true;
+      setInteracting(true);
       dragMovedRef.current = false;
       wasPinchRef.current = false;
       dragStartRef.current = {
@@ -418,6 +493,7 @@ export function InteractiveViewport({
       const startMidX = start.midX - rect.left;
       const startMidY = start.midY - rect.top;
       const ratio = nextZoom / start.zoom;
+      onPanOrZoomRef.current?.();
       commitView({
         x: curMidX - (startMidX - start.panX) * ratio,
         y: curMidY - (startMidY - start.panY) * ratio,
@@ -425,8 +501,10 @@ export function InteractiveViewport({
       });
     } else if (pointersRef.current.size === 1 && dragStartRef.current) {
       const start = dragStartRef.current;
-      if (Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5) {
+      const moved = Math.hypot(e.clientX - start.x, e.clientY - start.y) > 5;
+      if (moved && !dragMovedRef.current) {
         dragMovedRef.current = true;
+        onPanOrZoomRef.current?.();
       }
       commitView({
         x: start.panX + (e.clientX - start.x),
@@ -450,6 +528,8 @@ export function InteractiveViewport({
     if (pointersRef.current.size < 2) pinchStartRef.current = null;
     if (pointersRef.current.size === 0) {
       setIsPanning(false);
+      isPointerDraggingRef.current = false;
+      if (wheelIdleTimerRef.current === null) setInteracting(false);
       dragStartRef.current = null;
       if (isClick) {
         onBackgroundClick?.();
@@ -470,6 +550,7 @@ export function InteractiveViewport({
   const zoomByStep = (delta: number) => {
     const el = containerRef.current;
     if (!el) {
+      onPanOrZoomRef.current?.();
       const cur = transformRef.current;
       commitView({ x: cur.x, y: cur.y, zoom: clampZoom(+(cur.zoom + delta).toFixed(2)) });
       return;
@@ -482,7 +563,7 @@ export function InteractiveViewport({
   const lastAppliedFocusSeqRef = useRef<number | null>(null);
 
   // Pan/zoom smoothly to an explicit focusTarget (e.g. anchored expand/collapse, Quick Filter jump, or keeping selected card visible when Inspector opens)
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!focusTarget) return;
     if (lastAppliedFocusSeqRef.current === focusTarget.seq) return;
     lastAppliedFocusSeqRef.current = focusTarget.seq;
@@ -579,12 +660,7 @@ export function InteractiveViewport({
       applyView({ x: nextX, y: nextY, zoom: nextZoom });
     };
 
-    if (focusTarget.anchor) {
-      applyFocus();
-      return;
-    }
-    const raf = requestAnimationFrame(applyFocus);
-    return () => cancelAnimationFrame(raf);
+    applyFocus();
   }, [focusTarget, hasLegend, clampZoom, animateViewTo, cancelCameraAnim, commitView]);
 
   // Interactive Minimap (bottom-right) for spatial orientation on large graphs
@@ -607,11 +683,35 @@ export function InteractiveViewport({
   );
   const minimapDragRef = useRef(false);
 
+  const minimapGeom = showMinimap
+    ? (() => {
+        const pad = 8;
+        const scale = Math.min((minimapW - pad * 2) / bounds.width, (minimapH - pad * 2) / bounds.height);
+        const offX = (minimapW - bounds.width * scale) / 2 - bounds.minX * scale;
+        const offY = (minimapH - bounds.height * scale) / 2 - bounds.minY * scale;
+        return { scale, offX, offY, minimapW, minimapH };
+      })()
+    : null;
+  minimapGeomRef.current = minimapGeom;
+
+  useLayoutEffect(() => {
+    applyTransformToDom(transformRef.current);
+  }, [applyTransformToDom, bounds.minX, bounds.minY, bounds.width, bounds.height, showMinimap, viewportWidth, isFullscreen]);
+
+  const handleShellMouseOver = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (isInteractingRef.current) return;
+      onMouseOver?.(e);
+    },
+    [onMouseOver],
+  );
+
   const panFromMinimapEvent = useCallback(
     (e: React.PointerEvent<SVGSVGElement>) => {
       cancelCameraAnim();
       const el = containerRef.current;
       if (!el || bounds.width <= 0 || bounds.height <= 0) return;
+      onPanOrZoomRef.current?.();
       const mmRect = e.currentTarget.getBoundingClientRect();
       const pad = 8;
       const scale = Math.min((minimapW - pad * 2) / bounds.width, (minimapH - pad * 2) / bounds.height);
@@ -642,7 +742,7 @@ export function InteractiveViewport({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      onMouseOver={onMouseOver}
+      onMouseOver={onMouseOver ? handleShellMouseOver : undefined}
       onMouseLeave={onMouseLeave}
       onDoubleClick={(e) => {
         if ((e.target as HTMLElement).closest("[data-no-pan], .node-card, .canvas-toolbar, .canvas-legend, .canvas-bottom-center, .canvas-minimap, button, input, select")) return;
@@ -659,6 +759,7 @@ export function InteractiveViewport({
       </div>
 
       <div
+        ref={stageRef}
         className="canvas-stage"
         style={{
           position: "absolute",
@@ -666,7 +767,7 @@ export function InteractiveViewport({
           left: 0,
           width: Math.max(1, Math.ceil(bounds.minX + bounds.width + 200)),
           height: Math.max(1, Math.ceil(bounds.minY + bounds.height + 200)),
-          transform: `translate3d(${panX}px, ${panY}px, 0) scale(${zoom})`,
+          transform: `translate3d(${transformRef.current.x}px, ${transformRef.current.y}px, 0) scale(${transformRef.current.zoom})`,
           transformOrigin: "0 0",
           willChange: "transform",
         }}
@@ -678,9 +779,14 @@ export function InteractiveViewport({
         >
           {svgDefs}
           <g>
-            {typeof children === "function" ? children({ x: panX, y: panY, zoom }) : children}
+            {typeof children === "function" ? children(view) : children}
           </g>
         </svg>
+        {htmlOverlay && (
+          <div className="canvas-html-layer">
+            {htmlOverlay}
+          </div>
+        )}
       </div>
 
       <div className="canvas-bottom-left" data-no-pan>
@@ -688,8 +794,8 @@ export function InteractiveViewport({
           <button className="icon-btn" onClick={() => zoomByStep(-0.18)} title="Zoom out">
             <Minus size={13} />
           </button>
-          <span className="mono canvas-zoom-readout" title="Current zoom">
-            {Math.round(zoom * 100)}%
+          <span ref={zoomReadoutRef} className="mono canvas-zoom-readout" title="Current zoom">
+            {formatZoomReadout(transformRef.current.zoom)}
           </span>
           <button className="icon-btn" onClick={() => zoomByStep(0.18)} title="Zoom in">
             <Plus size={13} />
@@ -725,17 +831,15 @@ export function InteractiveViewport({
         </div>
       )}
 
-      {showMinimap && (() => {
-        const pad = 8;
-        const scale = Math.min((minimapW - pad * 2) / bounds.width, (minimapH - pad * 2) / bounds.height);
-        const offX = (minimapW - bounds.width * scale) / 2 - bounds.minX * scale;
-        const offY = (minimapH - bounds.height * scale) / 2 - bounds.minY * scale;
+      {showMinimap && minimapGeom && (() => {
+        const { scale, offX, offY } = minimapGeom;
+        const cur = transformRef.current;
         const viewW = containerRef.current?.clientWidth || 960;
         const viewH = containerRef.current?.clientHeight || 540;
-        const vx = (-panX / zoom) * scale + offX;
-        const vy = (-panY / zoom) * scale + offY;
-        const vw = (viewW / zoom) * scale;
-        const vh = (viewH / zoom) * scale;
+        const vx = (-cur.x / cur.zoom) * scale + offX;
+        const vy = (-cur.y / cur.zoom) * scale + offY;
+        const vw = (viewW / cur.zoom) * scale;
+        const vh = (viewH / cur.zoom) * scale;
         return (
           <div className="canvas-minimap" data-no-pan title="Click or drag to pan viewport">
             <svg
@@ -775,6 +879,7 @@ export function InteractiveViewport({
                 />
               ))}
               <rect
+                ref={minimapViewportRef}
                 x={Math.max(1, Math.min(minimapW - 8, vx))}
                 y={Math.max(1, Math.min(minimapH - 8, vy))}
                 width={Math.max(10, Math.min(minimapW - 2, vw))}

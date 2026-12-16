@@ -168,25 +168,69 @@ export function extractProtoSurfaces(
 }
 
 /**
- * Extracts Query, Mutation, and Subscription operations from `.graphql` / `.gql` schema files.
+ * Parses GraphQL SDL text (`type Query / Mutation / Subscription`) into `SurfaceRecord`s.
+ * Shared between `.graphql`/`.gql`/`.graphqls` files and inline code-first SDL (e.g. Apollo/Yoga `gql` template literals).
  */
-export function extractGraphqlSurfaces(
-  absFile: string,
+export function extractGraphqlSdlSurfaces(
+  raw: string,
   relFile: string,
   pkgRoot: string,
+  opts?: {
+    extractor?: string;
+    denominator?: "declarative_spec" | "source_heuristic";
+    lineOffset?: number;
+  },
 ): SurfaceRecord[] {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(absFile, "utf8");
-  } catch {
-    return [];
-  }
+  const extractor = opts?.extractor ?? "graphql-schema";
+  const denominator = opts?.denominator ?? "declarative_spec";
+  const lineOffset = opts?.lineOffset ?? 0;
 
   // Strip triple-quoted descriptions and # comments while preserving line count
   const stripped = raw
     .replace(/"""[\s\S]*?"""/g, (m) => m.replace(/[^\n]/g, " "))
     .replace(/#[^\n]*/g, "");
   const lines = stripped.split(/\r?\n/);
+
+  // Parse standalone SDL type / input / interface / enum definitions so operations carry resolved field schemas
+  type SdlField = { name: string; type: string; required: boolean };
+  const sdlTypeFields = new Map<string, SdlField[]>();
+  const typeDefRx = /\b(?:extend\s+)?(type|input|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]*)\b[^{]*\{/g;
+  let dm: RegExpExecArray | null;
+  while ((dm = typeDefRx.exec(stripped)) !== null) {
+    const kind = dm[1]!;
+    const typeName = dm[2]!;
+    if (typeName === "Query" || typeName === "Mutation" || typeName === "Subscription") continue;
+    let d = 1;
+    let p = dm.index + dm[0].length;
+    while (p < stripped.length && d > 0) {
+      if (stripped[p] === "{") d++;
+      else if (stripped[p] === "}") d--;
+      p++;
+    }
+    const tBody = stripped.slice(dm.index + dm[0].length, p - 1);
+    const parsed: SdlField[] = [];
+    if (kind === "enum") {
+      for (const line of tBody.split(/\r?\n/)) {
+        const em = line.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)\b/);
+        if (em?.[1] && !em[1].startsWith("__")) {
+          parsed.push({ name: em[1], type: "enum", required: false });
+        }
+      }
+    } else {
+      const fRx = /^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*(?:\([^)]*\))?\s*:\s*(\[[^\]]+\]!?|[a-zA-Z_][a-zA-Z0-9_]*!?)/gm;
+      let fm: RegExpExecArray | null;
+      while ((fm = fRx.exec(tBody)) !== null) {
+        if (fm[1]!.startsWith("__")) continue;
+        const ft = fm[2]!.trim();
+        parsed.push({ name: fm[1]!, type: ft, required: ft.endsWith("!") });
+      }
+    }
+    if (parsed.length > 0) {
+      const existing = sdlTypeFields.get(typeName) ?? [];
+      sdlTypeFields.set(typeName, [...existing, ...parsed]);
+    }
+  }
+  const unwrapGqlTypeName = (t: string): string => t.replace(/[\[\]!\s]/g, "");
 
   const surfaces: SurfaceRecord[] = [];
   const seen = new Set<string>();
@@ -205,23 +249,81 @@ export function extractGraphqlSurfaces(
     }
     const body = stripped.slice(tm.index + tm[0].length, pos - 1);
 
-    // Strip argument lists `(...)` (which may span multiple lines) so we only match top-level field names
-    let noArgs = "";
-    let parenDepth = 0;
-    for (let i = 0; i < body.length; i++) {
-      const ch = body[i]!;
-      if (ch === "(") parenDepth++;
-      else if (ch === ")") parenDepth = Math.max(0, parenDepth - 1);
-      else if (parenDepth === 0) noArgs += ch;
+    // Parse top-level fields preserving optional argument list `(...)`
+    const bodyFields: Array<{ name: string; argsRaw: string; returnType: string }> = [];
+    let idx = 0;
+    while (idx < body.length) {
+      // Skip whitespace
+      while (idx < body.length && /\s/.test(body[idx]!)) idx++;
+      if (idx >= body.length) break;
+      const nameMatch = body.slice(idx).match(/^([a-zA-Z_][a-zA-Z0-9_]*)/);
+      if (!nameMatch) {
+        // Skip to next line
+        const nl = body.indexOf("\n", idx);
+        if (nl < 0) break;
+        idx = nl + 1;
+        continue;
+      }
+      const fieldName = nameMatch[1]!;
+      idx += fieldName.length;
+      while (idx < body.length && /\s/.test(body[idx]!)) idx++;
+
+      let argsRaw = "";
+      if (body[idx] === "(") {
+        let pDepth = 1;
+        const startArgs = idx + 1;
+        idx++;
+        while (idx < body.length && pDepth > 0) {
+          if (body[idx] === "(") pDepth++;
+          else if (body[idx] === ")") pDepth--;
+          idx++;
+        }
+        argsRaw = body.slice(startArgs, idx - 1);
+        while (idx < body.length && /\s/.test(body[idx]!)) idx++;
+      }
+
+      if (body[idx] !== ":") {
+        const nl = body.indexOf("\n", idx);
+        if (nl < 0) break;
+        idx = nl + 1;
+        continue;
+      }
+      idx++; // skip ':'
+      const restLine = body.slice(idx).match(/^\s*([^\n@]+)/);
+      const returnType = (restLine?.[1] ?? "").trim();
+      const nl = body.indexOf("\n", idx);
+      idx = nl < 0 ? body.length : nl + 1;
+
+      if (fieldName.startsWith("__") || !returnType) continue;
+      bodyFields.push({ name: fieldName, argsRaw, returnType });
     }
 
-    const fieldRx = /^\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*([^\n@]+)/gm;
-    let fm: RegExpExecArray | null;
-    while ((fm = fieldRx.exec(noArgs)) !== null) {
-      const fieldName = fm[1]!;
-      if (fieldName.startsWith("__")) continue;
-      const returnType = fm[2]!.trim();
+    for (const { name: fieldName, argsRaw, returnType } of bodyFields) {
       const lineIdx = lines.findIndex((l) => new RegExp(`^\\s*${fieldName}\\s*(?:\\(|:)`).test(l));
+      const lineNum = lineIdx >= 0 ? lineOffset + lineIdx + 1 : undefined;
+
+      // Parse GraphQL arguments like `id: ID!, marketId: String = "SE"`
+      const parameters: Array<{ name: string; in: string; type: string; required: boolean }> = [];
+      if (argsRaw.trim()) {
+        const argRx = /([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*(\[[^\]]+\]!?|[a-zA-Z_][a-zA-Z0-9_]*!?)/g;
+        let am: RegExpExecArray | null;
+        while ((am = argRx.exec(argsRaw)) !== null) {
+          const argType = am[2]!.trim();
+          parameters.push({
+            name: am[1]!,
+            in: "argument",
+            type: argType,
+            required: argType.endsWith("!"),
+          });
+        }
+      }
+
+      // Resolve input argument object type & return type fields from parsed SDL type definitions
+      const inputArg = parameters.find((p) => sdlTypeFields.has(unwrapGqlTypeName(p.type)));
+      const inputTypeName = inputArg ? unwrapGqlTypeName(inputArg.type) : undefined;
+      const inputFields = inputTypeName ? sdlTypeFields.get(inputTypeName) : undefined;
+      const retTypeName = unwrapGqlTypeName(returnType);
+      const retFields = sdlTypeFields.get(retTypeName);
 
       if (rootKind === "Subscription") {
         const surfaceId = `subscription:gql:${fieldName}`;
@@ -232,16 +334,31 @@ export function extractGraphqlSurfaces(
           kind: "subscription",
           facet: "messages_consumed",
           package_root: pkgRoot,
-          denominator: "declarative_spec",
-          extractor: "graphql-schema",
+          denominator,
+          extractor,
           file: relFile,
-          ...(lineIdx >= 0 ? { lines: [lineIdx + 1, lineIdx + 1] } : {}),
+          ...(lineNum !== undefined ? { lines: [lineNum, lineNum] } : {}),
           symbol: `Subscription.${fieldName}`,
           details: {
             channel: `Subscription.${fieldName}`,
             operation: fieldName,
+            operation_type: "subscription",
             return_type: returnType,
             protocol: "graphql",
+            ...(parameters.length > 0 ? { parameters } : {}),
+            ...(retFields && retFields.length > 0
+              ? {
+                  responses: [
+                    {
+                      status: "200",
+                      description: returnType,
+                      content_type: "application/json",
+                      schema_name: returnType,
+                      fields: retFields,
+                    },
+                  ],
+                }
+              : {}),
           },
         });
       } else {
@@ -255,17 +372,42 @@ export function extractGraphqlSurfaces(
           kind: "route",
           facet: "interfaces",
           package_root: pkgRoot,
-          denominator: "declarative_spec",
-          extractor: "graphql-schema",
+          denominator,
+          extractor,
           file: relFile,
-          ...(lineIdx >= 0 ? { lines: [lineIdx + 1, lineIdx + 1] } : {}),
+          ...(lineNum !== undefined ? { lines: [lineNum, lineNum] } : {}),
           symbol: `${rootKind}.${fieldName}`,
           details: {
             method,
             path: gqlPath,
+            protocol: "graphql",
             operation_type: rootKind.toLowerCase(),
             operation: fieldName,
             return_type: returnType,
+            ...(parameters.length > 0 ? { parameters } : {}),
+            ...(inputFields && inputFields.length > 0 && inputTypeName
+              ? {
+                  request_body: {
+                    content_type: "application/graphql",
+                    required: inputArg?.required ?? true,
+                    schema_name: inputTypeName,
+                    fields: inputFields,
+                  },
+                }
+              : {}),
+            ...(retFields && retFields.length > 0
+              ? {
+                  responses: [
+                    {
+                      status: "200",
+                      description: returnType,
+                      content_type: "application/json",
+                      schema_name: returnType,
+                      fields: retFields,
+                    },
+                  ],
+                }
+              : {}),
           },
         });
       }
@@ -275,8 +417,53 @@ export function extractGraphqlSurfaces(
   return surfaces;
 }
 
+const CLIENT_GRAPHQL_PATH_RX =
+  /(?:^|\/)(?:tools\/generatequeryrequests|graphql-codegen|codegen|__generated__|generated\/graphql|gql\/client)\//i;
+
+/**
+ * Extracts Query, Mutation, and Subscription operations from `.graphql` / `.gql` / `.graphqls` schema files.
+ * Downloaded client-side schemas (under `clients/`, `providers/`, `sdks/`, `codegen/`, etc.) are classified
+ * as outbound client contracts rather than server routes.
+ */
+export function extractGraphqlSurfaces(
+  absFile: string,
+  relFile: string,
+  pkgRoot: string,
+): SurfaceRecord[] {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(absFile, "utf8");
+  } catch {
+    return [];
+  }
+
+  const surfaces = extractGraphqlSdlSurfaces(raw, relFile, pkgRoot);
+  const normRel = relFile.replace(/\\/g, "/");
+  const isClientPath = CLIENT_GRAPHQL_PATH_RX.test(normRel);
+
+  return surfaces.map((s) => {
+    if (isClientPath || apiObservationRole(s) === "client_contract") {
+      const opType = typeof s.details?.operation_type === "string" ? s.details.operation_type : "query";
+      const opName = typeof s.details?.operation === "string" ? s.details.operation : s.symbol ?? "operation";
+      return {
+        ...s,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        surface_id: `outbound:GRAPHQL:${opType}:${opName}@${relFile}`,
+        details: {
+          ...s.details,
+          method: "POST",
+          protocol: "graphql",
+          client_kind: "graphql-client-spec",
+        },
+      };
+    }
+    return s;
+  });
+}
+
 export function isApiSpecExtension(ext: string): boolean {
-  return ext === ".proto" || ext === ".graphql" || ext === ".gql";
+  return ext === ".proto" || ext === ".graphql" || ext === ".gql" || ext === ".graphqls";
 }
 
 export function extractApiSpecSurfaces(
@@ -286,6 +473,6 @@ export function extractApiSpecSurfaces(
 ): SurfaceRecord[] {
   const ext = path.extname(absFile).toLowerCase();
   if (ext === ".proto") return extractProtoSurfaces(absFile, relFile, pkgRoot);
-  if (ext === ".graphql" || ext === ".gql") return extractGraphqlSurfaces(absFile, relFile, pkgRoot);
+  if (ext === ".graphql" || ext === ".gql" || ext === ".graphqls") return extractGraphqlSurfaces(absFile, relFile, pkgRoot);
   return [];
 }

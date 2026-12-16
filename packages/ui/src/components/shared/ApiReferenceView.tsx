@@ -1,8 +1,9 @@
 import { apiObservationRole } from "@groundwork/schema/api-observation";
-import { ArrowUpRight, Check, Copy, ExternalLink, Eye, EyeOff, Lock, Search } from "lucide-react";
+import { ArrowUpRight, Braces, Check, Copy, ExternalLink, Eye, EyeOff, List, Lock, Search } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { HandlerDef, InterfaceDef, ScannedSurface, SchemaDef } from "../../types";
 import type { TriageRuleRef } from "./ContractCatalog";
+import { GraphqlSchemaExplorer } from "./GraphqlSchemaExplorer";
 
 export interface ApiParamSpec {
   readonly name: string;
@@ -29,6 +30,14 @@ export interface ApiResponseSpec {
   readonly fields: readonly ApiFieldSpec[];
 }
 
+export interface GraphqlEndpointMeta {
+  readonly operationType: "query" | "mutation" | "subscription" | "endpoint";
+  readonly operation?: string;
+  readonly endpointPath: string;
+  readonly returnType?: string;
+  readonly schemaName?: string;
+}
+
 export interface RichEndpointSpec {
   readonly key: string;
   readonly id: string;
@@ -42,6 +51,7 @@ export interface RichEndpointSpec {
   readonly docUrl?: string;
   readonly source: "authored" | "scanned";
   readonly triageDisposition?: string;
+  readonly graphql?: GraphqlEndpointMeta;
   readonly parameters: readonly ApiParamSpec[];
   readonly requestBody?: {
     readonly contentType: string;
@@ -160,6 +170,54 @@ function isGrpcLikeEndpoint(method: string, routePath: string): boolean {
   const upper = method.toUpperCase();
   if (upper === "GRPC" || upper === "RPC") return true;
   return /^\/?[a-z0-9_.]+\.[A-Za-z0-9_]+\/[A-Za-z0-9_]+$/.test(routePath.trim());
+}
+
+export function parseGraphqlEndpointMeta(
+  method: string,
+  routePath: string,
+  details?: Record<string, unknown>,
+): GraphqlEndpointMeta | undefined {
+  const upper = method.toUpperCase();
+  const isGqlMethod = upper === "GQL_QUERY" || upper === "GQL_MUTATION" || upper === "GQL_SUBSCRIPTION" || upper === "GRAPHQL";
+  const isGqlProtocol = details?.protocol === "graphql" || Boolean(details?.graphql_endpoint);
+  const hashMatch = routePath.match(/^([^#]*)#(Query|Mutation|Subscription)\.([A-Za-z_][A-Za-z0-9_]*)$/);
+  if (!isGqlMethod && !isGqlProtocol && !hashMatch) return undefined;
+
+  const endpointPath = (hashMatch?.[1] || routePath.split("#")[0] || "/graphql").trim() || "/graphql";
+  const schemaName = typeof details?.schema_name === "string" && details.schema_name ? details.schema_name : undefined;
+  const returnType = typeof details?.return_type === "string" && details.return_type ? details.return_type : undefined;
+
+  if (details?.graphql_endpoint && !hashMatch && typeof details?.operation !== "string") {
+    return { operationType: "endpoint", endpointPath, ...(schemaName ? { schemaName } : {}) };
+  }
+
+  const rawOpType =
+    typeof details?.operation_type === "string"
+      ? details.operation_type.toLowerCase()
+      : hashMatch?.[2]?.toLowerCase() ??
+        (upper === "GQL_MUTATION" ? "mutation" : upper === "GQL_SUBSCRIPTION" ? "subscription" : "query");
+  const operationType: GraphqlEndpointMeta["operationType"] =
+    rawOpType === "mutation" ? "mutation" : rawOpType === "subscription" ? "subscription" : "query";
+  const operation =
+    (typeof details?.operation === "string" && details.operation) ||
+    hashMatch?.[3] ||
+    routePath.split("#")[1];
+
+  return {
+    operationType,
+    ...(operation ? { operation } : {}),
+    endpointPath,
+    ...(returnType ? { returnType } : {}),
+    ...(schemaName ? { schemaName } : {}),
+  };
+}
+
+function graphqlGroupLabel(meta: GraphqlEndpointMeta): string {
+  const prefix = meta.schemaName && meta.schemaName.toLowerCase() !== "default" ? `${meta.schemaName} · ` : "";
+  if (meta.operationType === "endpoint") return `${prefix}GraphQL Endpoint`;
+  if (meta.operationType === "mutation") return `${prefix}Mutations`;
+  if (meta.operationType === "subscription") return `${prefix}Subscriptions`;
+  return `${prefix}Queries`;
 }
 
 /**
@@ -281,6 +339,8 @@ function parseScannedRoute(s: ScannedSurface, triageRules: readonly TriageRuleRe
     ? (d.responses as Array<{ status: string; description: string; content_type?: string; schema_name?: string; fields?: ApiFieldSpec[] }>)
     : [];
 
+  const graphql = parseGraphqlEndpointMeta(method, routePath, d);
+
   const responses: ApiResponseSpec[] =
     rawResponses.length > 0
       ? rawResponses.map((r) => ({
@@ -290,7 +350,9 @@ function parseScannedRoute(s: ScannedSurface, triageRules: readonly TriageRuleRe
           ...(r.schema_name ? { schemaId: r.schema_name } : {}),
           fields: cleanOpenApiFields(r.fields),
         }))
-      : [{ status: method === "POST" ? "201" : "200", description: "Success", contentType: "application/json", fields: [] }];
+      : graphql?.operationType === "endpoint"
+        ? []
+        : [{ status: graphql ? "200" : method === "POST" ? "201" : "200", description: "Success", contentType: "application/json", fields: [] }];
 
   return {
     method,
@@ -302,6 +364,7 @@ function parseScannedRoute(s: ScannedSurface, triageRules: readonly TriageRuleRe
     requestBody,
     responses,
     hasRichResponses: rawResponses.length > 0,
+    graphql,
     summary: typeof d.summary === "string" && d.summary ? d.summary : undefined,
     description: typeof d.description === "string" ? d.description : typeof d.summary === "string" ? d.summary : undefined,
   };
@@ -491,11 +554,17 @@ export function buildRichEndpoints(
         reqFields.some((f) => Boolean(f.diffKind)) ||
         resFields.some((f) => Boolean(f.diffKind));
 
-      const fallbackTitle = rawIdCleaned
-        ? rawIdCleaned.title
-        : isGrpcLikeEndpoint(method, fullPath)
-          ? humanizeSlugPart(fullPath.split("/").pop() ?? fullPath)
-          : `${method} ${fullPath}`;
+      const gqlMeta =
+        scannedParsed?.graphql ??
+        parseGraphqlEndpointMeta(method, fullPath, iface.kind === "graphql" ? { protocol: "graphql" } : undefined);
+
+      const fallbackTitle = gqlMeta?.operation
+        ? gqlMeta.operation
+        : rawIdCleaned
+          ? rawIdCleaned.title
+          : isGrpcLikeEndpoint(method, fullPath)
+            ? humanizeSlugPart(fullPath.split("/").pop() ?? fullPath)
+            : `${method} ${fullPath}`;
 
       list.push({
         key: ep.id,
@@ -504,11 +573,12 @@ export function buildRichEndpoints(
         path: fullPath,
         title: ep.summary ?? scannedParsed?.summary ?? fallbackTitle,
         description: ep.summary ?? scannedParsed?.description,
-        group: rawIdCleaned ? rawIdCleaned.group : extractRouteGroup(fullPath, scannedParsed?.tags),
+        group: gqlMeta ? graphqlGroupLabel(gqlMeta) : rawIdCleaned ? rawIdCleaned.group : extractRouteGroup(fullPath, scannedParsed?.tags),
         auth: authLabel,
         knownFrom: scannedMatch ? `${iface.known_from} + ${scannedMatch.extractor}` : iface.known_from,
         docUrl,
         source: "authored",
+        ...(gqlMeta ? { graphql: gqlMeta } : {}),
         parameters: params,
         ...(requestBody ? { requestBody } : {}),
         responses,
@@ -541,11 +611,13 @@ export function buildRichEndpoints(
     if (seenMethodPath.has(dedupeKey)) continue;
     seenMethodPath.add(dedupeKey);
 
-    const fallbackTitle = rawIdCleaned
-      ? rawIdCleaned.title
-      : isGrpcLikeEndpoint(effectiveMethod, displayPath)
-        ? humanizeSlugPart(displayPath.split("/").pop() ?? displayPath)
-        : `${effectiveMethod} ${displayPath}`;
+    const fallbackTitle = parsed.graphql?.operation
+      ? parsed.graphql.operation
+      : rawIdCleaned
+        ? rawIdCleaned.title
+        : isGrpcLikeEndpoint(effectiveMethod, displayPath)
+          ? humanizeSlugPart(displayPath.split("/").pop() ?? displayPath)
+          : `${effectiveMethod} ${displayPath}`;
 
     list.push({
       key: s.surface_id,
@@ -554,11 +626,12 @@ export function buildRichEndpoints(
       path: displayPath,
       title: parsed.summary ?? fallbackTitle,
       description: parsed.description,
-      group: rawIdCleaned ? rawIdCleaned.group : extractRouteGroup(displayPath, parsed.tags),
+      group: parsed.graphql ? graphqlGroupLabel(parsed.graphql) : rawIdCleaned ? rawIdCleaned.group : extractRouteGroup(displayPath, parsed.tags),
       auth: parsed.security?.join(", "),
       knownFrom: s.extractor,
       source: "scanned",
       triageDisposition: parsed.disposition,
+      ...(parsed.graphql ? { graphql: parsed.graphql } : {}),
       parameters: parsed.params,
       requestBody: parsed.requestBody,
       responses: parsed.responses,
@@ -566,7 +639,37 @@ export function buildRichEndpoints(
     });
   }
 
-  return list.sort((a, b) => {
+  // Hide bare GraphQL HTTP mount stubs (POST /graphql) when real operations on that same mount are present,
+  // keeping mount stubs only for gateway/proxy services where no operations were extracted.
+  const gqlOperationMounts = new Set(
+    list
+      .filter((e) => e.graphql && e.graphql.operationType !== "endpoint" && e.graphql.operation)
+      .map((e) => e.graphql!.endpointPath.replace(/\/+$/, "").toLowerCase()),
+  );
+  const filteredList = list.filter((e) => {
+    if (e.graphql?.operationType === "endpoint") {
+      const normMount = e.graphql.endpointPath.replace(/\/+$/, "").toLowerCase();
+      if (gqlOperationMounts.has(normMount)) return false;
+    }
+    return true;
+  });
+
+  const graphqlGroupRank = (group: string): number => {
+    const isNamedSchema = group.includes(" · ");
+    const base = isNamedSchema ? group.split(" · ").pop() ?? group : group;
+    const kindRank =
+      base === "Queries" ? 0 : base === "Mutations" ? 1 : base === "Subscriptions" ? 2 : 3;
+    return (isNamedSchema ? 10 : 0) + kindRank;
+  };
+
+  return filteredList.sort((a, b) => {
+    const aGql = a.graphql ? 0 : 1;
+    const bGql = b.graphql ? 0 : 1;
+    if (aGql !== bGql) return aGql - bGql;
+    if (a.graphql && b.graphql) {
+      const rankDiff = graphqlGroupRank(a.group) - graphqlGroupRank(b.group);
+      if (rankDiff !== 0) return rankDiff;
+    }
     const aSlash = a.group.startsWith("/") ? 1 : 0;
     const bSlash = b.group.startsWith("/") ? 1 : 0;
     return aSlash - bSlash || a.group.localeCompare(b.group) || a.path.localeCompare(b.path) || a.method.localeCompare(b.method);
@@ -584,6 +687,13 @@ export function methodColor(method: string): { bg: string; fg: string; badge: st
       return { bg: "var(--amber-soft)", fg: "var(--amber)", badge: "amber" };
     case "DELETE":
       return { bg: "var(--rose-soft)", fg: "var(--rose)", badge: "rose" };
+    case "GQL_QUERY":
+    case "QUERY":
+      return { bg: "color-mix(in oklab, var(--method-gql-query, #0284c7) 14%, transparent)", fg: "var(--method-gql-query, #0284c7)", badge: "indigo" };
+    case "GQL_MUTATION":
+    case "MUT":
+    case "MUTATION":
+      return { bg: "color-mix(in oklab, var(--method-gql-mutation, #c026d3) 15%, transparent)", fg: "var(--method-gql-mutation, #c026d3)", badge: "violet" };
     case "GRPC":
     case "RPC":
       return { bg: "var(--violet-soft, #f3e8ff)", fg: "var(--violet, #7c3aed)", badge: "violet" };
@@ -628,7 +738,52 @@ export function buildSampleJson(fields: readonly ApiFieldSpec[]): string {
   return JSON.stringify(obj, null, 2);
 }
 
+export function buildGraphqlOperationSnippet(ep: RichEndpointSpec): string | null {
+  const gql = ep.graphql;
+  if (!gql || !gql.operation || gql.operationType === "endpoint") return null;
+
+  const args = ep.parameters.filter((p) => p.in === "argument");
+  const opHeaderName = gql.operation.charAt(0).toUpperCase() + gql.operation.slice(1);
+  const varDecls = args.map((a) => `$${a.name}: ${a.type}${a.required && !a.type.endsWith("!") ? "!" : ""}`).join(", ");
+  const argCalls = args.map((a) => `${a.name}: $${a.name}`).join(", ");
+
+  const firstRespFields = ep.responses[0]?.fields ?? [];
+  const selection =
+    firstRespFields.length > 0
+      ? ` {\n${firstRespFields
+          .slice(0, 8)
+          .map((f) => `    ${f.name}`)
+          .join("\n")}${firstRespFields.length > 8 ? "\n    # ..." : ""}\n  }`
+      : "";
+
+  const header = varDecls ? `${gql.operationType} ${opHeaderName}(${varDecls})` : `${gql.operationType} ${opHeaderName}`;
+  const call = argCalls ? `${gql.operation}(${argCalls})` : gql.operation;
+  return `${header} {\n  ${call}${selection}\n}`;
+}
+
 export function buildCurlExample(ep: RichEndpointSpec): string {
+  if (ep.graphql?.operation && ep.graphql.operationType !== "endpoint") {
+    const queryDoc = buildGraphqlOperationSnippet(ep) ?? `${ep.graphql.operationType} { ${ep.graphql.operation} }`;
+    const args = ep.parameters.filter((p) => p.in === "argument");
+    const variables: Record<string, unknown> = {};
+    for (const a of args) {
+      variables[a.name] = sampleValueForField(a.name, a.type);
+    }
+    const payload =
+      Object.keys(variables).length > 0
+        ? JSON.stringify({ query: queryDoc, variables })
+        : JSON.stringify({ query: queryDoc });
+    const endpointPath = ep.graphql.endpointPath.startsWith("/") ? ep.graphql.endpointPath : `/${ep.graphql.endpointPath}`;
+    const lines: string[] = [`curl -X POST "https://api.example.com${endpointPath}" \\`];
+    for (const p of ep.parameters.filter((x) => x.in === "header")) {
+      const val = p.name.toLowerCase() === "authorization" ? "Bearer <TOKEN>" : "<VALUE>";
+      lines.push(`  -H "${p.name}: ${val}" \\`);
+    }
+    lines.push(`  -H "Content-Type: application/json" \\`);
+    lines.push(`  -d '${payload}'`);
+    return lines.join("\n");
+  }
+
   const isGrpc = isGrpcLikeEndpoint(ep.method, ep.path);
   if (isGrpc) {
     const rawTarget = isRawEndpointId(ep.path) ? cleanRawEndpointId(ep.path).displayPath : ep.path;
@@ -920,6 +1075,7 @@ export function ApiReferenceView({
   }, [handlers]);
   const [showTriaged, setShowTriaged] = useState(false);
   const [localSelectedKey, setLocalSelectedKey] = useState<string | undefined>(selectedEndpointKey);
+  const [apiViewMode, setApiViewMode] = useState<"reference" | "graphql-schema">("reference");
   const [respTab, setRespTab] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const railRef = useRef<HTMLDivElement | null>(null);
@@ -1012,9 +1168,14 @@ export function ApiReferenceView({
   const mc = activeEndpoint ? methodColor(activeEndpoint.method) : methodColor("GET");
   const visibleTotal = showTriaged || businessCount === 0 ? endpoints.length : businessCount;
   const activeIsGrpc = activeEndpoint ? isGrpcLikeEndpoint(activeEndpoint.method, activeEndpoint.path) : false;
+  const graphqlEndpoints = useMemo(() => endpoints.filter((e) => Boolean(e.graphql)), [endpoints]);
+  const hasGraphql = graphqlEndpoints.length > 0;
+
   const methodPills = useMemo(() => {
     const base = ["ALL", "GET", "POST", "PUT", "PATCH", "DELETE"];
     const present = new Set(endpoints.map((e) => e.method.toUpperCase()));
+    if (present.has("GQL_QUERY")) base.push("GQL_QUERY");
+    if (present.has("GQL_MUTATION")) base.push("GQL_MUTATION");
     if (present.has("GRPC") || present.has("RPC")) base.push("GRPC");
     if (present.has("WS")) base.push("WS");
     return base;
@@ -1023,6 +1184,40 @@ export function ApiReferenceView({
   return (
     <div className="api-ref-container">
       <style>{API_REF_RESPONSIVE_CSS}</style>
+      {hasGraphql && (
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+          <div className="pill-group">
+            <button
+              type="button"
+              className={`icon-btn ${apiViewMode === "reference" ? "active" : ""}`}
+              style={{ fontSize: 12, padding: "5px 11px" }}
+              onClick={() => setApiViewMode("reference")}
+            >
+              <List size={13} /> API Reference ({visibleTotal})
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${apiViewMode === "graphql-schema" ? "active" : ""}`}
+              style={{ fontSize: 12, padding: "5px 11px" }}
+              onClick={() => setApiViewMode("graphql-schema")}
+            >
+              <Braces size={13} /> GraphQL Schema Explorer ({graphqlEndpoints.filter((e) => e.graphql?.operation).length} ops)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {hasGraphql && apiViewMode === "graphql-schema" ? (
+        <GraphqlSchemaExplorer
+          endpoints={graphqlEndpoints}
+          onOpenOperationInEntrypoints={(opKey) => {
+            setApiViewMode("reference");
+            setLocalSelectedKey(opKey);
+            onSelectEndpoint?.(opKey);
+          }}
+        />
+      ) : (
+      <>
       {/* Top Filter Bar (only shown when > 2 endpoints) */}
       {endpoints.length > 2 && (
         <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
@@ -1450,6 +1645,8 @@ export function ApiReferenceView({
           </div>
         )}
       </div>
+      </>
+      )}
     </div>
   );
 }

@@ -101,6 +101,15 @@ export interface MapEntityFinding {
   readonly message: string;
 }
 
+export interface MapEntityConnectionSummary {
+  readonly direction: "in" | "out";
+  readonly peer_id: string;
+  readonly peer_name: string;
+  readonly kind: string;
+  readonly count: number;
+  readonly label?: string;
+}
+
 export interface MapEntityDetail {
   readonly id: string;
   readonly kind: string;
@@ -136,6 +145,7 @@ export interface MapEntityDetail {
   readonly records?: readonly MapEntityRecordSummary[];
   readonly messages?: readonly MapEntityMessageSummary[];
   readonly children?: readonly MapEntityChildSummary[];
+  readonly connections?: readonly MapEntityConnectionSummary[];
   readonly gaps: number;
   readonly findings: readonly MapEntityFinding[];
 }
@@ -768,8 +778,8 @@ export class SpaceStore {
     }
     const stepGraph = buildStepGraph(model);
     const bindings = buildSpaceBindings(model, stepGraph);
-    const completeness = computeCompleteness(model, { stepGraph, bindings });
     const index = buildIndex(model, { stepGraph, bindings });
+    const completeness = computeCompleteness(model, { stepGraph, bindings, edges: index.edges });
     const citations = collectSpaceCitations(model, stepGraph);
     const gapLedger = buildSpaceGapLedger({
       model,
@@ -1860,8 +1870,69 @@ export class SpaceStore {
     let records: MapEntityRecordSummary[] | undefined;
     let messages: MapEntityMessageSummary[] | undefined;
     let children: MapEntityChildSummary[] | undefined;
+    let connections: MapEntityConnectionSummary[] | undefined;
     let invariants: string[] | undefined;
     let zones: { id: string; name: string; summary: string }[] | undefined;
+
+    if (row.kind === "component" || row.kind === "external" || row.kind === "store" || row.kind === "topic") {
+      const connRows = this.db.prepare(`
+        SELECT
+          CASE WHEN ed.from_id = ? THEN 'out' ELSE 'in' END AS direction,
+          CASE WHEN ed.from_id = ? THEN ed.to_id ELSE ed.from_id END AS peer_id,
+          COALESCE(en.name, CASE WHEN ed.from_id = ? THEN ed.to_id ELSE ed.from_id END) AS peer_name,
+          ed.kind,
+          COUNT(*) AS count,
+          GROUP_CONCAT(DISTINCT ed.label) AS labels
+        FROM edges ed
+        LEFT JOIN entities en ON en.id = (CASE WHEN ed.from_id = ? THEN ed.to_id ELSE ed.from_id END)
+        WHERE (ed.from_id = ? OR ed.to_id = ?) AND ed.from_id <> ed.to_id
+        GROUP BY direction, peer_id, ed.kind
+        ORDER BY CASE WHEN ed.kind IN ('observed', 'unresolved_call') THEN 1 ELSE 0 END, ed.kind, peer_name
+      `).all(id, id, id, id, id, id) as unknown as Array<{
+        direction: "in" | "out";
+        peer_id: string;
+        peer_name: string;
+        kind: string;
+        count: number;
+        labels: string | null;
+      }>;
+
+      const connList: MapEntityConnectionSummary[] = connRows.map((c) => {
+        const label = c.labels?.trim();
+        return {
+          direction: c.direction,
+          peer_id: c.peer_id,
+          peer_name: c.peer_name,
+          kind: c.kind,
+          count: c.count,
+          ...(label ? { label } : {}),
+        };
+      });
+
+      if (row.kind === "component" && Array.isArray(payload.observed_edges)) {
+        const existingOutPeers = new Set(
+          connList.filter((c) => c.direction === "out").map((c) => `${c.peer_id}|${c.kind}`),
+        );
+        for (const rawObs of payload.observed_edges as Array<Record<string, unknown>>) {
+          if (rawObs?.status === "unused_registration") continue;
+          const peerId = str(rawObs?.to);
+          if (!peerId || peerId === id || existingOutPeers.has(`${peerId}|observed`)) continue;
+          existingOutPeers.add(`${peerId}|observed`);
+          const peerRow = this.db.prepare(`SELECT name FROM entities WHERE id = ?`).get(peerId) as { name: string } | undefined;
+          const label = str(rawObs?.notes) ?? str(rawObs?.source);
+          connList.push({
+            direction: "out",
+            peer_id: peerId,
+            peer_name: peerRow?.name ?? peerId,
+            kind: "observed",
+            count: 1,
+            ...(label ? { label } : {}),
+          });
+        }
+      }
+
+      if (connList.length > 0) connections = connList;
+    }
 
     if (row.kind === "component" || row.kind === "external") {
       if (row.kind === "component") {
@@ -2059,6 +2130,7 @@ export class SpaceStore {
       ...(records ? { records } : {}),
       ...(messages ? { messages } : {}),
       ...(children ? { children } : {}),
+      ...(connections ? { connections } : {}),
       gaps: totalGaps,
       findings,
     };

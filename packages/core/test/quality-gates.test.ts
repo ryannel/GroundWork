@@ -7,6 +7,7 @@ import { buildSpaceGapLedger } from "../src/gap-ledger.js";
 import { buildIndex } from "../src/index-builder.js";
 import { loadSpace } from "../src/loader.js";
 import { buildStepGraph } from "../src/step-graph.js";
+import { SpaceStore } from "../src/store/sqlite-store.js";
 
 const tmpDirs: string[] = [];
 
@@ -22,7 +23,7 @@ function evaluateWorkspace(wsDir: string) {
   const model = loadSpace(wsDir);
   const stepGraph = buildStepGraph(model);
   const index = buildIndex(model, { stepGraph });
-  const completeness = computeCompleteness(model, { stepGraph });
+  const completeness = computeCompleteness(model, { stepGraph, edges: index.edges });
   const ledger = buildSpaceGapLedger({ model, index, completeness, stepGraph });
   return { model, stepGraph, index, completeness, ledger };
 }
@@ -596,7 +597,7 @@ homes:
       await scanRepository(path.join(ws, "repos", repo), { outDir: path.join(ws, "evidence", repo) });
     }
 
-    const { index, ledger } = evaluateWorkspace(ws);
+    const { index, completeness, ledger } = evaluateWorkspace(ws);
 
     // 1. GitOps wiring resolves service:cce-car-spec-adapter -> service:cpam-facade as an observed edge
     const cpamCallers = index.callersOf("service:cpam-facade");
@@ -607,6 +608,38 @@ homes:
         kind: "observed",
       }),
     );
+
+    // 1b. Scanner-inferred observed edge surfaces on the Gaps page (both Depth Backlog finding and component completeness count)
+    // and in the service's entity detail connections, without becoming a blocking error.
+    const adapterCompleteness = completeness.components.find((c) => c.component_id === "service:cce-car-spec-adapter");
+    expect(adapterCompleteness?.unpromoted_observed_edges).toBe(1);
+
+    const observedFinding = ledger.entries.find(
+      (e) => e.code === "observed_edge_unpromoted" && e.subject.component_id === "service:cce-car-spec-adapter",
+    );
+    expect(observedFinding).toMatchObject({
+      axis: "depth",
+      severity: "warning",
+      blocking: false,
+      tier: "advisory",
+    });
+    expect(observedFinding?.message).toContain("service:cpam-facade");
+
+    const store = new SpaceStore(ws);
+    try {
+      store.sync();
+      const detail = store.getMapEntityDetail("service:cce-car-spec-adapter");
+      expect(detail?.connections).toContainEqual(
+        expect.objectContaining({
+          direction: "out",
+          peer_id: "service:cpam-facade",
+          peer_name: "CPAM Facade",
+          kind: "observed",
+        }),
+      );
+    } finally {
+      store.close();
+    }
 
     // 2. cpam-facade has no `no_observed_callers` gap now that its caller is observed
     expect(ledger.entries.some((e) => e.code === "no_observed_callers" && e.subject.component_id === "service:cpam-facade")).toBe(false);

@@ -26,20 +26,35 @@ function getTsLine(sf: ts.SourceFile, pos: number): number {
   return sf.getLineAndCharacterOfPosition(pos).line + 1;
 }
 
-function tsExprToLiteral(node: ts.Expression): string | null {
+function tsExprToLiteral(node: ts.Expression, sf?: ts.SourceFile): string | null {
   if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
     return node.text;
   }
   if (ts.isTemplateExpression(node)) {
     let out = node.head.text;
-    for (const span of node.templateSpans) {
+    for (let i = 0; i < node.templateSpans.length; i++) {
+      const span = node.templateSpans[i]!;
+      const isTrailingGlued =
+        i === node.templateSpans.length - 1 &&
+        span.literal.text === "" &&
+        out.length > 1 &&
+        !out.endsWith("/") &&
+        !out.endsWith("?");
+      const exprText = sf
+        ? span.expression.getText(sf)
+        : ts.isIdentifier(span.expression)
+          ? span.expression.text
+          : "";
+      if (isTrailingGlued && /(?:query|search|qs|queryparams|querystring)/i.test(exprText)) {
+        continue;
+      }
       out += `{param}${span.literal.text}`;
     }
     return out;
   }
   if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
-    const left = tsExprToLiteral(node.left);
-    const right = tsExprToLiteral(node.right);
+    const left = tsExprToLiteral(node.left, sf);
+    const right = tsExprToLiteral(node.right, sf);
     if (left !== null && right !== null) return left + right;
     if (right !== null && right.startsWith("/")) return `{param}${right}`;
   }
@@ -310,11 +325,13 @@ function extractTsFile(
                 ),
               );
               if (matched) {
+                const explicitMethod = extractMethodFromArgs(expr.arguments);
+                const passesOptions = expr.arguments.length >= 2 && /^(?:fetch|window\.fetch|globalThis\.fetch)$/i.test(callee);
                 detectedWrapperParam = {
                   index: matched.index,
                   methodHint:
-                    extractMethodFromArgs(expr.arguments) ??
-                    inferMethodFromName(callee) ??
+                    explicitMethod ??
+                    (passesOptions ? undefined : inferMethodFromName(callee)) ??
                     inferMethodFromName(symbolName),
                 };
                 break;
@@ -350,12 +367,14 @@ function extractTsFile(
           }
 
           // Record call edge
+          const callArgMethod = extractMethodFromArgs(expr.arguments);
           edges.push({
             from_symbol: symbolId,
             to_name: callee,
             file: relFile,
             line,
             ...(argLiterals.some((x) => x !== null) ? { arg_literals: argLiterals } : {}),
+            ...(callArgMethod ? { method_hint: callArgMethod } : {}),
           });
 
           // Classify effect node

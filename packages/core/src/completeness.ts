@@ -93,10 +93,25 @@ const ALL_FACETS: readonly FacetName[] = [
 
 export function computeCompleteness(
   model: SpaceModel,
-  opts?: { readonly stepGraph?: StepGraph; readonly bindings?: SpaceBindingIndex },
+  opts?: {
+    readonly stepGraph?: StepGraph;
+    readonly bindings?: SpaceBindingIndex;
+    readonly edges?: readonly { readonly from: string; readonly to: string; readonly kind: string }[];
+  },
 ): SpaceCompletenessReport {
   const stepGraph = opts?.stepGraph ?? buildStepGraph(model);
   const bindings = opts?.bindings ?? buildSpaceBindings(model, stepGraph);
+
+  const observedTargetsByComp = new Map<string, Set<string>>();
+  for (const edge of opts?.edges ?? []) {
+    if (edge.kind !== "observed" || edge.from === edge.to) continue;
+    let targets = observedTargetsByComp.get(edge.from);
+    if (!targets) {
+      targets = new Set<string>();
+      observedTargetsByComp.set(edge.from, targets);
+    }
+    targets.add(edge.to);
+  }
 
   // Level 1: declared repos vs claimed by systems
   const declaredRepos = new Set(Object.keys(model.config.repos ?? {}));
@@ -197,9 +212,14 @@ export function computeCompleteness(
         });
       }
 
-      const unpromoted = (comp.component.observed_edges ?? []).filter(
-        (e) => e.status !== "unused_registration",
-      ).length;
+      const unpromotedTargets = new Set<string>();
+      for (const e of comp.component.observed_edges ?? []) {
+        if (e.status !== "unused_registration") unpromotedTargets.add(e.to);
+      }
+      for (const target of observedTargetsByComp.get(comp.id) ?? []) {
+        unpromotedTargets.add(target);
+      }
+      const unpromoted = unpromotedTargets.size;
       const orientation = evaluateComponentOrientation(model, sys, comp);
 
       components.push({

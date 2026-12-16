@@ -827,6 +827,49 @@ export function buildSpaceGapLedger(args: {
     });
   }
 
+  // 5b. Scanner-inferred partial `observed` edges (config URLs, shared cloud accounts, shared channels)
+  // Surfaced on the Gaps page as non-blocking depth backlog items rather than System Map lines.
+  const authoredObservedPairs = new Set<string>();
+  for (const sys of model.systems) {
+    for (const comp of sys.components) {
+      for (const obs of comp.component.observed_edges ?? []) {
+        if (obs.status !== "unused_registration") {
+          authoredObservedPairs.add(`${comp.id}|${obs.to}`);
+        }
+      }
+    }
+  }
+  const seenScannerObservedPairs = new Set<string>();
+  for (const edge of index.edges) {
+    if (edge.kind !== "observed" || edge.from === edge.to) continue;
+    const pairKey = `${edge.from}|${edge.to}`;
+    if (seenScannerObservedPairs.has(pairKey) || authoredObservedPairs.has(pairKey)) continue;
+    seenScannerObservedPairs.add(pairKey);
+
+    const compId = compToSys.has(edge.from) ? edge.from : undefined;
+    const sysId = edge.from_system ?? (compId ? compToSys.get(compId) : undefined);
+    const detail = edge.label ? ` (${edge.label})` : "";
+    entries.push({
+      id: `gap:observed_edge_unpromoted:${edge.from}:${shortHash(`${edge.to}:${edge.label ?? ""}`)}`,
+      code: "observed_edge_unpromoted",
+      axis: "depth",
+      severity: "warning",
+      blocking: false,
+      tier: "advisory",
+      message: `Observed dependency ${edge.from} -> ${edge.to}${detail} is inferred from scan evidence and not yet modeled in handlers or contracts`,
+      subject: {
+        ...(sysId ? { system_id: sysId } : {}),
+        ...(compId ? { component_id: compId } : {}),
+        entity_id: edge.from,
+      },
+      remediation: {
+        kind: "author_yaml",
+        summary: `Verify runtime usage of ${edge.to} in ${edge.from} and model it in handlers/contracts, or triage if unused`,
+        autofixable: false,
+      },
+    });
+  }
+
   // 6. StepGraph structural diagnostics
   for (const dup of stepGraph.duplicateStepIds) {
     entries.push({
@@ -1910,15 +1953,17 @@ export function buildSpaceGapLedger(args: {
       ) {
         continue;
       }
-      if (
-        issue.code === "empty_api_spec" &&
-        matchedComps.some(
-          (cid) =>
-            isRedFlagAttested(compById.get(cid)?.component.red_flag_attestations, "empty_api_spec", issue.file) ||
-            isRedFlagAttested(compById.get(cid)?.component.red_flag_attestations, "empty_api_spec"),
-        )
-      ) {
-        continue;
+      if (issue.code === "empty_api_spec" || issue.code === "invalid_api_spec") {
+        const attestCode = issue.code;
+        if (
+          matchedComps.some(
+            (cid) =>
+              isRedFlagAttested(compById.get(cid)?.component.red_flag_attestations, attestCode, issue.file) ||
+              isRedFlagAttested(compById.get(cid)?.component.red_flag_attestations, attestCode),
+          )
+        ) {
+          continue;
+        }
       }
       const isScannerError =
         issue.code === "incomplete_file_walk" ||
@@ -2250,7 +2295,7 @@ export function buildSpaceGapLedger(args: {
     );
     const mutatingRoutes = allImplRoutes.filter((r) => {
       const d = (r.details ?? {}) as Record<string, unknown>;
-      if (d.no_schema_in_signature === true) return false;
+      if (d.no_schema_in_signature === true || d.graphql_endpoint === true) return false;
       const m = String(d.method ?? "").toUpperCase();
       return m === "POST" || m === "PUT" || m === "PATCH";
     });

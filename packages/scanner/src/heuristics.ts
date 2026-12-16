@@ -18,6 +18,13 @@ import { buildJavaDtoIndex, extractJavaActionContract, type JavaDtoIndex } from 
 import { buildTsDtoIndex, extractNestActionContract, extractTsHandlerContract, type TsDtoIndex } from "./ts-dto.js";
 import { buildGoDtoIndex, extractGoActionContract, type GoDtoIndex } from "./go-dto.js";
 import { buildPythonDtoIndex, extractFastApiActionContract, extractFlaskActionContract, type PythonDtoIndex } from "./python-dto.js";
+import {
+  extractCSharpGraphqlAndCodeFirstSurfaces,
+  extractGoGraphqlAndCodeFirstSurfaces,
+  extractPythonGraphqlAndCodeFirstSurfaces,
+  extractRustGraphqlAndCodeFirstSurfaces,
+  extractTsJsGraphqlAndCodeFirstSurfaces,
+} from "./graphql-heuristics.js";
 
 function isTestFile(relFile: string): boolean {
   const lower = relFile.replace(/\\/g, "/").toLowerCase();
@@ -322,16 +329,22 @@ function normalizeRouteTarget(raw: string): string | undefined {
   s = s.replace(/^\$\{[^}]+\}/, "");
   s = s.replace(/^\{[^}]*\}(?=\/)/, "");
   s = s.replace(/^%[sv](?=\/)/, "");
+  // Normalize JS `${id}` -> `{id}`, C# `{obj?.Id}` -> `{Id}`, Go `%s`/`%d`/`%v` -> `{param}`, Rust `{}` -> `{param}`
+  // Run BEFORE stripping `?`/`#` so null-conditional expressions like `{opportunityMonitoring?.Id}` aren't truncated as query strings.
+  s = s.replace(/\$\{([^}]+)\}/g, (_m, expr: string) => {
+    const cleaned = expr.split(".").pop()?.replace(/[^a-zA-Z0-9_]/g, "") || "param";
+    return `{${cleaned}}`;
+  });
+  s = s.replace(/\{([^}]+)\}/g, (_m, expr: string) => {
+    if (/^[a-zA-Z0-9_]+$/.test(expr)) return `{${expr}}`;
+    const cleaned = expr.split(".").pop()?.replace(/[^a-zA-Z0-9_]/g, "") || "param";
+    return `{${cleaned}}`;
+  });
   // Strip query string and fragment
   const qIdx = s.indexOf("?");
   if (qIdx >= 0) s = s.slice(0, qIdx);
   const hIdx = s.indexOf("#");
   if (hIdx >= 0) s = s.slice(0, hIdx);
-  // Normalize JS `${id}` -> `{id}`, Go `%s`/`%d`/`%v` -> `{param}`, Rust `{}` -> `{param}`
-  s = s.replace(/\$\{([^}]+)\}/g, (_m, expr: string) => {
-    const cleaned = expr.split(".").pop()?.replace(/[^a-zA-Z0-9_]/g, "") || "param";
-    return `{${cleaned}}`;
-  });
   s = s.replace(/\{\}/g, "{param}");
   s = s.replace(/%[sdvf]/g, "{param}");
   if (!s.startsWith("/")) return undefined;
@@ -1153,6 +1166,7 @@ function extractGoSurfaces(
     }
   }
 
+  surfaces.push(...extractGoGraphqlAndCodeFirstSurfaces(content, lines, relFile, pkgRoot));
   return surfaces;
 }
 
@@ -1554,6 +1568,7 @@ function extractPythonSurfaces(absFile: string, relFile: string, pkgRoot: string
     }
   }
 
+  surfaces.push(...extractPythonGraphqlAndCodeFirstSurfaces(content, lines, relFile, pkgRoot));
   return surfaces;
 }
 
@@ -2166,8 +2181,12 @@ function extractTsJsSurfaces(
       for (const mount of paths.length ? paths : [{ path: "", lines: [] }]) {
         const routePath = mount.path ? joinPaths(mount.path, mExpr[3]!) : mExpr[3]!;
         const tsContract = extractTsHandlerContract(lines, i, method, routePath, tsDtoIndex);
-        const noSchemaInSignature =
-          tsContract.parameters.length === 0 && !tsContract.request_body && tsContract.responses.length === 0;
+        const hasSchemaInSignature =
+          Boolean(tsContract.request_body) ||
+          tsContract.responses.some(
+            (resp) => (Array.isArray(resp.fields) && resp.fields.length > 0) || Boolean(resp.schema_name),
+          );
+        const noSchemaInSignature = !hasSchemaInSignature;
         surfaces.push({
           surface_id: `route:${method}:${routePath}`,
           kind: "route",
@@ -2515,6 +2534,7 @@ function extractTsJsSurfaces(
     }
   }
 
+  surfaces.push(...extractTsJsGraphqlAndCodeFirstSurfaces(content, lines, relFile, pkgRoot));
   return surfaces;
 }
 
@@ -2690,6 +2710,7 @@ function extractRustSurfaces(absFile: string, relFile: string, pkgRoot: string, 
       });
     }
   }
+  surfaces.push(...extractRustGraphqlAndCodeFirstSurfaces(content, lines, relFile, pkgRoot));
   return surfaces;
 }
 
@@ -2798,7 +2819,7 @@ function extractJavaKotlinSurfaces(
   // merged over unambiguous repo-wide Java `static final String` constants.
   const stringConsts = new Map<string, string>(repoJavaConsts);
   for (const l of lines) {
-    const cm = l.match(/\b(?:final\s+String|(?:const\s+)?val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String)?\s*=\s*(?:[^\n]*?\?:\s*)?["']([^"'\n]+)["']/);
+    const cm = l.match(/\b(?:(?:final\s+)?String|(?:const\s+)?val|var)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::\s*String)?\s*=\s*(?:[^\n]*?\?:\s*)?["']([^"'\n]+)["']/);
     if (cm) stringConsts.set(cm[1]!, cm[2]!);
   }
 
@@ -2818,7 +2839,8 @@ function extractJavaKotlinSurfaces(
   const springMapping = /@(Get|Post|Put|Patch|Delete)Mapping(?:\(\s*(?:(?:value|path)\s*=\s*\{?\s*)?(?:["']([^"']*)["'])?)?/;
   const springReqMappingMethod = /@RequestMapping\(/;
   const springHttpExchange = /@(Get|Post|Put|Patch|Delete)Exchange(?:\(\s*(?:(?:value|url)\s*=\s*)?(?:["']([^"']*)["'])?)?/;
-  const springGraphQl = /@(QueryMapping|MutationMapping|SchemaMapping|DgsQuery|DgsMutation|DgsData|DgsSubscription)\b/;
+  const springGraphQl = /@(QueryMapping|MutationMapping|SubscriptionMapping|SchemaMapping|DgsQuery|DgsMutation|DgsData|DgsSubscription|GraphQLQuery|GraphQLMutation|GraphQLSubscription)\b/;
+  const isQuarkusGraphQlApi = /@GraphQLApi\b/.test(content);
   const springKafkaSub = /\b(?:topics|queues|destination|value)\s*=\s*(\{(?:\s*"(?:[^"\\]|\\.)*"\s*,?)+\s*\}|(?:(?:"(?:[^"\\]|\\.)*"|[\w.]+)\s*(?:\+\s*(?:"(?:[^"\\]|\\.)*"|[\w.]+)\s*)*))/;
   const springKafkaPub = /\b(?:kafkaTemplate\.send|rabbitTemplate\.convertAndSend|jmsTemplate\.convertAndSend)\(\s*([^,)]+)/i;
   const springScheduled = /@Scheduled\(/;
@@ -2905,13 +2927,23 @@ function extractJavaKotlinSurfaces(
     const line = lines[i]!;
     if (line.trim().startsWith("//")) continue;
 
-    // Core OpenFeign @RequestLine("POST /v1/quotes?foo={bar}")
-    const mRequestLine = line.match(/@RequestLine\(\s*"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+([^"\s?]+)/i);
-    if (mRequestLine) {
-      const method = mRequestLine[1]!.toUpperCase();
-      const routePath = joinPaths(classPrefix, mRequestLine[2]!);
-      emitJavaOutbound(method, routePath, i + 1, "java-feign", { client_kind: "openfeign-requestline" });
-      continue;
+    // Core OpenFeign @RequestLine("POST /v1/quotes?foo={bar}"), concatenated constants, or pathless @RequestLine("POST")
+    if (line.includes("@RequestLine")) {
+      const joined = collectMultiLineExpr(lines, i, 6, false);
+      const mArg = joined.match(/@RequestLine\s*\(\s*(?:value\s*=\s*)?([^)]+)\)/);
+      const argExpr = mArg?.[1]?.trim();
+      const resolved = argExpr ? resolveJavaStringExpr(argExpr, stringConsts) : undefined;
+      const mRequestLine =
+        (resolved ?? "").match(/^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)(?:\s+([^\s?]+))?/i) ??
+        joined.match(/@RequestLine\s*\(\s*(?:value\s*=\s*)?"(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)(?:\s+([^"\s?]+))?/i);
+      if (mRequestLine) {
+        const method = mRequestLine[1]!.toUpperCase();
+        const rawPath = mRequestLine[2];
+        const normalizedRaw = rawPath && !rawPath.startsWith("/") && !/^https?:\/\//i.test(rawPath) ? `/${rawPath}` : rawPath;
+        const routePath = normalizedRaw ? joinPaths(classPrefix, normalizedRaw) : classPrefix || undefined;
+        emitJavaOutbound(method, routePath, i + 1, "java-feign", { client_kind: "openfeign-requestline" });
+        continue;
+      }
     }
 
     let mSpring = line.match(springMapping);
@@ -3082,8 +3114,10 @@ function extractJavaKotlinSurfaces(
       continue;
     }
 
-    const mGql = line.match(springGraphQl);
+    const mGql = line.match(springGraphQl) ?? (isQuarkusGraphQlApi ? line.match(/@(Query|Mutation|Subscription)\b/) : null);
     if (mGql) {
+      const ann = mGql[1]!;
+      const annFull = collectMultiLineExpr(lines, i, 3, false);
       const nextSig = lines
         .slice(i + 1, Math.min(i + 10, lines.length))
         .filter((l) => {
@@ -3091,27 +3125,67 @@ function extractJavaKotlinSurfaces(
           return t.length > 0 && !t.startsWith("@") && !t.startsWith("//") && !t.startsWith("*");
         })
         .join(" ");
-      const fnName = nextSig.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/)?.[1] ?? mGql[1]!;
+      const explicitName =
+        annFull.match(/\b(?:name|field|value)\s*=\s*"([^"]+)"/)?.[1] ??
+        annFull.match(/@(?:Query|Mutation|Subscription|QueryMapping|MutationMapping|SubscriptionMapping)\s*\(\s*"([^"]+)"\s*\)/)?.[1];
+      const fnName = explicitName ?? nextSig.match(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/)?.[1] ?? ann;
+      const parentType = annFull.match(/\b(?:typeName|parentType)\s*=\s*"(Query|Mutation|Subscription)"/)?.[1];
+      const isSub = /Subscription/i.test(ann) || parentType === "Subscription";
+      const isMut = /Mutation/i.test(ann) || parentType === "Mutation";
+      const rootKind: "Query" | "Mutation" | "Subscription" = isSub ? "Subscription" : isMut ? "Mutation" : "Query";
+      const gqlExtractor = ann.startsWith("GraphQL")
+        ? "graphql-spqr"
+        : isQuarkusGraphQlApi && /^(?:Query|Mutation|Subscription)$/.test(ann)
+          ? "quarkus-graphql"
+          : "spring-graphql";
       const gqlContract = extractJavaActionContract(lines, i, "POST", isKotlin, javaDtoIndex);
-      surfaces.push({
-        surface_id: `route:GRAPHQL:${fnName}`,
-        kind: "route",
-        facet: "interfaces",
-        package_root: pkgRoot,
-        denominator: "source_heuristic",
-        extractor: "spring-graphql",
-        file: relFile,
-        lines: [i + 1, i + 1],
-        symbol: fnName,
-        details: {
-          method: "POST",
-          path: `/graphql#${fnName}`,
-          annotation: mGql[1]!,
-          ...(gqlContract.parameters.length > 0 ? { parameters: gqlContract.parameters } : {}),
-          ...(gqlContract.request_body ? { request_body: gqlContract.request_body } : {}),
-          ...(gqlContract.responses.length > 0 ? { responses: gqlContract.responses } : {}),
-        },
-      });
+      if (rootKind === "Subscription") {
+        surfaces.push({
+          surface_id: `subscription:gql:${fnName}`,
+          kind: "subscription",
+          facet: "messages_consumed",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: gqlExtractor,
+          file: relFile,
+          lines: [i + 1, i + 1],
+          symbol: `Subscription.${fnName}`,
+          details: {
+            channel: `Subscription.${fnName}`,
+            operation: fnName,
+            operation_type: "subscription",
+            protocol: "graphql",
+            path: `/graphql#Subscription.${fnName}`,
+            annotation: ann,
+            ...(gqlContract.parameters.length > 0 ? { parameters: gqlContract.parameters } : {}),
+          },
+        });
+      } else {
+        const method = rootKind === "Mutation" ? "GQL_MUTATION" : "GQL_QUERY";
+        const gqlPath = `/graphql#${rootKind}.${fnName}`;
+        surfaces.push({
+          surface_id: `route:${method}:${gqlPath}`,
+          kind: "route",
+          facet: "interfaces",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: gqlExtractor,
+          file: relFile,
+          lines: [i + 1, i + 1],
+          symbol: `${rootKind}.${fnName}`,
+          details: {
+            method,
+            path: gqlPath,
+            protocol: "graphql",
+            operation_type: rootKind.toLowerCase(),
+            operation: fnName,
+            annotation: ann,
+            ...(gqlContract.parameters.length > 0 ? { parameters: gqlContract.parameters } : {}),
+            ...(gqlContract.request_body ? { request_body: gqlContract.request_body } : {}),
+            ...(gqlContract.responses.length > 0 ? { responses: gqlContract.responses } : {}),
+          },
+        });
+      }
       continue;
     }
 
@@ -3729,7 +3803,8 @@ function extractCSharpSurfaces(
   const minimalApiStart = /\b([a-zA-Z_][a-zA-Z0-9_]*)\.(MapGet|MapPost|MapPut|MapPatch|MapDelete)\s*\(/i;
   const refitAttr = /\[(Get|Post|Put|Patch|Delete)\(\s*"([^"]+)"\s*\)\]/i;
   const httpClientStart = /\b([a-zA-Z_][a-zA-Z0-9_]*)\.(GetAsync|GetFromJsonAsync|GetStringAsync|GetStreamAsync|PostAsync|PostAsJsonAsync|PutAsync|PutAsJsonAsync|PatchAsync|DeleteAsync)(?:<[^()\n]+>)?\s*\(/;
-  const httpReqMsgStart = /\bnew\s+HttpRequestMessage\s*\(/;
+  const httpReqMsgStart = /\b(?:new\s+HttpRequestMessage|HttpRequestMessage\s+[a-zA-Z_][a-zA-Z0-9_]*\s*=\s*new)\s*\(/;
+  const fluentHttpMethodStart = /\.WithMethod\(\s*HttpMethod\.(Get|Post|Put|Patch|Delete|Head)\s*\)/i;
   const restRequestStart = /\bnew\s+RestRequest\s*\(/;
   const nonHttpReceiverRx = /(?:repo|repository|store|db|context|collection|container|cache|redis|blob|table|queue|cosmos|mongo|set|dao|dal|storage|bus|broker|producer|publisher|mediator|sender|servicebus|eventhub|kafka|rabbitmq)$/i;
   const httpClientReceiverRx = /(?:http|rest|web|api|client|flurl|refit)/i;
@@ -3760,7 +3835,8 @@ function extractCSharpSurfaces(
   const cosmosClientCtor = /\bnew\s+CosmosClient\(/;
 
   // Messaging: Confluent.Kafka, MassTransit, WolverineFx, Azure Service Bus, RabbitMQ, CAP, NServiceBus, Azure Functions
-  const kafkaProduce = /\.Produce(?:Async)?\(\s*(?:"([a-zA-Z0-9_.-]+)"|([A-Za-z_][A-Za-z0-9_.]*))/;
+  const kafkaProduceStart = /\.Produce(?:Batch)?(?:Async)?\s*\(/;
+  const kafkaProduce = /\.Produce(?:Batch)?(?:Async)?\s*\(\s*(?:"([a-zA-Z0-9_.-]+)"|([A-Za-z_][A-Za-z0-9_.]*))/;
   const kafkaSubscribe = /\.Subscribe\(\s*(?:"([a-zA-Z0-9_.-]+)"|([A-Za-z_][A-Za-z0-9_.]*))/;
   const eventBusAddSub = /\.AddSubscription<\s*([A-Za-z0-9_.]+)\s*,\s*([A-Za-z0-9_.]+)\s*>\s*\(/;
   // Custom Kafka consumer wrappers: MessageConsumerBase<TKey, TMsg>, DynamicMessageConsumerBase, *KafkaConsumerBase, IKafkaConsumer, IMessageConsumer
@@ -3768,29 +3844,31 @@ function extractCSharpSurfaces(
     /\bclass\s+([A-Za-z0-9_]+)\s*:[^{]*\b((?:Dynamic)?(?:Message|Kafka)ConsumerBase|I(?:Kafka|Message)Consumer)\b(?:<([^>]+)>)?/;
   const wolverineKafkaSub = /\.ListenToKafkaTopic\(\s*(?:"([a-zA-Z0-9_.-]+)"|([A-Za-z_][A-Za-z0-9_.]*))/;
   const wolverineKafkaPub = /\.ToKafkaTopic\(\s*(?:"([a-zA-Z0-9_.-]+)"|([A-Za-z_][A-Za-z0-9_.]*))/;
-  const massTransitConsumer = /:\s*[^{]*\b(?:IConsumer|IHandleMessages)<([A-Za-z0-9_.]+)>/;
+  const massTransitConsumer = /:\s*[^{]*\b(?:IConsumer|IHandleMessages|I(?:Async|Integration|Domain)?EventHandler)<([A-Za-z0-9_.]+)>/;
   const hasCSharpGraphQLClient = /\b(?:GraphQLHttpClient|IGraphQLClient|GraphQL\.Client)\b/.test(content);
   const csharpGraphQLSend = /\.Send(Query|Mutation)Async(?:<([A-Za-z0-9_.?]+)>)?\s*\(/;
   const massTransitPublish = /\.Publish(?:<([A-Za-z0-9_.]+)>)?\(\s*(?:new\s+([A-Za-z0-9_.]+)\b)?/;
   const serviceBusSender = /\.CreateSender\(\s*"([a-zA-Z0-9_.-]+)"/;
   const serviceBusSub = /(?:\.CreateProcessor|\[ServiceBusTrigger)\(\s*(?:(?:queueName|topicName)\s*:\s*)?"([a-zA-Z0-9_.:%-]+)"/;
+  const azFuncKafkaSub = /\[KafkaTrigger\(\s*(?:brokerList\s*:\s*)?"[^"]+"\s*,\s*(?:topic\s*:\s*)?"([a-zA-Z0-9_.:%-]+)"/;
   const azFuncQueueSub = /\[(?:QueueTrigger|EventHubTrigger|CosmosDBTrigger|BlobTrigger)\(\s*(?:(?:queueName|eventHubName|databaseName|blobPath)\s*:\s*)?"([a-zA-Z0-9_./:%{}-]+)"/;
   const azFuncOutTopic = /\[(?:ServiceBusOutput|EventHubOutput|QueueOutput)\(\s*(?:(?:queueOrTopicName|eventHubName|queueName)\s*:\s*)?"([a-zA-Z0-9_.:%-]+)"/;
   const azFuncEventGridOut = /\[EventGridOutput\([^)]*?(?:Connection|TopicEndpointUri)\s*=\s*"([^"]+)"/;
   const azFuncEventGridSub = /\[EventGridTrigger\b/;
+  const azEventGridClientPub = /\.(?:PublishEventsAsync|PublishEventAsync|SendEventsAsync|SendEventAsync)\s*\(/;
   const azFuncOutCosmos = /\[CosmosDBOutput\(\s*(?:databaseName\s*:\s*)?"([a-zA-Z0-9_.:%-]+)"\s*,\s*(?:containerName\s*:\s*)?"([a-zA-Z0-9_.:%-]+)"/;
 
   const resolveAzBindingName = (raw: string): { channel: string; configKey?: string } => {
     const mPct = raw.match(/^%([^%]+)%$/);
-    if (!mPct) return { channel: raw };
-    const cfgKey = mPct[1]!.trim();
+    const cfgKey = mPct ? mPct[1]!.trim() : raw.includes(":") && !/\s/.test(raw) ? raw.trim() : undefined;
+    if (!cfgKey) return { channel: raw };
     const resolved = csAppSettingsMap?.get(cfgKey.toLowerCase());
     if (resolved && !resolved.startsWith("%") && !resolved.startsWith("$")) {
       return { channel: resolved, configKey: cfgKey };
     }
     const fallback = cfgKey
       .toLowerCase()
-      .replace(/(?::(?:queuename|topicname|subscriptionname|containername|containerid|container|databasename|databaseid|database|name|connectionstring|connection))$/i, "")
+      .replace(/(?::(?:queuename|topicname|kafkatopic|topic|subscriptionname|containername|containerid|container|databasename|databaseid|database|name|connectionstring|connection))$/i, "")
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-+|-+$/g, "");
     return { channel: fallback || cfgKey.toLowerCase().replace(/[^a-z0-9]+/g, "-"), configKey: cfgKey };
@@ -4183,7 +4261,7 @@ function extractCSharpSurfaces(
                 : fn.startsWith("delete")
                   ? "DELETE"
                   : "GET";
-          const normalizedInput = resolved && !resolved.startsWith("/") && !/^https?:\/\//i.test(resolved) && /^[a-zA-Z0-9_.-]+\//.test(resolved)
+          const normalizedInput = resolved && !resolved.startsWith("/") && !/^https?:\/\//i.test(resolved) && /^[a-zA-Z0-9_.-]+(?:\/|$)/.test(resolved)
             ? `/${resolved}`
             : resolved;
           const normPath = normalizedInput ? normalizeRouteTarget(normalizedInput) : undefined;
@@ -4207,7 +4285,9 @@ function extractCSharpSurfaces(
       }
     } else if (httpReqMsgStart.test(line)) {
       const expr = collectMultiLineExpr(lines, i, 8, true);
-      const mReq = expr.match(/\bnew\s+HttpRequestMessage\s*\(\s*HttpMethod\.(Get|Post|Put|Patch|Delete|Head)\s*,\s*(new\s+Uri\s*\([^)]*\)|[^,)]+)/i);
+      const mReq = expr.match(
+        /\b(?:new\s+HttpRequestMessage|HttpRequestMessage\s+[a-zA-Z_][a-zA-Z0-9_]*\s*=\s*new)\s*\(\s*HttpMethod\.(Get|Post|Put|Patch|Delete|Head)\s*,\s*(new\s+Uri\s*\([^)]*\)|[^,)]+)/i,
+      );
       if (mReq) {
         const method = mReq[1]!.toUpperCase();
         const resolved = extractUrlFromExpr(mReq[2]!.trim(), lines, i, csConsts);
@@ -4226,6 +4306,36 @@ function extractCSharpSurfaces(
             method,
             ...(normPath ? { path: normPath } : { dynamic: true }),
             ...(host ? { host } : {}),
+          },
+        });
+      }
+    } else if (fluentHttpMethodStart.test(line)) {
+      const mMethod = line.match(fluentHttpMethodStart);
+      if (mMethod?.[1]) {
+        const method = mMethod[1].toUpperCase();
+        const chainWindow = lines.slice(Math.max(0, i - 2), Math.min(lines.length, i + 10)).join(" ");
+        const mUri = chainWindow.match(/\.With(?:Uri|Url|RequestUri|Endpoint)\(\s*(new\s+Uri\s*\([^)]*\)|[^,)]+)/i);
+        const rawUri = mUri?.[1]?.trim();
+        const resolved = rawUri ? extractUrlFromExpr(rawUri, lines, i, csConsts) : undefined;
+        const normalizedInput = resolved && !resolved.startsWith("/") && !/^https?:\/\//i.test(resolved) && /^[a-zA-Z0-9_.-]+\//.test(resolved)
+          ? `/${resolved}`
+          : resolved;
+        const normPath = normalizedInput ? normalizeRouteTarget(normalizedInput) : undefined;
+        const host = resolved ? extractUrlHost(resolved) : undefined;
+        surfaces.push({
+          surface_id: normPath ? `outbound:${method}:${normPath}@${relFile}#L${i + 1}` : `outbound:httpclient:${relFile}#L${i + 1}`,
+          kind: "outbound_call",
+          facet: "outbound_calls",
+          package_root: pkgRoot,
+          denominator: "source_heuristic",
+          extractor: "csharp-httpclient",
+          file: relFile,
+          lines: [i + 1, i + 1],
+          details: {
+            method,
+            ...(normPath ? { path: normPath } : { dynamic: true }),
+            ...(host ? { host } : {}),
+            client_kind: "fluent-http-builder",
           },
         });
       }
@@ -4317,21 +4427,24 @@ function extractCSharpSurfaces(
     }
 
     // Messaging: Kafka / WolverineFx / MassTransit / NServiceBus / Azure Service Bus / RabbitMQ / EventBus / CAP
-    const mKp = line.match(kafkaProduce);
-    if (mKp) {
-      const ch = mKp[1] ?? (mKp[2] ? (csConsts.get(mKp[2]) ?? csConsts.get(mKp[2].split(".").pop()!)) : undefined);
-      if (ch) {
-        pushUnique({
-          surface_id: `topic:${ch}`,
-          kind: "topic",
-          facet: "messages_published",
-          package_root: pkgRoot,
-          denominator: "source_heuristic",
-          extractor: "confluent-kafka",
-          file: relFile,
-          lines: [i + 1, i + 1],
-          details: { channel: ch },
-        });
+    if (kafkaProduceStart.test(line)) {
+      const kpExpr = collectMultiLineExpr(lines, i, 5, true);
+      const mKp = kpExpr.match(kafkaProduce);
+      if (mKp) {
+        const ch = mKp[1] ?? (mKp[2] ? (csConsts.get(mKp[2]) ?? csConsts.get(mKp[2].split(".").pop()!)) : undefined);
+        if (ch) {
+          pushUnique({
+            surface_id: `topic:${ch}`,
+            kind: "topic",
+            facet: "messages_published",
+            package_root: pkgRoot,
+            denominator: "source_heuristic",
+            extractor: "confluent-kafka",
+            file: relFile,
+            lines: [i + 1, i + 1],
+            details: { channel: ch },
+          });
+        }
       }
     }
     const mKs = line.match(kafkaSubscribe);
@@ -4522,9 +4635,31 @@ function extractCSharpSurfaces(
       });
     }
     const azWindow =
-      /\[(?:ServiceBusTrigger|QueueTrigger|EventHubTrigger|CosmosDBTrigger|BlobTrigger|ServiceBusOutput|EventHubOutput|QueueOutput|EventGridOutput|CosmosDBOutput)\b/.test(line)
-        ? lines.slice(i, Math.min(lines.length, i + 7)).join(" ")
+      /\[(?:KafkaTrigger|ServiceBusTrigger|QueueTrigger|EventHubTrigger|CosmosDBTrigger|BlobTrigger|ServiceBusOutput|EventHubOutput|QueueOutput|EventGridOutput|CosmosDBOutput)\b/.test(line)
+        ? lines.slice(i, Math.min(lines.length, i + 10)).join(" ")
         : line;
+
+    const mAzKafka = azWindow.match(azFuncKafkaSub);
+    if (mAzKafka) {
+      const { channel: rawResolved, configKey } = resolveAzBindingName(mAzKafka[1]!);
+      const channel = rawResolved.replace(/^(?:dev|test|qa|stg|stage|staging|prod|local)\./i, "");
+      pushUnique({
+        surface_id: `subscription:${channel}`,
+        kind: "subscription",
+        facet: "messages_consumed",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "azure-functions-kafka",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: {
+          channel,
+          ...(rawResolved !== channel ? { raw_channel: rawResolved } : {}),
+          ...(configKey ? { config_key: configKey } : {}),
+          transport: "kafka",
+        },
+      });
+    }
 
     const mSbSub = azWindow.match(serviceBusSub);
     if (mSbSub) {
@@ -4667,6 +4802,27 @@ function extractCSharpSurfaces(
       }
     }
 
+    if (azEventGridClientPub.test(line) && /EventGrid/i.test(content)) {
+      const stem = path
+        .basename(relFile, ".cs")
+        .toLowerCase()
+        .replace(/(?:repository|service|publisher|client|sender)$/i, "")
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+      const channel = stem && stem !== "eventgrid" ? `eventgrid-${stem}` : "eventgrid-events";
+      pushUnique({
+        surface_id: `topic:${channel}`,
+        kind: "topic",
+        facet: "messages_published",
+        package_root: pkgRoot,
+        denominator: "source_heuristic",
+        extractor: "azure-eventgrid",
+        file: relFile,
+        lines: [i + 1, i + 1],
+        details: { channel, transport: "eventgrid" },
+      });
+    }
+
     const mAzOutCosmos = azWindow.match(azFuncOutCosmos);
     if (mAzOutCosmos) {
       const db = resolveAzBindingName(mAzOutCosmos[1]!).channel;
@@ -4778,6 +4934,7 @@ function extractCSharpSurfaces(
     }
   }
 
+  surfaces.push(...extractCSharpGraphqlAndCodeFirstSurfaces(content, lines, relFile, pkgRoot, csDtoIndex));
   return surfaces;
 }
 
@@ -5341,17 +5498,21 @@ export function extractHeuristicSurfaces(
       const method = String(s.details?.method ?? "ANY").toUpperCase();
       const routePath = typeof s.details?.path === "string" ? s.details.path : "/";
       const tsContract = extractTsHandlerContract(fileLines, Math.max(0, lineNum - 1), method, routePath, tsDtoIndex);
-      if (tsContract.request_body || tsContract.responses.length > 0 || tsContract.parameters.length > 0) {
-        surfaces[idx] = {
-          ...s,
-          details: {
-            ...s.details,
-            ...(tsContract.parameters.length > 0 && !s.details?.parameters ? { parameters: tsContract.parameters } : {}),
-            ...(tsContract.request_body ? { request_body: tsContract.request_body } : {}),
-            ...(tsContract.responses.length > 0 ? { responses: tsContract.responses } : {}),
-          },
-        };
-      }
+      const hasSchemaInSignature =
+        Boolean(tsContract.request_body) ||
+        tsContract.responses.some(
+          (resp) => (Array.isArray(resp.fields) && resp.fields.length > 0) || Boolean(resp.schema_name),
+        );
+      surfaces[idx] = {
+        ...s,
+        details: {
+          ...s.details,
+          ...(!hasSchemaInSignature ? { no_schema_in_signature: true } : {}),
+          ...(tsContract.parameters.length > 0 && !s.details?.parameters ? { parameters: tsContract.parameters } : {}),
+          ...(tsContract.request_body ? { request_body: tsContract.request_body } : {}),
+          ...(tsContract.responses.length > 0 ? { responses: tsContract.responses } : {}),
+        },
+      };
     }
   }
 

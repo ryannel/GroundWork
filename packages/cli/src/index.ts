@@ -764,7 +764,7 @@ async function main(): Promise<void> {
         const stepGraph = buildStepGraph(space);
         const bindings = buildSpaceBindings(space, stepGraph);
         const index = buildIndex(space, { stepGraph, bindings });
-        const completeness = computeCompleteness(space, { stepGraph, bindings });
+        const completeness = computeCompleteness(space, { stepGraph, bindings, edges: index.edges });
         const ledger = buildSpaceGapLedger({ model: space, index, completeness, stepGraph, bindings });
         const orientationProblems = completeness.components.flatMap((c) => c.orientation?.problems ?? []);
         const allProblems = [...space.problems, ...index.problems, ...orientationProblems];
@@ -1415,7 +1415,7 @@ async function main(): Promise<void> {
       }
 
       if (sub === "completeness") {
-        const report = computeCompleteness(space);
+        const report = computeCompleteness(space, { edges: index.edges });
         if (asJson) {
           console.log(JSON.stringify(report, null, 2));
           return;

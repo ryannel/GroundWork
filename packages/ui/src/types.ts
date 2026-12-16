@@ -1302,6 +1302,14 @@ export interface SpacePayload {
   readonly component_code_info?: Readonly<Record<string, ComponentCodeInfoPayload>>;
   /** Optional pre-resolved display names for neighbor entities in sliced entity-detail responses. */
   readonly entity_names?: Readonly<Record<string, string>>;
+  /** Canonical owning entity target when `/api/entity-detail` was queried with a child entity ID. */
+  readonly resolved_target?: {
+    readonly entity_id: string;
+    readonly tab?: string;
+    readonly endpoint?: string;
+    readonly handler?: string;
+    readonly table?: string;
+  };
   readonly completeness: {
     readonly unclaimed_repos: readonly string[];
     readonly unclaimed_package_roots: readonly string[];

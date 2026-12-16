@@ -47,7 +47,18 @@ function mapRankOf(hit: SearchHit): number {
 
 export function isMapLocatableHit(hit: SearchHit): boolean {
   if (hit.navOptions) return false;
-  if (hit.targetNodeId.startsWith("domain:") || hit.targetNodeId.startsWith("system:") || hit.targetNodeId.startsWith("comp:") || hit.targetNodeId.startsWith("external:") || hit.targetNodeId.startsWith("store:") || hit.targetNodeId.startsWith("topic:")) {
+  if (
+    hit.targetNodeId.startsWith("domain:") ||
+    hit.targetNodeId.startsWith("system:") ||
+    hit.targetNodeId.startsWith("comp:") ||
+    hit.targetNodeId.startsWith("service:") ||
+    hit.targetNodeId.startsWith("svc:") ||
+    hit.targetNodeId.startsWith("app:") ||
+    hit.targetNodeId.startsWith("module:") ||
+    hit.targetNodeId.startsWith("external:") ||
+    hit.targetNodeId.startsWith("store:") ||
+    hit.targetNodeId.startsWith("topic:")
+  ) {
     return true;
   }
   return MAP_LOCATABLE_KINDS.has(hit.kind);
@@ -68,7 +79,7 @@ function toSearchHit(hit: IndexedSearchHit): SearchHit {
       return { ...base, targetNodeId: component, navOptions: { tab: "entrypoints", handler: hit.id } };
     case "subscription":
     case "job":
-      return { ...base, targetNodeId: component, navOptions: { tab: "entrypoints" } };
+      return { ...base, targetNodeId: component, navOptions: { tab: "entrypoints", endpoint: hit.id } };
     case "screen":
     case "screen_blueprint":
       return { ...base, targetNodeId: component, navOptions: { tab: "screens" } };

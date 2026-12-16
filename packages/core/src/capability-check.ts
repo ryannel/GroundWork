@@ -467,7 +467,7 @@ const KNOWN_WALKTHROUGH_PREFIXES = [
   "external:",
 ] as const;
 
-function collectKnownEntityIds(model: SpaceModel, capability?: LoadedCapabilitySnapshot): Set<string> {
+function collectWorkspaceEntityIds(model: SpaceModel): Set<string> {
   const ids = new Set<string>();
   for (const sys of model.systems) {
     ids.add(sys.id);
@@ -479,9 +479,37 @@ function collectKnownEntityIds(model: SpaceModel, capability?: LoadedCapabilityS
     for (const t of sys.topics) ids.add(t.id);
   }
   for (const ext of model.externals) ids.add(ext.id);
-  for (const comp of capability?.topology?.components ?? []) ids.add(comp.target);
-  for (const st of capability?.data?.at_rest ?? []) ids.add(st.store);
-  for (const c of capability?.data?.caches_and_ephemeral ?? []) ids.add(c.where);
+  return ids;
+}
+
+function collectAddedCapabilityEntityIds(
+  model: SpaceModel,
+  capability?: LoadedCapabilitySnapshot,
+): Set<string> {
+  const ids = new Set<string>();
+  const addFromSnapshot = (snap?: LoadedCapabilitySnapshot) => {
+    for (const comp of snap?.topology?.components ?? []) {
+      if (comp.change_kind === "added") ids.add(comp.target);
+    }
+    for (const scr of snap?.design?.screens ?? []) {
+      if (!scr.change_kind || scr.change_kind === "added") ids.add(scr.screen);
+    }
+    for (const st of snap?.data?.at_rest ?? []) {
+      if (st.change_kind === "added") ids.add(st.store);
+    }
+    for (const c of snap?.data?.caches_and_ephemeral ?? []) {
+      if (c.change_kind === "added") ids.add(c.where);
+    }
+  };
+  addFromSnapshot(capability);
+  const initId = capability?.manifest.initiative;
+  if (initId) {
+    for (const sibling of model.capabilities) {
+      if (sibling.id !== capability.id && sibling.manifest.initiative === initId) {
+        addFromSnapshot(sibling);
+      }
+    }
+  }
   return ids;
 }
 
@@ -765,8 +793,11 @@ export function evaluateCapability(
     });
   });
 
-  // Walkthroughs: truncation, raw IDs, and unknown bare actor/target IDs
-  const knownEntityIds = collectKnownEntityIds(model, capability);
+  // Walkthroughs: truncation, raw IDs, and unknown bare/prefixed participant IDs
+  const hasModeledSpace = model.systems.length > 0;
+  const workspaceEntityIds = collectWorkspaceEntityIds(model);
+  const addedEntityIds = collectAddedCapabilityEntityIds(model, capability);
+  const knownEntityIds = new Set<string>([...workspaceEntityIds, ...addedEntityIds]);
   for (const wt of allWalkthroughs) {
     checkPlainEnglishString(warnings, wt.title, {
       entityId: wt.id,
@@ -809,6 +840,7 @@ export function evaluateCapability(
         if (!p.id) continue;
         const val = p.id.trim();
         if (!val) continue;
+        if (val.startsWith("actor:")) continue;
         const hasKnownPrefix = KNOWN_WALKTHROUGH_PREFIXES.some((prefix) => val.startsWith(prefix));
         if (!hasKnownPrefix && !knownEntityIds.has(val)) {
           warnings.push({
@@ -817,13 +849,32 @@ export function evaluateCapability(
             entity_id: wt.id,
             message: `${stepTag}.${p.role} uses bare identifier "${val}" which does not start with actor:/screen:/service:/app:/module:/store:/cache:/topic:/external: and does not match any modeled entity. Prefix human actors with "actor:" so they are not rendered as added services.`,
           });
+        } else if (hasModeledSpace && hasKnownPrefix && !knownEntityIds.has(val)) {
+          warnings.push({
+            severity: "warning",
+            code: "unknown_walkthrough_participant",
+            entity_id: wt.id,
+            message: `${stepTag}.${p.role} references "${val}", which does not match any modeled workspace entity and is not declared with change_kind: added in this capability.`,
+          });
         }
       }
     }
   }
 
-  // Topology: missing plain-English change summaries + raw IDs / truncation
+  // Topology: target existence for modified/unchanged + missing plain-English change summaries + raw IDs / truncation
   for (const comp of capability.topology?.components ?? []) {
+    if (
+      hasModeledSpace &&
+      (comp.change_kind === "modified" || comp.change_kind === "unchanged") &&
+      !knownEntityIds.has(comp.target)
+    ) {
+      errors.push({
+        severity: "error",
+        code: "modified_target_not_found",
+        entity_id: comp.target,
+        message: `Topology component '${comp.target}' is marked '${comp.change_kind}' but does not exist in the workspace model. Use an existing modeled entity ID, scan/model the missing service, or mark it 'added' if this capability introduces it.`,
+      });
+    }
     const isChanged = comp.change_kind === "added" || comp.change_kind === "modified";
     if (isChanged && !comp.summary?.trim() && !comp.role_summary?.trim()) {
       warnings.push({

@@ -48,7 +48,10 @@ export function normalizeTemplateText(raw: string): string {
 }
 
 export function extractHttpPathFromLiteral(raw: string): { method?: string; path: string; host?: string } | null {
-  const s = normalizeTemplateText(raw.trim().replace(/^["'`]|["'`]$/g, ""));
+  const unquoted = raw.trim().replace(/^["'`]|["'`]$/g, "");
+  // Strip trailing glued query-string template expressions like `/cars${query}` or `/cars${queryString}`
+  const withoutTrailingQuery = unquoted.replace(/(?<!\/)\$\{\s*[^}]*(?:query|search|qs|queryparams|querystring)\s*\}\s*$/i, "");
+  const s = normalizeTemplateText(withoutTrailingQuery);
   if (!s) return null;
   if (/^https?:\/\//i.test(s)) {
     try {

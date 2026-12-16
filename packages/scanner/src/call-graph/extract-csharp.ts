@@ -74,12 +74,12 @@ function parseCSharpStringArg(raw: string): string | null {
 }
 
 const CS_BUS_RECEIVER_RX =
-  /(?:^|_)(?:bus|servicebus|eventbus|messagebus|eventhub|kafka|rabbitmq|producer|publisher|broker|sender|queue|topic)(?:$|_|\b)|(?:ServiceBus|EventHub|Kafka|RabbitMq|Producer|Publisher|MessageBroker|MessageSender|IBus|IMessageSession)/i;
+  /(?:^|_)(?:bus|servicebus|eventbus|messagebus|eventhub|eventgrid|kafka|rabbitmq|producer|publisher|broker|sender|queue|topic)(?:$|_|\b)|(?:ServiceBus|EventHub|EventGrid|Kafka|RabbitMq|Producer|Publisher|MessageBroker|MessageSender|IBus|IMessageSession)/i;
 const CS_MEDIATOR_RECEIVER_RX = /(?:^|_)(?:mediator|mediatr)(?:$|_|\b)|(?:IMediator|ISender)/i;
 const CS_DATA_RECEIVER_RX =
   /(?:cache|redis|repo|repository|store|db|database|context|cosmos|mongo|table|collection|blob|storage|secret|keyvault)/i;
 const CS_NON_HTTP_CLIENT_RX =
-  /(?:servicebus|eventhub|kafka|rabbitmq|redis|blob|queue|table|cosmos|mongo|sql|secret|keyvault|storage|cache|repo|repository|store|db|graph)/i;
+  /(?:servicebus|eventhub|eventgrid|kafka|rabbitmq|redis|blob|queue|table|cosmos|mongo|sql|secret|keyvault|storage|cache|repo|repository|store|db|graph)/i;
 const CS_HTTP_CLIENT_RX = /(?:http|rest|api|web|graphql|flurl|refit|client)/i;
 
 function getCsReceiverAndType(callee: string, receiverTypes?: Record<string, string>): { receiver: string; typeName: string } {
@@ -95,6 +95,10 @@ function isCsHttpCall(callee: string, receiverTypes?: Record<string, string>, ar
   const clean = callee.replace(/\s+/g, "");
   if (/(?:^|\.)(?:GetFromJsonAsync|GetStringAsync|PostAsJsonAsync|PutAsJsonAsync)$/i.test(clean)) {
     return true;
+  }
+  if (/(?:^|\.)ExecuteRequest(?:Async)?$/i.test(clean)) {
+    const { receiver, typeName } = getCsReceiverAndType(clean, receiverTypes);
+    return /http|requestbuilder/i.test(`${clean} ${receiver} ${typeName}`);
   }
   if (!/(?:^|\.)(?:GetAsync|PostAsync|PutAsync|PatchAsync|DeleteAsync|SendAsync)$/i.test(clean)) {
     return false;
@@ -112,7 +116,11 @@ function isCsHttpCall(callee: string, receiverTypes?: Record<string, string>, ar
 
 function isCsPublishCall(callee: string, receiverTypes?: Record<string, string>): boolean {
   const clean = callee.replace(/\s+/g, "");
-  if (/(?:^|\.)(?:PublishAsync|Publish|SendMessageAsync|ProduceAsync|EnqueueAsync)$/i.test(clean)) {
+  if (
+    /(?:^|\.)(?:PublishAsync|Publish|PublishEventsAsync|PublishEventAsync|SendEventsAsync|SendEventAsync|SendMessageAsync|SendMessagesAsync|SendMessageBatchAsync|SendMessageBatch|ProduceAsync|ProduceBatchAsync|ProduceBatch|EnqueueAsync)$/i.test(
+      clean,
+    )
+  ) {
     return true;
   }
   if (/(?:^|\.)SendAsync$/i.test(clean)) {
@@ -791,10 +799,13 @@ function extractCSharpFromTree(
       }
 
       if (t === "throw_statement") {
+        const trimmedThrow = child.text.trim();
+        // Skip bare C# re-throws (`throw;`) inside catch blocks to avoid noisy "Throw throw" steps.
+        if (/^throw\s*;?$/.test(trimmedThrow)) continue;
         out.push({
           kind: "throw",
           line: lineNum,
-          condition: child.text.replace(/^throw\s+/, "").replace(/;$/, "").slice(0, 120),
+          condition: trimmedThrow.replace(/^throw\s+/, "").replace(/;$/, "").slice(0, 120),
         });
         continue;
       }

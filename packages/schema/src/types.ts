@@ -285,6 +285,7 @@ export interface CallGraphEdge {
   readonly file: string;
   readonly line: number;
   readonly arg_literals?: readonly (string | null)[];
+  readonly method_hint?: string;
   readonly resolved_via?: "direct" | "import" | "member" | "di_interface";
 }
 

@@ -408,7 +408,7 @@ describe("capability revision CLI & server API", () => {
     expect(parsed.capability_revisions.find((r) => r.revision_id === "broken-rev")?.passed).toBe(false);
   });
 
-  it("serves lightweight revisions + github in /api/space, lazy /api/capability-revision, and rev-scoped /api/prototype + /api/capability-asset", async () => {
+  it("serves lightweight revisions + github in /api/capabilities, lazy /api/capability-revision, and rev-scoped /api/prototype + /api/capability-asset", async () => {
     const { root, wsDir } = makeRevisionFixture();
 
     // Propose a revision and modify its HTML prototype + brief
@@ -480,6 +480,22 @@ describe("capability revision CLI & server API", () => {
     });
     const addr = server.address();
     const port = typeof addr === "object" && addr ? addr.port : 0;
+
+    // 1b. GET /api/capabilities returns lightweight capabilities payload without heavy evidence
+    const capsApi = await fetchJson(port, `/api/capabilities?workspace=workspace:acme`);
+    expect(capsApi.status).toBe(200);
+    const capsData = capsApi.body as {
+      github?: { repo?: string; issues_url?: string; ui_url?: string };
+      capabilities: Array<{ slug: string; revisions: Array<{ id: string }> }>;
+      initiatives: Array<{ capability_summaries: Array<{ in_review_count: number }> }>;
+      evidence: Record<string, unknown>;
+      component_code_info: Record<string, unknown>;
+    };
+    expect(capsData.github?.repo).toBe("acme/groundwork-ws");
+    expect(capsData.capabilities.find((c) => c.slug === "checkout")?.revisions[0]?.id).toBe("rev-ui");
+    expect(capsData.initiatives[0]?.capability_summaries[0]?.in_review_count).toBe(1);
+    expect(Object.keys(capsData.evidence)).toHaveLength(0);
+    expect(Object.keys(capsData.component_code_info)).toHaveLength(0);
 
     // 2. GET /api/capability-revision
     const revApi = await fetchJson(

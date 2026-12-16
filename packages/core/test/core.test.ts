@@ -1346,4 +1346,205 @@ describe("packages/core", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("prevents inverted scanned publish edges on subscribed channels and warns when an operational triage rule suppresses a newly mapped target", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-stale-triage-and-sub-"));
+    try {
+      fs.mkdirSync(path.join(tmpDir, "systems/checkout/components/checkout-api"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "systems/cle/components/cle-api"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "systems/vcep/components/inbound-fn"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "systems/vcep/topics"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "evidence/checkout-api"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "evidence/inbound-fn"), { recursive: true });
+
+      fs.writeFileSync(
+        path.join(tmpDir, "workspace.yaml"),
+        `schema_version: 1\nid: test\nname: Test\nrepos:\n  checkout-api:\n    path: ./checkout-api\n  inbound-fn:\n    path: ./inbound-fn\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/checkout/system.yaml"),
+        `id: checkout\nname: Checkout\npurpose: Checkout\nhomes:\n  checkout-api:\n    repo: checkout-api\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/checkout/components/checkout-api/component.yaml"),
+        `id: checkout-api\nname: Checkout API\nkind: service\ndepth: full\nhome: checkout-api\ndoes: Calls CLE reservations.\ntriage:\n  - surface: "outbound:PUT:/reservations/{}"\n    disposition: operational\n    reason: CLE was not onboarded yet.\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/cle/system.yaml"),
+        `id: cle\nname: CLE\npurpose: Stock car reservations\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/cle/components/cle-api/component.yaml"),
+        `id: cle-api\nname: CLE API\nkind: service\ndepth: contract-only\ndoes: Manages reservations.\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/cle/components/cle-api/contracts.yaml"),
+        `interfaces:\n  - id: rest-v1\n    kind: rest\n    entries:\n      - id: reserve\n        method: PUT\n        path: /reservations/{id}\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/vcep/system.yaml"),
+        `id: vcep\nname: VCEP\npurpose: CRM integration\nhomes:\n  inbound-fn:\n    repo: inbound-fn\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/vcep/components/inbound-fn/component.yaml"),
+        `id: inbound-fn\nname: Inbound Fn\nkind: service\ndepth: module-boundary\nhome: inbound-fn\ndoes: Consumes FAE topic.\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/vcep/topics/fae-external.yaml"),
+        `id: fae-external\nname: FAE External\ntransport: kafka\n`,
+      );
+
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/checkout-api/repository.json"),
+        JSON.stringify({ schema_version: 1, repo_name: "checkout-api", scanned_at: "2026-01-01T00:00:00Z", package_roots: [] }),
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/checkout-api/inventory.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "checkout-api",
+          scanned_at: "2026-01-01T00:00:00Z",
+          surfaces: [
+            {
+              surface_id: "outbound:PUT:/reservations/{}",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "source_heuristic",
+              extractor: "ts-fetch",
+              package_root: ".",
+              file: "src/cle.ts",
+              details: { method: "PUT", path: "/reservations/{id}" },
+            },
+          ],
+          cross_checks: [],
+          summary: { total_surfaces: 1, by_kind: { outbound_call: 1 }, by_denominator: { declarative_spec: 0, source_heuristic: 1, infra_manifest: 0 }, by_package: { ".": 1 } },
+        }),
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/inbound-fn/repository.json"),
+        JSON.stringify({ schema_version: 1, repo_name: "inbound-fn", scanned_at: "2026-01-01T00:00:00Z", package_roots: [] }),
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/inbound-fn/inventory.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "inbound-fn",
+          scanned_at: "2026-01-01T00:00:00Z",
+          surfaces: [
+            {
+              surface_id: "subscription:fae-external",
+              kind: "subscription",
+              facet: "messages_consumed",
+              denominator: "source_heuristic",
+              extractor: "azure-functions-kafka",
+              package_root: ".",
+              file: "Trigger.cs",
+              details: { channel: "fae-external" },
+            },
+            {
+              surface_id: "topic:fae-external",
+              kind: "topic",
+              facet: "messages_published",
+              denominator: "declarative_spec",
+              extractor: "dotnet-appsettings-kafka",
+              package_root: ".",
+              file: "appsettings.prod.json",
+              details: { channel: "fae-external" },
+            },
+          ],
+          cross_checks: [],
+          summary: { total_surfaces: 2, by_kind: { subscription: 1, topic: 1 }, by_denominator: { declarative_spec: 1, source_heuristic: 1, infra_manifest: 0 }, by_package: { ".": 2 } },
+        }),
+      );
+
+      const idx = buildIndex(loadSpace(tmpDir));
+      // 1. Stale operational triage rule matching mapped service:cle-api emits warning (not error)
+      expect(
+        idx.problems.some(
+          (p) =>
+            p.severity === "warning" &&
+            p.code === "stale_triage_matches_mapped_target" &&
+            p.entity_id === "service:checkout-api" &&
+            p.message.includes("service:cle-api"),
+        ),
+      ).toBe(true);
+      expect(idx.problems.filter((p) => p.severity === "error")).toHaveLength(0);
+
+      // 2. Ambiguous dotnet-appsettings-kafka topic does NOT invert subscribed channel into a publish edge
+      expect(idx.edges.some((e) => e.kind === "consume" && e.from === "topic:fae-external" && e.to === "service:inbound-fn")).toBe(true);
+      expect(idx.edges.some((e) => e.kind === "publish" && e.from === "service:inbound-fn" && e.to === "topic:fae-external")).toBe(false);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("matches APIM/gateway-rewritten versioned outbound routes against modeled controller call steps", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "gw-apim-version-tail-"));
+    try {
+      fs.mkdirSync(path.join(tmpDir, "systems/vcep/components/interest-outbound/handlers"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "systems/vcep/components/interest-api/handlers"), { recursive: true });
+      fs.mkdirSync(path.join(tmpDir, "evidence/interest-outbound"), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmpDir, "workspace.yaml"),
+        `schema_version: 1\nid: workspace:test-apim\nname: Test APIM\nrepos:\n  interest-outbound: { path: "." }\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/vcep/system.yaml"),
+        `id: vcep\nname: VCEP\npurpose: VCEP\nmapped: true\nhomes:\n  out: { repo: interest-outbound }\n  api: { repo: interest-outbound }\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/vcep/components/interest-api/component.yaml"),
+        `id: interest-api\nname: Interest API\nkind: service\nhome: api\ndepth: contract-only\ndoes: Interest API\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/vcep/components/interest-api/contracts.yaml"),
+        `interfaces:\n  - id: http\n    kind: rest\n    known_from: implementation\n    entries:\n      - { id: put-monitoring, method: PUT, path: "/api/interest/v{version:apiVersion}/opportunities/{externalOpportunityId}/monitoring" }\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/vcep/components/interest-outbound/component.yaml"),
+        `id: interest-outbound\nname: Interest Outbound\nkind: service\nhome: out\ndepth: full\ndoes: Interest Outbound\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/vcep/components/interest-outbound/contracts.yaml"),
+        `interfaces:\n  - id: http\n    kind: rest\n    known_from: implementation\n    entries:\n      - { id: sync, method: POST, path: /sync }\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "systems/vcep/components/interest-outbound/handlers/sync.yaml"),
+        `handlers:\n  - id: sync\n    on: endpoint:interest-outbound/sync\n    summary: Syncs monitoring\n    steps:\n      - { id: call-api, say: Update monitoring, call: endpoint:interest-api/put-monitoring }\n`,
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/interest-outbound/repository.json"),
+        JSON.stringify({ schema_version: 1, repo_name: "interest-outbound", scanned_at: "2026-01-01T00:00:00Z", package_roots: [] }),
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, "evidence/interest-outbound/inventory.json"),
+        JSON.stringify({
+          schema_version: 1,
+          repo_name: "interest-outbound",
+          scanned_at: "2026-01-01T00:00:00Z",
+          surfaces: [
+            {
+              surface_id: "outbound:PUT:/vcep/interest/v2/opportunities/{Id}/monitoring@Client.cs#L10",
+              kind: "outbound_call",
+              facet: "outbound_calls",
+              denominator: "source_heuristic",
+              extractor: "csharp-http",
+              package_root: ".",
+              file: "Client.cs",
+              lines: [10, 10],
+              details: { method: "PUT", path: "/vcep/interest/v2/opportunities/{Id}/monitoring" },
+            },
+          ],
+          cross_checks: [],
+          summary: { total_surfaces: 1, by_kind: { outbound_call: 1 }, by_denominator: { declarative_spec: 0, source_heuristic: 1, infra_manifest: 0 }, by_package: { ".": 1 } },
+        }),
+      );
+
+      const idx = buildIndex(loadSpace(tmpDir));
+      expect(idx.problems.filter((p) => p.severity === "error")).toEqual([]);
+      expect(idx.edges.some((e) => e.from === "service:interest-outbound" && e.to === "service:interest-api")).toBe(true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

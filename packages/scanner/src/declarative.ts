@@ -783,6 +783,21 @@ function extractDotNetAppSettingsSurfaces(
     if (!node || typeof node !== "object" || Array.isArray(node)) return;
     const obj = node as Record<string, unknown>;
     if (obj.Enabled === false) return;
+    // Detect consumer/producer role from sibling keys in the same section object
+    // (e.g. { "ConsumerGroup": "app1922-cg-1", "KafkaTopic": "app5981.fae-external" }).
+    let effectiveRole = role;
+    if (effectiveRole === "unknown") {
+      const keys = Object.keys(obj);
+      const hasConsumerSibling = keys.some((key) =>
+        /^(?:consumergroup|consumergroupid|groupid|subscriptionname|subscription|consumername|subscribername|listenergroup)$/i.test(key),
+      );
+      const hasProducerSibling = keys.some((key) =>
+        /^(?:producername|acks|batchsize|lingerms|compressiontype)$/i.test(key),
+      );
+      if (hasConsumerSibling && !hasProducerSibling) {
+        effectiveRole = "consumer";
+      }
+    }
     for (const [k, v] of Object.entries(obj)) {
       const lk = k.toLowerCase();
       if (typeof v === "string" && v.trim().length > 0) {
@@ -790,7 +805,7 @@ function extractDotNetAppSettingsSurfaces(
           (/(?:topic|topicname|queuename|queue|destination|channel)$/i.test(k) || /topicname/i.test(k)) &&
           !/connection|endpoint|namespace|url|uri|key|secret|prefix|suffix/i.test(k)
         ) {
-          if (role === "consumer") emitSub(v, extractor, parentKey);
+          if (effectiveRole === "consumer") emitSub(v, extractor, parentKey);
           else emitTopic(v, extractor);
         }
       } else if (v && typeof v === "object" && !Array.isArray(v)) {
@@ -799,7 +814,7 @@ function extractDotNetAppSettingsSurfaces(
             ? "consumer"
             : lk.includes("producer") || lk.includes("publish") || lk.includes("sender")
               ? "producer"
-              : role;
+              : effectiveRole;
         walkBrokerSection(v, nextRole, k, extractor);
       }
     }
@@ -897,8 +912,63 @@ function extractDotNetAppSettingsSurfaces(
       }
     } else if (lk.includes("mongo")) {
       const db = obj.DatabaseName ?? obj.Database ?? obj.CollectionName;
-      const tbl = typeof db === "string" && db.trim() ? db.trim() : "mongodb";
-      const surfaceId = `table:${tbl}`;
+      const dbName = typeof db === "string" && db.trim() ? db.trim() : "mongodb";
+      const collectionEntries: Array<{ key: string; name: string }> = [];
+      for (const [ck, cv] of Object.entries(obj)) {
+        if (typeof cv !== "string" || !cv.trim()) continue;
+        if (/collection/i.test(ck) && !/connection|url|uri|host|endpoint|secret|key/i.test(ck)) {
+          const val = cv.trim();
+          if (val && !/^\$\{|^@|^\{\{/.test(val)) {
+            collectionEntries.push({ key: ck, name: val });
+          }
+        }
+      }
+      if (collectionEntries.length > 0) {
+        for (const col of collectionEntries) {
+          const surfaceId = `table:${col.name}`;
+          if (!seen.has(surfaceId)) {
+            seen.add(surfaceId);
+            surfaces.push({
+              surface_id: surfaceId,
+              kind: "table",
+              facet: "stores",
+              package_root: pkgRoot,
+              denominator: "declarative_spec",
+              extractor: "dotnet-appsettings-store",
+              file: relFile,
+              symbol: `${sectionKey}.${col.key}`,
+              details: {
+                table: col.name,
+                store_kind: "mongodb",
+                ...(dbName !== "mongodb" && dbName !== col.name ? { database: dbName } : {}),
+              },
+            });
+          }
+        }
+      } else {
+        const surfaceId = `table:${dbName}`;
+        if (!seen.has(surfaceId)) {
+          seen.add(surfaceId);
+          surfaces.push({
+            surface_id: surfaceId,
+            kind: "table",
+            facet: "stores",
+            package_root: pkgRoot,
+            denominator: "declarative_spec",
+            extractor: "dotnet-appsettings-store",
+            file: relFile,
+            symbol: sectionKey,
+            details: { table: dbName, store_kind: "mongodb" },
+          });
+        }
+      }
+    } else if (lk.includes("elasticsearch") || lk.includes("opensearch")) {
+      const storeKind = lk.includes("opensearch") ? "opensearch" : "elasticsearch";
+      const rawIndex = obj.IndexName ?? obj.DefaultIndex ?? obj.Index ?? obj.AliasName;
+      const idxName = typeof rawIndex === "string" && rawIndex.trim() && !/^\$\{|^@/.test(rawIndex.trim())
+        ? rawIndex.trim()
+        : storeKind;
+      const surfaceId = `table:${idxName}`;
       if (!seen.has(surfaceId)) {
         seen.add(surfaceId);
         surfaces.push({
@@ -910,8 +980,28 @@ function extractDotNetAppSettingsSurfaces(
           extractor: "dotnet-appsettings-store",
           file: relFile,
           symbol: sectionKey,
-          details: { table: tbl, store_kind: "mongodb" },
+          details: { table: idxName, store_kind: storeKind },
         });
+      }
+    } else if (lk.includes("tablestorage") || lk.includes("storagetable")) {
+      const rawTbl = obj.TableName ?? obj.Table;
+      if (typeof rawTbl === "string" && rawTbl.trim() && !/^\$\{|^@/.test(rawTbl.trim())) {
+        const tbl = rawTbl.trim();
+        const surfaceId = `table:${tbl}`;
+        if (!seen.has(surfaceId)) {
+          seen.add(surfaceId);
+          surfaces.push({
+            surface_id: surfaceId,
+            kind: "table",
+            facet: "stores",
+            package_root: pkgRoot,
+            denominator: "declarative_spec",
+            extractor: "dotnet-appsettings-store",
+            file: relFile,
+            symbol: sectionKey,
+            details: { table: tbl, store_kind: "azure-table" },
+          });
+        }
       }
     } else if (lk === "connectionstrings") {
       for (const [connKey, connVal] of Object.entries(obj)) {
@@ -958,6 +1048,47 @@ function extractDotNetAppSettingsSurfaces(
       continue;
     }
     const obj = sectionVal as Record<string, unknown>;
+    const rawGrpc = obj.GrpcEndpoint ?? obj.GrpcUrl ?? obj.GrpcAddress;
+    if (typeof rawGrpc === "string") {
+      const trimmedGrpc = rawGrpc.trim();
+      if (
+        trimmedGrpc &&
+        !/^(?:@|\$\{|\{\{)/.test(trimmedGrpc) &&
+        !/github\.com|slack\.com|localhost|127\.0\.0\.1|login\.microsoftonline\.com/i.test(trimmedGrpc)
+      ) {
+        const normalized = /^https?:\/\//i.test(trimmedGrpc) ? trimmedGrpc : `https://${trimmedGrpc}`;
+        try {
+          const parsed = new URL(normalized);
+          if (parsed.hostname && parsed.hostname.includes(".")) {
+            const surfaceId = `outbound:gRPC:${parsed.host}`;
+            if (!seen.has(surfaceId)) {
+              seen.add(surfaceId);
+              surfaces.push({
+                surface_id: surfaceId,
+                kind: "outbound_call",
+                facet: "outbound_calls",
+                package_root: pkgRoot,
+                denominator: "declarative_spec",
+                extractor: "dotnet-appsettings-http-client",
+                file: relFile,
+                symbol: sectionKey,
+                details: {
+                  method: "gRPC",
+                  protocol: "grpc",
+                  path: "/",
+                  url: trimmedGrpc,
+                  host: parsed.host,
+                  section: sectionKey,
+                  client_kind: "appsettings-grpc-client",
+                },
+              });
+            }
+          }
+        } catch {
+          // ignore invalid gRPC endpoint
+        }
+      }
+    }
     const rawUrl = obj.BaseUrl ?? obj.BaseURL ?? obj.ServiceUrl ?? obj.ApiUrl ?? obj.Url ?? obj.Endpoint ?? obj.OAuth2Url ?? obj.TokenUrl;
     if (typeof rawUrl !== "string") continue;
     const trimmed = rawUrl.trim();

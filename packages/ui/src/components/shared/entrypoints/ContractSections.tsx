@@ -1,6 +1,7 @@
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { ApiFieldSpec, ApiParamSpec, RichEndpointSpec } from "../ApiReferenceView";
+import { buildGraphqlOperationSnippet, type ApiFieldSpec, type ApiParamSpec, type RichEndpointSpec } from "../ApiReferenceView";
+import { unwrapGraphqlTypeName } from "../graphqlSchemaModel";
 import type { EntrypointItem } from "./model";
 
 type DisplayField = ApiFieldSpec | ApiParamSpec;
@@ -66,13 +67,25 @@ function diffMeta(kind?: "added" | "modified" | "removed"): {
   return null;
 }
 
-function FieldRows({ fields }: { fields: readonly DisplayField[] }) {
+function FieldRows({
+  fields,
+  knownGraphqlTypes,
+  onSelectGraphqlType,
+}: {
+  fields: readonly DisplayField[];
+  knownGraphqlTypes?: ReadonlySet<string>;
+  onSelectGraphqlType?: (typeName: string) => void;
+}) {
   return (
     <div style={{ display: "flex", flexDirection: "column" }}>
       {fields.map((f, idx) => {
         const diffKind = "diffKind" in f ? f.diffKind : undefined;
         const dm = diffMeta(diffKind);
         const isRemoved = diffKind === "removed";
+        const formattedType = formatFieldType(f.type);
+        const baseGqlType = unwrapGraphqlTypeName(formattedType);
+        const clickableType =
+          Boolean(onSelectGraphqlType && knownGraphqlTypes && baseGqlType && knownGraphqlTypes.has(baseGqlType));
         return (
           <div
             key={`${f.name}-${idx}`}
@@ -101,18 +114,39 @@ function FieldRows({ fields }: { fields: readonly DisplayField[] }) {
               >
                 {f.name}
               </span>
-              <span
-                className="mono"
-                style={{
-                  fontSize: 10.5,
-                  padding: "1px 6px",
-                  borderRadius: 4,
-                  background: "var(--surface-muted)",
-                  color: "var(--text-muted)",
-                }}
-              >
-                {formatFieldType(f.type)}
-              </span>
+              {clickableType ? (
+                <button
+                  type="button"
+                  className="mono"
+                  onClick={() => onSelectGraphqlType!(baseGqlType)}
+                  title={`Inspect GraphQL type ${baseGqlType}`}
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 600,
+                    padding: "1px 6px",
+                    borderRadius: 4,
+                    border: "1px solid color-mix(in oklab, var(--accent) 30%, transparent)",
+                    background: "var(--accent-soft)",
+                    color: "var(--accent)",
+                    cursor: "pointer",
+                  }}
+                >
+                  {formattedType}
+                </button>
+              ) : (
+                <span
+                  className="mono"
+                  style={{
+                    fontSize: 10.5,
+                    padding: "1px 6px",
+                    borderRadius: 4,
+                    background: "var(--surface-muted)",
+                    color: "var(--text-muted)",
+                  }}
+                >
+                  {formattedType}
+                </span>
+              )}
               {f.required && !isRemoved && (
                 <span style={{ fontSize: 10, fontWeight: 700, color: "var(--rose)", textTransform: "uppercase", letterSpacing: "0.03em" }}>
                   required
@@ -138,33 +172,48 @@ function FieldRows({ fields }: { fields: readonly DisplayField[] }) {
  * Contract-first Request card (open by default, collapsible) showing Path/Query/Header parameters
  * and Request Body schema fields with type, required badge, and schema label.
  */
-export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
+export function RequestSignatureCard({
+  ep,
+  knownGraphqlTypes,
+  onSelectGraphqlType,
+}: {
+  ep: RichEndpointSpec;
+  knownGraphqlTypes?: ReadonlySet<string>;
+  onSelectGraphqlType?: (typeName: string) => void;
+}) {
   const reqDiffCount = (ep.requestBody?.fields ?? []).filter((f) => Boolean(f.diffKind)).length;
   const hasRequestDiff = reqDiffCount > 0;
   const [expanded, setExpanded] = useState(true);
+  const [copiedGql, setCopiedGql] = useState(false);
 
   useEffect(() => {
     setExpanded(true);
+    setCopiedGql(false);
   }, [ep.id]);
 
   const params = ep.parameters ?? [];
+  const argParams = params.filter((p) => p.in === "argument");
   const pathParams = params.filter((p) => p.in === "path");
   const queryParams = params.filter((p) => p.in === "query");
   const headerParams = params.filter((p) => p.in === "header" || p.in === "cookie");
 
-  const paramCount = pathParams.length + queryParams.length + headerParams.length;
+  const gqlSnippet = buildGraphqlOperationSnippet(ep);
+  const isGraphqlOp = Boolean(ep.graphql?.operation && ep.graphql.operationType !== "endpoint");
+
+  const paramCount = argParams.length + pathParams.length + queryParams.length + headerParams.length;
   const bodyFieldCount = ep.requestBody?.fields.length ?? 0;
-  const hasDetails = paramCount > 0 || Boolean(ep.requestBody);
+  const hasDetails = paramCount > 0 || Boolean(ep.requestBody) || Boolean(gqlSnippet);
 
   if (!hasDetails) return null;
 
   const summaryParts: string[] = [];
+  if (argParams.length > 0) summaryParts.push(`${argParams.length} ${argParams.length === 1 ? "arg" : "args"}`);
   if (pathParams.length > 0) summaryParts.push(`${pathParams.length} path`);
   if (queryParams.length > 0) summaryParts.push(`${queryParams.length} query`);
   if (headerParams.length > 0) summaryParts.push(`${headerParams.length} header`);
   const reqSchemaLabel = meaningfulSchemaLabel(ep.requestBody?.schemaId);
   if (ep.requestBody) {
-    const fieldLabel = bodyFieldCount > 0 ? `${bodyFieldCount} ${bodyFieldCount === 1 ? "field" : "fields"}` : "body";
+    const fieldLabel = bodyFieldCount > 0 ? `${bodyFieldCount} ${bodyFieldCount === 1 ? "field" : "fields"}` : isGraphqlOp ? "input" : "body";
     summaryParts.push(fieldLabel);
   }
 
@@ -179,7 +228,7 @@ export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", minWidth: 0 }}>
           {expanded ? <ChevronDown size={14} color="var(--text-faint)" /> : <ChevronRight size={14} color="var(--text-faint)" />}
           <span className="section-title" style={{ margin: 0 }}>
-            Request
+            {isGraphqlOp ? (argParams.length > 0 || ep.requestBody ? "Arguments & Operation" : "GraphQL Operation") : "Request"}
           </span>
           {reqSchemaLabel && (
             <span className="badge mono" style={{ fontSize: 10.5 }} title={ep.requestBody?.schemaId}>
@@ -195,15 +244,65 @@ export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
             </span>
           )}
         </div>
-        {ep.requestBody?.contentType && (
+        {isGraphqlOp && ep.graphql?.endpointPath ? (
+          <span className="mono" style={{ fontSize: 10.5, color: "var(--text-faint)", flexShrink: 0 }}>
+            POST {ep.graphql.endpointPath}
+          </span>
+        ) : ep.requestBody?.contentType ? (
           <span className="mono" style={{ fontSize: 10.5, color: "var(--text-faint)", flexShrink: 0 }}>
             {ep.requestBody.contentType}
           </span>
-        )}
+        ) : null}
       </button>
 
       {expanded && (
         <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--border)", display: "flex", flexDirection: "column", gap: 14 }}>
+          {gqlSnippet && (
+            <div>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
+                <div className="section-title" style={{ margin: 0 }}>GraphQL Document</div>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ fontSize: 11, padding: "2px 7px" }}
+                  onClick={() => {
+                    navigator.clipboard?.writeText(gqlSnippet).catch(() => {});
+                    setCopiedGql(true);
+                    setTimeout(() => setCopiedGql(false), 1200);
+                  }}
+                >
+                  {copiedGql ? <Check size={11} color="var(--emerald)" /> : <Copy size={11} />}
+                  {copiedGql ? "Copied" : "Copy query"}
+                </button>
+              </div>
+              <pre
+                className="mono"
+                style={{
+                  margin: 0,
+                  padding: "10px 12px",
+                  borderRadius: 6,
+                  background: "var(--bg)",
+                  border: "1px solid var(--border)",
+                  fontSize: 12,
+                  lineHeight: 1.5,
+                  overflowX: "auto",
+                  color: "var(--text)",
+                }}
+              >
+                {gqlSnippet}
+              </pre>
+            </div>
+          )}
+          {argParams.length > 0 && (
+            <div>
+              <div className="section-title">Arguments</div>
+              <FieldRows
+                fields={argParams}
+                knownGraphqlTypes={knownGraphqlTypes}
+                onSelectGraphqlType={onSelectGraphqlType}
+              />
+            </div>
+          )}
           {pathParams.length > 0 && (
             <div>
               <div className="section-title">Path Parameters</div>
@@ -226,11 +325,15 @@ export function RequestSignatureCard({ ep }: { ep: RichEndpointSpec }) {
             <div>
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginBottom: 6 }}>
                 <div className="section-title" style={{ margin: 0 }}>
-                  Body ({ep.requestBody.fields.length})
+                  {isGraphqlOp ? `Input Type (${ep.requestBody.fields.length})` : `Body (${ep.requestBody.fields.length})`}
                 </div>
               </div>
               {ep.requestBody.fields.length > 0 ? (
-                <FieldRows fields={ep.requestBody.fields} />
+                <FieldRows
+                  fields={ep.requestBody.fields}
+                  knownGraphqlTypes={knownGraphqlTypes}
+                  onSelectGraphqlType={onSelectGraphqlType}
+                />
               ) : (
                 <div style={{ fontSize: 12, color: "var(--text-faint)" }}>Untyped / binary payload.</div>
               )}
@@ -250,13 +353,18 @@ export function ResponsesSection({
   item,
   activeStatus,
   onSelectStatus,
+  knownGraphqlTypes,
+  onSelectGraphqlType,
 }: {
   item: EntrypointItem;
   activeStatus: string;
   onSelectStatus: (status: string) => void;
+  knownGraphqlTypes?: ReadonlySet<string>;
+  onSelectGraphqlType?: (typeName: string) => void;
 }) {
   const responses = item.richEndpoint?.responses ?? [];
   const failures = item.handler?.failures ?? [];
+  const isGraphqlOp = Boolean(item.richEndpoint?.graphql?.operation && item.richEndpoint.graphql.operationType !== "endpoint");
 
   if (responses.length === 0 && failures.length === 0) return null;
 
@@ -275,13 +383,47 @@ export function ResponsesSection({
     return "";
   };
 
+  const gqlReturnRaw = item.richEndpoint?.graphql?.returnType ?? activeResp?.schemaId;
+  const gqlReturnBase = unwrapGraphqlTypeName(gqlReturnRaw);
+  const canInspectReturnType = Boolean(
+    isGraphqlOp && onSelectGraphqlType && knownGraphqlTypes && gqlReturnBase && knownGraphqlTypes.has(gqlReturnBase),
+  );
+
   return (
     <div className="ep-card">
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
-        <div className="section-title" style={{ margin: 0 }}>
-          Responses &amp; Failure Modes
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <div className="section-title" style={{ margin: 0 }}>
+            {isGraphqlOp && failures.length === 0 ? "Return Type" : "Responses & Failure Modes"}
+          </div>
+          {isGraphqlOp && gqlReturnRaw && (
+            canInspectReturnType ? (
+              <button
+                type="button"
+                className="badge mono"
+                onClick={() => onSelectGraphqlType!(gqlReturnBase)}
+                title={`Inspect GraphQL type ${gqlReturnBase}`}
+                style={{
+                  fontSize: 10.5,
+                  cursor: "pointer",
+                  border: "1px solid color-mix(in oklab, var(--accent) 30%, transparent)",
+                  background: "var(--accent-soft)",
+                  color: "var(--accent)",
+                }}
+              >
+                {gqlReturnRaw}
+              </button>
+            ) : (
+              <span className="badge mono" style={{ fontSize: 10.5 }}>{gqlReturnRaw}</span>
+            )
+          )}
+          {isGraphqlOp && activeResp && activeResp.fields.length > 0 && (
+            <span style={{ fontSize: 11.5, color: "var(--text-faint)", fontWeight: 600 }}>
+              {activeResp.fields.length} {activeResp.fields.length === 1 ? "field" : "fields"}
+            </span>
+          )}
         </div>
-        {responses.length > 0 && (
+        {!isGraphqlOp && responses.length > 0 && (
           <div style={{ display: "flex", gap: 5, flexWrap: "wrap" }}>
             {responses.map((r) => {
               const selected = activeResp?.status === r.status;
@@ -311,22 +453,30 @@ export function ResponsesSection({
         const respSchemaLabel = meaningfulSchemaLabel(activeResp.schemaId);
         return (
           <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-              <span className={`badge ${statusTone(activeResp.status)} mono`}>{activeResp.status}</span>
-              <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>{activeResp.description}</span>
-              {activeResp.fields.length > 0 && (
-                <span style={{ fontSize: 11.5, color: "var(--text-faint)", fontWeight: 600 }}>
-                  · Response Fields ({activeResp.fields.length})
-                </span>
-              )}
-              {respSchemaLabel && (
-                <span className="badge mono" style={{ fontSize: 10.5 }} title={activeResp.schemaId}>
-                  {respSchemaLabel}
-                </span>
-              )}
-              {isInferredResp && <span className="ep-inferred-tag" title="Default status code">default</span>}
-            </div>
-            {activeResp.fields.length > 0 && <FieldRows fields={activeResp.fields} />}
+            {!isGraphqlOp && (
+              <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                <span className={`badge ${statusTone(activeResp.status)} mono`}>{activeResp.status}</span>
+                <span style={{ fontSize: 12.5, color: "var(--text-muted)" }}>{activeResp.description}</span>
+                {activeResp.fields.length > 0 && (
+                  <span style={{ fontSize: 11.5, color: "var(--text-faint)", fontWeight: 600 }}>
+                    · Response Fields ({activeResp.fields.length})
+                  </span>
+                )}
+                {respSchemaLabel && (
+                  <span className="badge mono" style={{ fontSize: 10.5 }} title={activeResp.schemaId}>
+                    {respSchemaLabel}
+                  </span>
+                )}
+                {isInferredResp && <span className="ep-inferred-tag" title="Default status code">default</span>}
+              </div>
+            )}
+            {activeResp.fields.length > 0 && (
+              <FieldRows
+                fields={activeResp.fields}
+                knownGraphqlTypes={knownGraphqlTypes}
+                onSelectGraphqlType={onSelectGraphqlType}
+              />
+            )}
           </div>
         );
       })()}

@@ -17,6 +17,13 @@ export function systemChildCount(system: CanvasSystem): number {
   return components + stores + topics;
 }
 
+export function systemChildrenLoaded(system: CanvasSystem): boolean {
+  const counts = systemCounts(system);
+  return system.components.length >= counts.components &&
+    system.stores.length >= counts.stores &&
+    system.topics.length >= counts.topics;
+}
+
 export interface DockedInfraItem {
   readonly id: string;
   readonly kind: "store" | "topic" | "module";
@@ -317,6 +324,33 @@ export function computeSystemGrouping(
     standaloneStores,
     standaloneTopics,
   };
+}
+
+export function getFullDetailProgress({
+  systems, expandedSystems, expandedUnits, focusedSystemId, edges, hideLibraries,
+}: {
+  systems: readonly CanvasSystem[];
+  expandedSystems: ReadonlySet<string>;
+  expandedUnits: ReadonlySet<string>;
+  focusedSystemId: string | null;
+  edges: readonly MapEdge[];
+  hideLibraries: boolean;
+}): { pending: boolean; unitsToExpand: string[] } {
+  let waitingForSystems = false;
+  const unitsToExpand: string[] = [];
+  for (const system of systems) {
+    if (!expandedSystems.has(system.id) && focusedSystemId !== system.id) continue;
+    if (!systemChildrenLoaded(system)) {
+      waitingForSystems = true;
+      continue;
+    }
+    if (system.components.length > 0) {
+      for (const unit of computeSystemGrouping(system, edges, { hideLibraries }).units) {
+        if (!expandedUnits.has(unit.id)) unitsToExpand.push(unit.id);
+      }
+    }
+  }
+  return { pending: waitingForSystems || unitsToExpand.length > 0, unitsToExpand };
 }
 
 /**

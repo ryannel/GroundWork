@@ -1,4 +1,4 @@
-import { ArrowRight, Building2, Compass, FolderKanban, GitFork, Layers, Box, FileCode2 } from "lucide-react";
+import { ArrowRight, Building2, Compass, FolderKanban, GitFork, Layers, Box } from "lucide-react";
 import { buildHref, isModifiedClick } from "../router";
 import type { WorkspaceSummary } from "../types";
 
@@ -6,10 +6,9 @@ interface Props {
   workspaces: readonly WorkspaceSummary[];
   onOpen: (workspaceId: string, projectId?: string) => void;
   onOpenCapabilities?: (workspaceId: string, projectId?: string) => void;
-  onOpenPlans?: (workspaceId: string, projectId?: string) => void;
 }
 
-export function WorkspaceLanding({ workspaces, onOpen, onOpenCapabilities, onOpenPlans }: Props) {
+export function WorkspaceLanding({ workspaces, onOpen, onOpenCapabilities }: Props) {
   return (
     <div style={{ flex: 1, overflowY: "auto", padding: "44px 32px", background: "var(--bg)" }}>
       <div style={{ maxWidth: 1080, margin: "0 auto" }}>
@@ -94,11 +93,6 @@ export function WorkspaceLanding({ workspaces, onOpen, onOpenCapabilities, onOpe
                     {(ws.capabilities_count ?? 0) > 0 && (
                       <span style={{ display: "inline-flex", alignItems: "center", gap: 5, color: "var(--emerald-ink)" }}>
                         <Compass size={13} /> <strong>{ws.capabilities_count}</strong> {ws.capabilities_count === 1 ? "capability" : "capabilities"}
-                      </span>
-                    )}
-                    {(ws.plans_count ?? 0) > 0 && (
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-                        <FileCode2 size={13} /> <strong>{ws.plans_count}</strong> {ws.plans_count === 1 ? "legacy plan" : "legacy plans"}
                       </span>
                     )}
                   </div>
@@ -219,20 +213,6 @@ export function WorkspaceLanding({ workspaces, onOpen, onOpenCapabilities, onOpe
                         style={{ textDecoration: "none", padding: "10px 14px" }}
                       >
                         <Compass size={14} /> Capabilities ({ws.capabilities_count ?? 0})
-                      </a>
-                    )}
-                    {(ws.plans_count ?? 0) > 0 && onOpenPlans && (
-                      <a
-                        href={buildHref({ kind: "plans", ws: ws.id })}
-                        onClick={(e) => {
-                          if (isModifiedClick(e)) return;
-                          e.preventDefault();
-                          onOpenPlans(ws.id);
-                        }}
-                        className="secondary-btn"
-                        style={{ textDecoration: "none", padding: "10px 14px" }}
-                      >
-                        <FileCode2 size={14} /> Legacy Plans ({ws.plans_count})
                       </a>
                     )}
                   </div>

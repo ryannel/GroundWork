@@ -5,7 +5,7 @@ import type { PackageRoot, ScanIssue, SurfaceRecord } from "@groundwork/schema";
 import { inferTargetServiceFromUrlAndKey, NON_SERVICE_CONFIG_KEY_RX } from "./declarative-config.js";
 import { resolvePackageRoot } from "./package-roots.js";
 
-const IGNORE_URL_HOST_RX = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|schemas\.|www\.w3\.org|json-schema\.org|example\.(?:com|org)|github\.com|raw\.githubusercontent\.com|login\.microsoftonline\.com|sts\.windows\.net|graph\.microsoft\.com|kubernetes\.default\.svc|observability-receiver\.|elastic-cloud\.|(?:[a-z0-9-]+\.)*(?:jaeger|zipkin|otel|opentelemetry|prometheus|grafana|alloy|loki|tempo|datadog|newrelic|sentry)[a-z0-9-]*\.|[a-z0-9-]+\.(?:monitoring|observability)\.svc\b)/i;
+const IGNORE_URL_HOST_RX = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|opensearch|elasticsearch|solr|mongodb|mongo|redis|postgres|postgresql|mysql|mariadb|rabbitmq|kafka|zookeeper|localstack|azurite|mitmproxy|schemas\.|www\.w3\.org|json-schema\.org|example\.(?:com|org)|github\.com|raw\.githubusercontent\.com|login\.microsoftonline\.com|sts\.windows\.net|graph\.microsoft\.com|kubernetes\.default\.svc|observability-receiver\.|elastic-cloud\.|(?:[a-z0-9-]+\.)*(?:jaeger|zipkin|otel|opentelemetry|prometheus|grafana|alloy|loki|tempo|datadog|newrelic|sentry)[a-z0-9-]*\.|[a-z0-9-]+\.(?:monitoring|observability)\.svc\b)/i;
 const SERVICE_URL_KEY_RX = /(?:url|endpoint|uri|host|base_?url|base_?path|api|service|webhook|broker|facade|backend|gateway|subgraph|router|downstream|upstream)/i;
 const IGNORED_YAML_PATH_RX = /(?:^|\/)(?:\.github|tests?|__tests__|fixtures?|mocks?|docs?|node_modules|integration-test)\//i;
 const IGNORED_YAML_FILE_RX = /(?:^|\/)(?:chart|mkdocs|renovate|dependabot|codecov|pre-commit|catalog-info)\.ya?ml$/i;
