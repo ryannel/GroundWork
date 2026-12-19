@@ -305,4 +305,158 @@ describe("code-first GraphQL and endpoint scanning across languages", () => {
       fs.rmSync(out, { recursive: true, force: true });
     }
   });
+
+  it("extracts static GraphQL client operations and flags dynamically compiled/constructed queries as dynamic_graphql_query diagnostics", async () => {
+    const repo = makeTempDir("gw-dyn-gql-");
+    const out = makeTempDir("gw-dyn-gql-out-");
+    try {
+      writeFiles(repo, {
+        // TS app with BOTH static REST/GraphQL calls AND dynamic GraphQL builders/templates
+        "ts-client/package.json": JSON.stringify({
+          name: "ts-client",
+          scripts: { start: "node src/index.js" },
+          dependencies: { "gql-query-builder": "^3.9.0", "json-to-graphql-query": "^2.2.0", "graphql-request": "^6.0.0" },
+        }),
+        "ts-client/src/queries/orders.graphql": `
+          query GetOrder($id: ID!) {
+            order(id: $id) {
+              id
+              total
+            }
+            myItem: itemById(id: $id) {
+              sku
+            }
+          }
+          mutation CreateOrder($input: OrderInput!) {
+            createOrder(input: $input) {
+              id
+            }
+          }
+        `,
+        "ts-client/src/static-ops.ts": `
+          import { gql } from "graphql-request";
+          const FRAG = gql\`fragment ViewerFields on Viewer { id }\`;
+          export const VIEWER_QUERY = gql\`
+            query GetViewer {
+              viewer {
+                ...ViewerFields
+              }
+            }
+            \${FRAG}
+          \`;
+          export async function pingRest() {
+            return fetch("https://api.example.com/v1/health");
+          }
+        `,
+        "ts-client/src/builder-ops.ts": `
+          import * as gqlBuilder from "gql-query-builder";
+          import { jsonToGraphQLQuery } from "json-to-graphql-query";
+          export function buildOrderQuery(fields: string[]) {
+            return gqlBuilder.query({ operation: "orders", fields });
+          }
+          export function compileDynamic(tree: Record<string, unknown>) {
+            return jsonToGraphQLQuery({ query: tree });
+          }
+        `,
+        "ts-client/src/interpolated-ops.ts": `
+          import { gql } from "graphql-request";
+          export function makeDynamic(fieldName: string) {
+            return gql\`query { \${fieldName} { id } }\`;
+          }
+          export async function postDynamic(opts: unknown) {
+            return fetch("/graphql", {
+              method: "POST",
+              body: JSON.stringify({ query: buildQuery(opts) }),
+            });
+          }
+        `,
+        // Python client: static gql + dynamic sgqlc & f-string gql
+        "py-client/pyproject.toml": `[project]\nname = "py-client"\ndependencies = ["sgqlc>=16.0", "gql>=3.5"]\n`,
+        "py-client/client.py": `
+          from gql import gql
+          from sgqlc.operation import Operation
+          STATIC_Q = gql("""query { health }""")
+          def build_dyn(field: str):
+              op = Operation(schema.Query)
+              return gql(f"query {{ {field} }}")
+        `,
+        // Go client: shurcooL/graphql struct-compiled query + machinebox/graphql fmt.Sprintf
+        "go-client/go.mod": `module example.com/go-client\nrequire github.com/shurcooL/graphql v0.0.0\n`,
+        "go-client/client.go": `
+          package main
+          import (
+            "context"
+            "fmt"
+            "github.com/shurcooL/graphql"
+            mbgql "github.com/machinebox/graphql"
+          )
+          func run(ctx context.Context, c *graphql.Client, field string) {
+            var q struct{}
+            _ = c.Query(ctx, &q, nil)
+            _ = mbgql.NewRequest(fmt.Sprintf("query { %s }", field))
+          }
+        `,
+        // Java client: Spring HttpGraphQlClient static + dynamic, and DGS GraphQLQueryRequest
+        "java-client/pom.xml": `<project><artifactId>java-client</artifactId></project>`,
+        "java-client/src/main/java/OrderClient.java": `
+          public class OrderClient {
+            void run(HttpGraphQlClient client, String dynField) {
+              client.document("query { ping }").retrieve("ping");
+              client.document("query { " + dynField + " }").retrieve(dynField);
+              var req = new GraphQLQueryRequest(query, projection);
+            }
+          }
+        `,
+        // C# client: GraphQL.Query.Builder + GraphQLHttpClient
+        "cs-client/CsClient.csproj": `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType></PropertyGroup></Project>`,
+        "cs-client/Client.cs": `
+          using GraphQL.Query.Builder;
+          using GraphQL.Client.Http;
+          public class Client {
+            public void Run(GraphQLHttpClient client, string field) {
+              var q = new Query<Order>("orders");
+              _ = client.SendQueryAsync<Order>(new GraphQLRequest { Query = $"query {{ {field} }}" });
+            }
+          }
+        `,
+        // Rust client: cynic QueryBuilder + format!
+        "rust-client/Cargo.toml": `[package]\nname = "rust-client"\n[dependencies]\ncynic = "3.0"\n`,
+        "rust-client/src/main.rs": `
+          use cynic::QueryBuilder;
+          fn build_graphql(field: &str) -> String {
+              let _op = OrderQuery::build(());
+              format!("query {{ {} }}", field)
+          }
+        `,
+      });
+
+      const { inventory: inv, repository } = await scanRepository(repo, { outDir: out });
+      const outbounds = inv.surfaces.filter((s) => s.kind === "outbound_call");
+
+      // Static GraphQL operations extracted cleanly from .graphql, TS gql``, Python gql(), Java .document()
+      expect(outbounds.some((s) => s.details?.path === "/graphql#Query.order" && s.file.endsWith("orders.graphql"))).toBe(true);
+      expect(outbounds.some((s) => s.details?.path === "/graphql#Query.itemById" && s.file.endsWith("orders.graphql"))).toBe(true);
+      expect(outbounds.some((s) => s.details?.path === "/graphql#Mutation.createOrder" && s.file.endsWith("orders.graphql"))).toBe(true);
+      expect(outbounds.some((s) => s.details?.path === "/graphql#Query.viewer" && s.file.endsWith("static-ops.ts"))).toBe(true);
+      expect(outbounds.some((s) => s.details?.path === "/graphql#Query.health" && s.file.endsWith("client.py"))).toBe(true);
+      expect(outbounds.some((s) => s.details?.path === "/graphql#Query.ping" && s.file.endsWith("OrderClient.java"))).toBe(true);
+
+      // Static files do NOT produce dynamic_graphql_query diagnostics
+      const dynIssues = (repository.diagnostics?.issues ?? []).filter((i) => i.code === "dynamic_graphql_query");
+      expect(dynIssues.some((i) => i.file.endsWith("static-ops.ts"))).toBe(false);
+      expect(dynIssues.some((i) => i.file.endsWith("orders.graphql"))).toBe(false);
+
+      // Dynamic query builders & interpolated/assembled queries emit dynamic_graphql_query across all 6 languages
+      expect(dynIssues.some((i) => i.file.endsWith("builder-ops.ts") && i.message.includes("gql-query-builder"))).toBe(true);
+      expect(dynIssues.some((i) => i.file.endsWith("interpolated-ops.ts"))).toBe(true);
+      expect(dynIssues.some((i) => i.file.endsWith("client.py") && i.message.includes("sgqlc"))).toBe(true);
+      expect(dynIssues.some((i) => i.file.endsWith("client.go") && i.message.includes("go-graphql-client"))).toBe(true);
+      expect(dynIssues.some((i) => i.file.endsWith("OrderClient.java") && i.message.includes("dgs-graphql-client"))).toBe(true);
+      expect(dynIssues.some((i) => i.file.endsWith("Client.cs"))).toBe(true);
+      expect(dynIssues.some((i) => i.file.endsWith("main.rs") && i.message.includes("cynic"))).toBe(true);
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(out, { recursive: true, force: true });
+    }
+  });
 });

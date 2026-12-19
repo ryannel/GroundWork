@@ -202,6 +202,7 @@ export function classifyGapBlocking(
     case "no_observed_inbound_api":
     case "no_observed_outbound_api":
     case "only_dynamic_api_calls":
+    case "dynamic_graphql_query":
     case "unassessed_invariants":
     case "missing_component_purpose":
     case "endpoint_cites_router_mount":
@@ -1899,18 +1900,21 @@ export function buildSpaceGapLedger(args: {
         compsByRepoPkg.get(`${repoKey}|${issue.package_root}`) ??
         compsByRepoPkg.get(`${repoKey}|*`) ??
         [];
+      const isDynamicIssue =
+        issue.code === "only_dynamic_api_calls" || issue.code === "dynamic_graphql_query";
       const dynamicCandidates =
-        issue.code === "only_dynamic_api_calls"
+        isDynamicIssue
           ? [
               `outbound:dynamic:${issue.file}`,
               `outbound:fetch-dynamic:${issue.file}`,
+              `outbound:dynamic-graphql:${issue.file}`,
               ...surfaces
                 .filter((s) => s.kind === "outbound_call" && s.file === issue.file)
                 .flatMap((s) => [s.surface_id, s.surface_key, ...(s.match_keys ?? [])].filter(Boolean) as string[]),
             ]
           : [];
       const triagedDynamic =
-        issue.code === "only_dynamic_api_calls" &&
+        isDynamicIssue &&
         matchedComps.some((cid) =>
           (compById.get(cid)?.component.triage ?? []).some(
             (r) =>
@@ -1921,16 +1925,18 @@ export function buildSpaceGapLedger(args: {
       if (triagedDynamic) continue;
       const pkgDynamicCount = dynamicIssuesByPkg.get(issue.package_root) ?? 1;
       const resolvedDynamicViaGraph =
-        issue.code === "only_dynamic_api_calls" &&
-        matchedComps.some(
-          (cid) =>
-            modeledCallFilesByComp.get(cid)?.has(issue.file) ||
-            (outboundApiCallCount.get(cid) ?? 0) >= pkgDynamicCount,
-        );
+        issue.code === "only_dynamic_api_calls"
+          ? matchedComps.some(
+              (cid) =>
+                modeledCallFilesByComp.get(cid)?.has(issue.file) ||
+                (outboundApiCallCount.get(cid) ?? 0) >= pkgDynamicCount,
+            )
+          : issue.code === "dynamic_graphql_query" &&
+            matchedComps.some((cid) => modeledCallFilesByComp.get(cid)?.has(issue.file));
       const allMatchedAreModules =
         matchedComps.length > 0 &&
         matchedComps.every((cid) => compById.get(cid)?.component.kind === "module");
-      if (issue.code === "only_dynamic_api_calls" && (resolvedDynamicViaGraph || allMatchedAreModules)) {
+      if (isDynamicIssue && (resolvedDynamicViaGraph || allMatchedAreModules)) {
         continue;
       }
       if (
@@ -1980,7 +1986,18 @@ export function buildSpaceGapLedger(args: {
           ...(matchedComps.length === 1 ? { component_id: matchedComps[0] } : {}),
           entity_id: `repo:${repoKey}:${issue.package_root}`,
         },
-        remediation: { kind: "rescan", summary: `Inspect ${issue.file} and rerun the scanner after correcting the source or extractor.`, autofixable: false },
+        remediation:
+          issue.code === "dynamic_graphql_query"
+            ? {
+                kind: "author_yaml",
+                summary: `Inspect ${issue.file}${issue.line ? `:${issue.line}` : ""} to determine which GraphQL operations are built at runtime, then model the target calls or triage the surface.`,
+                autofixable: false,
+              }
+            : {
+                kind: "rescan",
+                summary: `Inspect ${issue.file} and rerun the scanner after correcting the source or extractor.`,
+                autofixable: false,
+              },
       });
     }
     if (ev.repository.scanner_version && /^(?:[1-9]\d*\.|0\.(?:[5-9]|[1-9]\d+)\.)/.test(ev.repository.scanner_version)) {

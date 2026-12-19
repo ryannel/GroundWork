@@ -170,8 +170,8 @@ export function connectionDiagnostics(
     const deployed = pkgStructure.entrypoints.some(ep => ep.kind === "binary" || ep.kind === "container" ||
       ep.kind === "script" && /^(?:npm run )?(?:start|dev)$/.test(ep.name));
     const hostEvidence = deployed || !!inbound.length || !!fragments.length;
-    const issue = (code: ScanIssue["code"], message: string, file: string) =>
-      issues.push({ code, package_root: pkg.path, file, message });
+    const issue = (code: ScanIssue["code"], message: string, file: string, line?: number) =>
+      issues.push({ code, package_root: pkg.path, file, ...(line !== undefined ? { line } : {}), message });
     if (framework && hostEvidence && !inbound.length && !isUiClientOrHost && (!background || declarations.length || fragments.length)) {
       if (!background) {
         issue("no_observed_inbound_api",
@@ -188,6 +188,34 @@ export function connectionDiagnostics(
         `Found ${hints.length} client/configuration observation(s) but no outbound API call in source. Check whether the client is invoked or the configuration is unused.`, hints[0]!.file);
     } else if (nonAssetCalls.length && nonAssetCalls.every(c => !hasConcreteOutboundPath(c))) {
       issue("only_dynamic_api_calls", `All ${nonAssetCalls.length} outbound API call observation(s) have unresolved destinations. Inspect URL construction at the call sites.`, nonAssetCalls[0]!.file);
+    }
+    const dynamicGqlCalls = calls.filter(c => (c.details as Record<string, unknown> | undefined)?.dynamic_query === true);
+    if (dynamicGqlCalls.length > 0) {
+      const byFile = new Map<string, SurfaceRecord[]>();
+      for (const c of dynamicGqlCalls) {
+        const list = byFile.get(c.file) ?? [];
+        list.push(c);
+        byFile.set(c.file, list);
+      }
+      for (const [file, fileCalls] of byFile) {
+        const reasons = [...new Set(
+          fileCalls.map(c => {
+            const d = (c.details ?? {}) as Record<string, unknown>;
+            const builder = typeof d.query_builder === "string" ? d.query_builder : undefined;
+            const reason = typeof d.dynamic_reason === "string" ? d.dynamic_reason : undefined;
+            if (builder) return `query builder: ${builder}`;
+            if (reason) return reason.replace(/_/g, " ");
+            return "dynamic query";
+          }),
+        )];
+        const firstLine = fileCalls[0]?.lines?.[0];
+        issue(
+          "dynamic_graphql_query",
+          `Found ${fileCalls.length} dynamically compiled/constructed GraphQL query call(s) (${reasons.join(", ")}). Target GraphQL operations cannot be statically resolved; inspect the query construction and model target calls or triage.`,
+          file,
+          firstLine,
+        );
+      }
     }
     if (fragments.length) issue("unresolved_router_mount",
       `${fragments.length} router registration(s) have no resolved application mount. Inspect imports and dynamic registrations.`, fragments[0]!.file);

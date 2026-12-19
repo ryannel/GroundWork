@@ -417,11 +417,202 @@ export function extractGraphqlSdlSurfaces(
   return surfaces;
 }
 
+/**
+ * Parses GraphQL client operation documents (`query Foo { field }`, `mutation Bar { field }`,
+ * `subscription Baz { field }`) into concrete `outbound_call` `SurfaceRecord`s with resolved
+ * `/graphql#Query.<field>` paths. Shared between `.graphql`/`.gql` operation files and inline
+ * `gql\`...\`` / `graphql(...)` literals in source code.
+ */
+export function extractGraphqlClientOperationSurfaces(
+  raw: string,
+  relFile: string,
+  pkgRoot: string,
+  opts?: {
+    extractor?: string;
+    denominator?: "declarative_spec" | "source_heuristic";
+    lineOffset?: number;
+    basePath?: string;
+  },
+): SurfaceRecord[] {
+  const extractor = opts?.extractor ?? "graphql-operation";
+  const denominator = opts?.denominator ?? "declarative_spec";
+  const lineOffset = opts?.lineOffset ?? 0;
+  const basePath = opts?.basePath ?? "/graphql";
+
+  // Strip # comments while preserving line numbers
+  const stripped = raw.replace(/#[^\n]*/g, "");
+  const surfaces: SurfaceRecord[] = [];
+  const seen = new Set<string>();
+
+  const opRx = /(?:^|[\s;}])(query|mutation|subscription)(?:\s+([A-Za-z_][A-Za-z0-9_]*))?\s*(?:\([^)]*\))?(?:\s*@[A-Za-z_][A-Za-z0-9_]*(?:\([^)]*\))?)*\s*\{/g;
+  let om: RegExpExecArray | null;
+  while ((om = opRx.exec(stripped)) !== null) {
+    const opKind = om[1] as "query" | "mutation" | "subscription";
+    const opName = om[2];
+    const rootKind = opKind === "mutation" ? "Mutation" : opKind === "subscription" ? "Subscription" : "Query";
+
+    const bodyStart = om.index + om[0].length;
+    let depth = 1;
+    let pos = bodyStart;
+    while (pos < stripped.length && depth > 0) {
+      const ch = stripped[pos]!;
+      if (ch === "{") depth++;
+      else if (ch === "}") depth--;
+      pos++;
+    }
+    if (depth !== 0) continue;
+    const body = stripped.slice(bodyStart, pos - 1);
+    const bodyLineOffset = lineOffset + stripped.slice(0, bodyStart).split("\n").length - 1;
+
+    // Extract top-level root field names from the operation's selection set
+    let i = 0;
+    while (i < body.length) {
+      // Skip whitespace and commas
+      while (i < body.length && /[\s,]/.test(body[i]!)) i++;
+      if (i >= body.length) break;
+
+      // Skip fragment spreads `...Frag` and inline fragments `... on Type { ... }`
+      if (body.startsWith("...", i)) {
+        i += 3;
+        while (i < body.length && /\s/.test(body[i]!)) i++;
+        if (body.startsWith("on", i) && /\s/.test(body[i + 2] ?? "")) {
+          i += 2;
+          while (i < body.length && /\s/.test(body[i]!)) i++;
+          const typeM = body.slice(i).match(/^[A-Za-z_][A-Za-z0-9_]*/);
+          if (typeM) i += typeM[0].length;
+        } else {
+          const fragM = body.slice(i).match(/^[A-Za-z_][A-Za-z0-9_]*/);
+          if (fragM) i += fragM[0].length;
+        }
+        // Skip directives and nested selection set if present
+        while (i < body.length && /\s/.test(body[i]!)) i++;
+        while (body[i] === "@") {
+          const dirM = body.slice(i).match(/^@[A-Za-z_][A-Za-z0-9_]*/);
+          i += dirM ? dirM[0].length : 1;
+          while (i < body.length && /\s/.test(body[i]!)) i++;
+          if (body[i] === "(") {
+            let pDepth = 1;
+            i++;
+            while (i < body.length && pDepth > 0) {
+              if (body[i] === "(") pDepth++;
+              else if (body[i] === ")") pDepth--;
+              i++;
+            }
+          }
+          while (i < body.length && /\s/.test(body[i]!)) i++;
+        }
+        if (body[i] === "{") {
+          let bDepth = 1;
+          i++;
+          while (i < body.length && bDepth > 0) {
+            if (body[i] === "{") bDepth++;
+            else if (body[i] === "}") bDepth--;
+            i++;
+          }
+        }
+        continue;
+      }
+
+      const fieldStart = i;
+      const identM = body.slice(i).match(/^([A-Za-z_][A-Za-z0-9_]*)/);
+      if (!identM) {
+        i++;
+        continue;
+      }
+      let fieldName = identM[1]!;
+      i += fieldName.length;
+      while (i < body.length && /\s/.test(body[i]!)) i++;
+
+      // Handle alias `myAlias: actualField`
+      if (body[i] === ":") {
+        i++;
+        while (i < body.length && /\s/.test(body[i]!)) i++;
+        const realM = body.slice(i).match(/^([A-Za-z_][A-Za-z0-9_]*)/);
+        if (realM) {
+          fieldName = realM[1]!;
+          i += fieldName.length;
+          while (i < body.length && /\s/.test(body[i]!)) i++;
+        }
+      }
+
+      // Skip arguments `(...)`
+      if (body[i] === "(") {
+        let pDepth = 1;
+        i++;
+        while (i < body.length && pDepth > 0) {
+          if (body[i] === "(") pDepth++;
+          else if (body[i] === ")") pDepth--;
+          i++;
+        }
+        while (i < body.length && /\s/.test(body[i]!)) i++;
+      }
+
+      // Skip directives `@dir(...)`
+      while (body[i] === "@") {
+        const dirM = body.slice(i).match(/^@[A-Za-z_][A-Za-z0-9_]*/);
+        i += dirM ? dirM[0].length : 1;
+        while (i < body.length && /\s/.test(body[i]!)) i++;
+        if (body[i] === "(") {
+          let pDepth = 1;
+          i++;
+          while (i < body.length && pDepth > 0) {
+            if (body[i] === "(") pDepth++;
+            else if (body[i] === ")") pDepth--;
+            i++;
+          }
+        }
+        while (i < body.length && /\s/.test(body[i]!)) i++;
+      }
+
+      // Skip nested selection set `{ ... }`
+      if (body[i] === "{") {
+        let bDepth = 1;
+        i++;
+        while (i < body.length && bDepth > 0) {
+          if (body[i] === "{") bDepth++;
+          else if (body[i] === "}") bDepth--;
+          i++;
+        }
+      }
+
+      if (fieldName.startsWith("__")) continue;
+      const lineNum = bodyLineOffset + body.slice(0, fieldStart).split("\n").length;
+      const surfaceId = `outbound:GRAPHQL:${opKind}:${fieldName}@${relFile}#L${lineNum}`;
+      if (seen.has(surfaceId)) continue;
+      seen.add(surfaceId);
+
+      surfaces.push({
+        surface_id: surfaceId,
+        kind: "outbound_call",
+        facet: "outbound_calls",
+        package_root: pkgRoot,
+        denominator,
+        extractor,
+        file: relFile,
+        lines: [lineNum, lineNum],
+        symbol: `${rootKind}.${fieldName}`,
+        details: {
+          method: "POST",
+          protocol: "graphql",
+          path: `${basePath}#${rootKind}.${fieldName}`,
+          operation_type: opKind,
+          operation: fieldName,
+          ...(opName ? { operation_name: opName } : {}),
+          client_kind: "graphql-operation",
+        },
+      });
+    }
+  }
+
+  return surfaces;
+}
+
 const CLIENT_GRAPHQL_PATH_RX =
   /(?:^|\/)(?:tools\/generatequeryrequests|graphql-codegen|codegen|__generated__|generated\/graphql|gql\/client)\//i;
 
 /**
- * Extracts Query, Mutation, and Subscription operations from `.graphql` / `.gql` / `.graphqls` schema files.
+ * Extracts Query, Mutation, and Subscription operations from `.graphql` / `.gql` / `.graphqls` schema
+ * and client operation files.
  * Downloaded client-side schemas (under `clients/`, `providers/`, `sdks/`, `codegen/`, etc.) are classified
  * as outbound client contracts rather than server routes.
  */
@@ -437,11 +628,11 @@ export function extractGraphqlSurfaces(
     return [];
   }
 
-  const surfaces = extractGraphqlSdlSurfaces(raw, relFile, pkgRoot);
+  const sdlSurfaces = extractGraphqlSdlSurfaces(raw, relFile, pkgRoot);
   const normRel = relFile.replace(/\\/g, "/");
   const isClientPath = CLIENT_GRAPHQL_PATH_RX.test(normRel);
 
-  return surfaces.map((s) => {
+  const mappedSdl: SurfaceRecord[] = sdlSurfaces.map((s) => {
     if (isClientPath || apiObservationRole(s) === "client_contract") {
       const opType = typeof s.details?.operation_type === "string" ? s.details.operation_type : "query";
       const opName = typeof s.details?.operation === "string" ? s.details.operation : s.symbol ?? "operation";
@@ -460,6 +651,9 @@ export function extractGraphqlSurfaces(
     }
     return s;
   });
+
+  const clientOpSurfaces = extractGraphqlClientOperationSurfaces(raw, relFile, pkgRoot);
+  return [...mappedSdl, ...clientOpSurfaces];
 }
 
 export function isApiSpecExtension(ext: string): boolean {

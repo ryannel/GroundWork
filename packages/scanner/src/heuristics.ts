@@ -21,6 +21,7 @@ import { buildPythonDtoIndex, extractFastApiActionContract, extractFlaskActionCo
 import {
   extractCSharpGraphqlAndCodeFirstSurfaces,
   extractGoGraphqlAndCodeFirstSurfaces,
+  extractJavaGraphqlClientSurfaces,
   extractPythonGraphqlAndCodeFirstSurfaces,
   extractRustGraphqlAndCodeFirstSurfaces,
   extractTsJsGraphqlAndCodeFirstSurfaces,
@@ -3511,6 +3512,7 @@ function extractJavaKotlinSurfaces(
     }
   }
 
+  surfaces.push(...extractJavaGraphqlClientSurfaces(content, lines, relFile, pkgRoot));
   return surfaces;
 }
 
@@ -4553,6 +4555,8 @@ function extractCSharpSurfaces(
             ...(respType ? { response_type: respType } : {}),
             client_kind: "graphql-client",
             dynamic: true,
+            dynamic_query: true,
+            dynamic_reason: "dynamic_document",
           },
         });
       }

@@ -1,6 +1,42 @@
 import type { SurfaceRecord } from "@groundwork/schema";
-import { extractGraphqlSdlSurfaces } from "./declarative-api-specs.js";
+import { extractGraphqlClientOperationSurfaces, extractGraphqlSdlSurfaces } from "./declarative-api-specs.js";
 import type { CSharpDtoIndex } from "./csharp-dto.js";
+
+function makeDynamicGraphqlSurface(opts: {
+  extractor: string;
+  relFile: string;
+  pkgRoot: string;
+  line: number;
+  reason: "query_builder" | "template_interpolation" | "string_assembly" | "dynamic_document" | "dynamic_payload";
+  queryBuilder?: string;
+  operationKind?: "query" | "mutation" | "subscription";
+  symbol?: string;
+  basePath?: string;
+}): SurfaceRecord {
+  const basePath = opts.basePath ?? "/graphql";
+  return {
+    surface_id: `outbound:GRAPHQL:dynamic:${opts.reason}@${opts.relFile}#L${opts.line}`,
+    kind: "outbound_call",
+    facet: "outbound_calls",
+    package_root: opts.pkgRoot,
+    denominator: "source_heuristic",
+    extractor: opts.extractor,
+    file: opts.relFile,
+    lines: [opts.line, opts.line],
+    ...(opts.symbol ? { symbol: opts.symbol } : {}),
+    details: {
+      method: "POST",
+      protocol: "graphql",
+      path: basePath,
+      client_kind: opts.queryBuilder ? "graphql-query-builder" : "graphql-client",
+      dynamic: true,
+      dynamic_query: true,
+      dynamic_reason: opts.reason,
+      ...(opts.queryBuilder ? { query_builder: opts.queryBuilder } : {}),
+      ...(opts.operationKind ? { operation_kind: opts.operationKind } : {}),
+    },
+  };
+}
 
 function toGraphqlFieldName(rawName: string, rootKind: "Query" | "Mutation" | "Subscription", stripGetPrefix = false): string {
   let name = rawName.replace(/Async$/, "");
@@ -505,10 +541,53 @@ export function extractCSharpGraphqlAndCodeFirstSurfaces(
     }
   }
 
+  // 5. C# dynamic GraphQL query builders & string-assembled GraphQLRequest
+  const hasCSharpQueryBuilder =
+    /\busing\s+GraphQL\.Query\.Builder\b|\bIQuery<\w+>|\bnew\s+Query<\w+>\s*\(/.test(content);
+  if (hasCSharpQueryBuilder) {
+    for (let i = 0; i < lines.length; i++) {
+      const mQb = lines[i]!.match(/\bnew\s+Query<([A-Za-z0-9_.]+)>\s*\(/);
+      if (mQb) {
+        push(
+          makeDynamicGraphqlSurface({
+            extractor: "csharp-graphql-builder",
+            relFile,
+            pkgRoot,
+            line: i + 1,
+            reason: "query_builder",
+            queryBuilder: "GraphQL.Query.Builder",
+            operationKind: "query",
+            symbol: mQb[1],
+          }),
+        );
+      }
+    }
+  }
+  if (/\bGraphQLRequest\b/.test(content)) {
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      const mReq = line.match(/\bQuery\s*=\s*(.+?)(?:,|\}|;|$)/);
+      if (!mReq) continue;
+      const rhs = mReq[1]!.trim();
+      if (/^(?:\$@"|\$@"""|\$"|\$""")/.test(rhs) || /\+/.test(rhs) || /\.(?:Build|ToString)\s*\(/.test(rhs)) {
+        const isBuilder = /\.(?:Build)\s*\(/.test(rhs);
+        push(
+          makeDynamicGraphqlSurface({
+            extractor: "csharp-graphql-client",
+            relFile,
+            pkgRoot,
+            line: i + 1,
+            reason: isBuilder ? "query_builder" : "string_assembly",
+          }),
+        );
+      }
+    }
+  }
+
   return surfaces;
 }
 
-// ── TypeScript / JavaScript (NestJS GraphQL, TypeGraphQL, Pothos, Nexus, inline SDL, Fastify .route()) ──
+// ── TypeScript / JavaScript (NestJS GraphQL, TypeGraphQL, Pothos, Nexus, inline SDL, client/dynamic queries, Fastify .route()) ──
 
 export function extractTsJsGraphqlAndCodeFirstSurfaces(
   content: string,
@@ -662,10 +741,196 @@ export function extractTsJsGraphqlAndCodeFirstSurfaces(
     }
   }
 
+  // 5. TS/JS client GraphQL operations (static `gql\`query ...\``) & dynamically compiled/constructed queries
+  const gqlTaggedLines = new Set<number>();
+
+  // 5a. Dynamic GraphQL query-builder libraries
+  const tsQueryBuilderLibs: Array<{ lib: string; importRx: RegExp; callRx: RegExp }> = [
+    {
+      lib: "gql-query-builder",
+      importRx: /(?:from\s+|require\s*\(\s*)['"]gql-query-builder['"]/,
+      callRx: /\b(?:[a-zA-Z_$][\w$]*\.)?(query|mutation|subscription)\s*\(\s*\{/g,
+    },
+    {
+      lib: "json-to-graphql-query",
+      importRx: /(?:from\s+|require\s*\(\s*)['"]json-to-graphql-query['"]/,
+      callRx: /\bjsonToGraphQLQuery\s*\(/g,
+    },
+    {
+      lib: "graphql-zeus",
+      importRx: /(?:from\s+|require\s*\(\s*)['"][^'"]*zeus[^'"]*['"]/,
+      callRx: /\b(?:Chain|Zeus|Thunder)\s*\(/g,
+    },
+    {
+      lib: "genql",
+      importRx: /(?:from\s+|require\s*\(\s*)['"](?:@genql\/|[^'"]*genql)[^'"]*['"]/,
+      callRx: /\.(query|mutation)\s*\(\s*\{/g,
+    },
+    {
+      lib: "gqty",
+      importRx: /(?:from\s+|require\s*\(\s*)['"]gqty['"]/,
+      callRx: /\b(?:resolved|useQuery|useMutation)\s*\(/g,
+    },
+  ];
+  for (const qb of tsQueryBuilderLibs) {
+    if (!qb.importRx.test(content)) continue;
+    let m: RegExpExecArray | null;
+    while ((m = qb.callRx.exec(content)) !== null) {
+      const lineNum = content.slice(0, m.index).split("\n").length;
+      const opKind =
+        m[1] === "mutation" || m[1] === "subscription" || m[1] === "query"
+          ? (m[1] as "query" | "mutation" | "subscription")
+          : undefined;
+      push(
+        makeDynamicGraphqlSurface({
+          extractor: "ts-graphql-builder",
+          relFile,
+          pkgRoot,
+          line: lineNum,
+          reason: "query_builder",
+          queryBuilder: qb.lib,
+          ...(opKind ? { operationKind: opKind } : {}),
+        }),
+      );
+    }
+  }
+
+  // 5b. Inline `gql\`...\`` / `graphql\`...\`` / `/* GraphQL */ \`...\`` client operation templates
+  if (/\b(?:gql|graphql)\s*`|\/\*+\s*GraphQL\s*\*+\/\s*`/.test(content)) {
+    const clientTplRx = /(?:\b(?:gql|graphql)|\/\*+\s*GraphQL\s*\*+\/)\s*`([\s\S]*?)`/g;
+    let cm: RegExpExecArray | null;
+    while ((cm = clientTplRx.exec(content)) !== null) {
+      const body = cm[1]!;
+      // Skip SDL schema definitions (already handled as server SDL above)
+      if (/\b(?:extend\s+)?type\s+(?:Query|Mutation|Subscription)\b/.test(body)) continue;
+      // Skip pure fragment definitions with no operation
+      if (/^\s*fragment\s+/i.test(body) && !/\b(?:query|mutation|subscription)\b/.test(body)) continue;
+
+      const lineOffset = content.slice(0, cm.index).split("\n").length - 1;
+      gqlTaggedLines.add(lineOffset + 1);
+
+      const hasInterpolation = /\$\{[\s\S]*?\}/.test(body);
+      if (!hasInterpolation) {
+        for (const s of extractGraphqlClientOperationSurfaces(body, relFile, pkgRoot, {
+          extractor: "ts-graphql-operation",
+          denominator: "source_heuristic",
+          lineOffset,
+        })) {
+          push(s);
+        }
+      } else {
+        // Check whether static root operation(s) still exist when interpolations are masked.
+        // Only treat as purely static if interpolations are trailing fragment spreads outside the operation block.
+        const masked = body.replace(/\$\{[\s\S]*?\}/g, "__DYNAMIC__");
+        const staticOps = extractGraphqlClientOperationSurfaces(masked, relFile, pkgRoot, {
+          extractor: "ts-graphql-operation",
+          denominator: "source_heuristic",
+          lineOffset,
+        });
+        // Check if any `${...}` occurs inside an operation's `{ ... }` or operation header
+        const opMatch = body.match(/\b(query|mutation|subscription)\b[\s\S]*?\{/);
+        const hasOpHeaderOrBodyInterp =
+          !opMatch ||
+          /\$\{[\s\S]*?\}/.test(opMatch[0]) ||
+          (() => {
+            const openIdx = (opMatch.index ?? 0) + opMatch[0].length;
+            let d = 1;
+            let p = openIdx;
+            while (p < body.length && d > 0) {
+              if (body[p] === "{") d++;
+              else if (body[p] === "}") d--;
+              p++;
+            }
+            const opBlock = body.slice(openIdx, Math.max(openIdx, p - 1));
+            return /\$\{[\s\S]*?\}/.test(opBlock);
+          })();
+
+        if (staticOps.length > 0 && !hasOpHeaderOrBodyInterp) {
+          for (const s of staticOps) push(s);
+        } else {
+          for (const s of staticOps) push(s);
+          const opKindMatch = body.match(/\b(query|mutation|subscription)\b/);
+          push(
+            makeDynamicGraphqlSurface({
+              extractor: "ts-graphql-dynamic",
+              relFile,
+              pkgRoot,
+              line: lineOffset + 1,
+              reason: "template_interpolation",
+              ...(opKindMatch ? { operationKind: opKindMatch[1] as "query" | "mutation" | "subscription" } : {}),
+            }),
+          );
+        }
+      }
+    }
+  }
+
+  // 5c. Untagged dynamic GraphQL template strings & dynamic payload / client.request(expr) calls
+  const fileMentionsGraphql =
+    /\b(?:graphql|GraphQLClient|ApolloClient|useQuery|useMutation|gql-query-builder|urql)\b|\/graphql\b/i.test(content);
+  if (fileMentionsGraphql) {
+    // Untagged template literal containing a GraphQL operation + `${...}` interpolation
+    const rawTplRx = /`([\s\S]*?)`/g;
+    let rm: RegExpExecArray | null;
+    while ((rm = rawTplRx.exec(content)) !== null) {
+      const lineNum = content.slice(0, rm.index).split("\n").length;
+      if (gqlTaggedLines.has(lineNum)) continue;
+      const body = rm[1]!;
+      if (/\b(?:extend\s+)?type\s+(?:Query|Mutation|Subscription)\b/.test(body)) continue;
+      const opM = body.match(/(?:^|[\s{])(query|mutation|subscription)(?:\s+[A-Za-z_]\w*)?\s*(?:\([^)]*\))?\s*\{/);
+      if (opM && /\$\{[\s\S]*?\}/.test(body)) {
+        push(
+          makeDynamicGraphqlSurface({
+            extractor: "ts-graphql-dynamic",
+            relFile,
+            pkgRoot,
+            line: lineNum,
+            reason: "string_assembly",
+            operationKind: opM[1] as "query" | "mutation" | "subscription",
+          }),
+        );
+      }
+    }
+
+    // Dynamic `{ query: buildQuery(...) }` / `{ query: `${...}` }` / `{ query: a + b }` payloads
+    // and `gqlClient.request(buildQuery(...))` calls
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      const mPayload = line.match(
+        /\bquery\s*:\s*([a-zA-Z_$][\w$.]*\s*\(|`[^`]*\$\{|[^,}\n]+\s*\+\s*[^,}\n]+)/,
+      );
+      if (mPayload && /\b(?:JSON\.stringify|body|data|axios|fetch|post|request)\b/i.test(lines.slice(Math.max(0, i - 3), i + 2).join(" "))) {
+        push(
+          makeDynamicGraphqlSurface({
+            extractor: "ts-graphql-dynamic",
+            relFile,
+            pkgRoot,
+            line: i + 1,
+            reason: "dynamic_payload",
+          }),
+        );
+      }
+      const mClientReq = line.match(
+        /\b[a-zA-Z_$][\w$]*(?:gql|graphql|GraphQL|Gql)[a-zA-Z0-9_$]*\.request\s*(?:<[^>]+>)?\s*\(\s*([a-zA-Z_$][\w$.]*\s*\(|`[^`]*\$\{|[^,)\n]+\s*\+\s*[^,)\n]+)/,
+      );
+      if (mClientReq) {
+        push(
+          makeDynamicGraphqlSurface({
+            extractor: "ts-graphql-dynamic",
+            relFile,
+            pkgRoot,
+            line: i + 1,
+            reason: "dynamic_document",
+          }),
+        );
+      }
+    }
+  }
+
   return surfaces;
 }
 
-// ── Python (Strawberry, Graphene, Ariadne, Litestar) ─────────────────────────
+// ── Python (Strawberry, Graphene, Ariadne, Litestar, sgqlc, gql client) ──────
 
 export function extractPythonGraphqlAndCodeFirstSurfaces(
   content: string,
@@ -836,6 +1101,58 @@ export function extractPythonGraphqlAndCodeFirstSurfaces(
     }
   }
 
+  // 5. Python GraphQL clients & dynamic query builders (sgqlc, gql, dynamic JSON payloads)
+  if (/\bsgqlc\b/.test(content)) {
+    for (let i = 0; i < lines.length; i++) {
+      if (/\bOperation\s*\(/.test(lines[i]!)) {
+        push(
+          makeDynamicGraphqlSurface({
+            extractor: "python-graphql-builder",
+            relFile,
+            pkgRoot,
+            line: i + 1,
+            reason: "query_builder",
+            queryBuilder: "sgqlc",
+          }),
+        );
+      }
+    }
+  }
+  if (/\b(?:from\s+gql\b|import\s+gql\b)/.test(content)) {
+    // Static gql("""...""") / gql("...") -> extract concrete operations
+    const staticGqlRx = /\bgql\s*\(\s*(?:r?"""([\s\S]*?)"""|r?'''([\s\S]*?)'''|r?"([^"\\\n]*)"|r?'([^'\\\n]*)')\s*\)/g;
+    let sm: RegExpExecArray | null;
+    while ((sm = staticGqlRx.exec(content)) !== null) {
+      const body = sm[1] ?? sm[2] ?? sm[3] ?? sm[4] ?? "";
+      const lineOffset = content.slice(0, sm.index).split("\n").length - 1;
+      for (const s of extractGraphqlClientOperationSurfaces(body, relFile, pkgRoot, {
+        extractor: "python-graphql-operation",
+        denominator: "source_heuristic",
+        lineOffset,
+      })) {
+        push(s);
+      }
+    }
+    // Dynamic gql(f"...") / gql(...format(...)) / gql(a + b) / gql(build_query(...))
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!;
+      const mDyn = line.match(/\bgql\s*\(\s*(f["']|[a-zA-Z_]\w*\s*\(|[^)\n]+\.format\s*\(|[^)\n]+\s*\+\s*[^)\n]+)/);
+      if (mDyn) {
+        const arg = mDyn[1]!;
+        const isCall = /^[a-zA-Z_]\w*\s*\(/.test(arg) && !arg.includes(".format");
+        push(
+          makeDynamicGraphqlSurface({
+            extractor: "python-graphql-dynamic",
+            relFile,
+            pkgRoot,
+            line: i + 1,
+            reason: isCall ? "dynamic_document" : "string_assembly",
+          }),
+        );
+      }
+    }
+  }
+
   return surfaces;
 }
 
@@ -916,6 +1233,54 @@ export function extractGoGraphqlAndCodeFirstSurfaces(
           symbol: svcName,
           details: { method: "gRPC", path: `/${svcName}`, service: svcName, protocol: "connect-rpc" },
         });
+      }
+    }
+  }
+
+  // 3. Go GraphQL clients & dynamic/struct-compiled queries (shurcooL/graphql, hasura/go-graphql-client, machinebox/graphql)
+  if (/shurcooL\/graphql|hasura\/go-graphql-client/.test(content)) {
+    for (let i = 0; i < lines.length; i++) {
+      const mGoGql = lines[i]!.match(/\.\s*(Query|Mutate|NamedQuery|NamedMutate)\s*\(/);
+      if (mGoGql) {
+        const isMut = /Mutate/.test(mGoGql[1]!);
+        push(
+          makeDynamicGraphqlSurface({
+            extractor: "go-graphql-client",
+            relFile,
+            pkgRoot,
+            line: i + 1,
+            reason: "query_builder",
+            queryBuilder: "go-graphql-client",
+            operationKind: isMut ? "mutation" : "query",
+          }),
+        );
+      }
+    }
+  }
+  if (/machinebox\/graphql/.test(content)) {
+    for (let i = 0; i < lines.length; i++) {
+      const mReq = lines[i]!.match(/\bgraphql\.NewRequest\s*\(\s*(.+?)\s*\)/);
+      if (!mReq) continue;
+      const arg = mReq[1]!.trim();
+      if (/^["`]/.test(arg) && !/\+/.test(arg)) {
+        const lit = arg.slice(1, -1);
+        for (const s of extractGraphqlClientOperationSurfaces(lit, relFile, pkgRoot, {
+          extractor: "go-graphql-operation",
+          denominator: "source_heuristic",
+          lineOffset: i,
+        })) {
+          push(s);
+        }
+      } else {
+        push(
+          makeDynamicGraphqlSurface({
+            extractor: "go-graphql-dynamic",
+            relFile,
+            pkgRoot,
+            line: i + 1,
+            reason: /fmt\.Sprintf|\+/.test(arg) ? "string_assembly" : "dynamic_document",
+          }),
+        );
       }
     }
   }
@@ -1034,6 +1399,107 @@ export function extractRustGraphqlAndCodeFirstSurfaces(
           symbol: `${svcName}.${rpcName}`,
           details: { method: "gRPC", path: rpcPath, service: svcName, rpc: rpcName },
         });
+      }
+    }
+  }
+
+  // 3. Rust dynamic GraphQL query builders (cynic) & format!-assembled queries
+  if (/\bcynic\b/.test(content)) {
+    for (let i = 0; i < lines.length; i++) {
+      if (/\b(?:QueryBuilder|MutationBuilder)::build\s*\(|::build\s*\(/.test(lines[i]!)) {
+        push(
+          makeDynamicGraphqlSurface({
+            extractor: "rust-graphql-builder",
+            relFile,
+            pkgRoot,
+            line: i + 1,
+            reason: "query_builder",
+            queryBuilder: "cynic",
+          }),
+        );
+      }
+    }
+  }
+  if (/graphql/i.test(content)) {
+    for (let i = 0; i < lines.length; i++) {
+      const mFmt = lines[i]!.match(/\bformat!\s*\(\s*r?#*"[^"]*\b(query|mutation|subscription)\b[^"]*\{/);
+      if (mFmt) {
+        push(
+          makeDynamicGraphqlSurface({
+            extractor: "rust-graphql-dynamic",
+            relFile,
+            pkgRoot,
+            line: i + 1,
+            reason: "string_assembly",
+            operationKind: mFmt[1] as "query" | "mutation" | "subscription",
+          }),
+        );
+      }
+    }
+  }
+
+  return surfaces;
+}
+
+// ── Java / Kotlin (Spring GraphQlClient, Netflix DGS GraphQLQueryRequest) ────
+
+export function extractJavaGraphqlClientSurfaces(
+  content: string,
+  lines: readonly string[],
+  relFile: string,
+  pkgRoot: string,
+): SurfaceRecord[] {
+  const surfaces: SurfaceRecord[] = [];
+  const seen = new Set<string>();
+  const push = (s: SurfaceRecord) => {
+    if (seen.has(s.surface_id)) return;
+    seen.add(s.surface_id);
+    surfaces.push(s);
+  };
+
+  if (/\b(?:HttpGraphQlClient|WebGraphQlClient|GraphQlClient)\b/.test(content)) {
+    for (let i = 0; i < lines.length; i++) {
+      const mDoc = lines[i]!.match(/\.document\s*\(\s*(.+?)\s*\)/);
+      if (!mDoc) continue;
+      const arg = mDoc[1]!.trim();
+      if (/^"[^"$]*"$/.test(arg)) {
+        const lit = arg.slice(1, -1);
+        for (const s of extractGraphqlClientOperationSurfaces(lit, relFile, pkgRoot, {
+          extractor: "spring-graphql-client",
+          denominator: "source_heuristic",
+          lineOffset: i,
+        })) {
+          push(s);
+        }
+      } else {
+        const isStringAsm = /String\.format|\+|\$|\bStringBuilder\b/.test(arg);
+        push(
+          makeDynamicGraphqlSurface({
+            extractor: "spring-graphql-client",
+            relFile,
+            pkgRoot,
+            line: i + 1,
+            reason: isStringAsm ? "string_assembly" : "dynamic_document",
+            queryBuilder: "spring-graphql-client",
+          }),
+        );
+      }
+    }
+  }
+
+  if (/\bGraphQLQueryRequest\b/.test(content)) {
+    for (let i = 0; i < lines.length; i++) {
+      if (/\bnew\s+GraphQLQueryRequest\s*\(|\bGraphQLQueryRequest\s*\(/.test(lines[i]!)) {
+        push(
+          makeDynamicGraphqlSurface({
+            extractor: "dgs-graphql-client",
+            relFile,
+            pkgRoot,
+            line: i + 1,
+            reason: "query_builder",
+            queryBuilder: "dgs-graphql-client",
+          }),
+        );
       }
     }
   }

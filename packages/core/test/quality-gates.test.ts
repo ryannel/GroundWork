@@ -1150,6 +1150,60 @@ red_flag_attestations:
     expect(afterCodes.has("no_observed_outbound_api")).toBe(false);
   });
 
+  it("logs dynamic_graphql_query as a non-blocking scanner warning and clears it once modeled or triaged", async () => {
+    const { scanRepository } = await import("@groundwork/scanner");
+    const ws = fs.mkdtempSync(path.join(os.tmpdir(), "gw-dyn-gql-gap-"));
+    tmpDirs.push(ws);
+    writeFiles(ws, {
+      "workspace.yaml": "schema_version: 1\nid: dyn-gql-gap\nname: Dyn GQL Gap\nrepos:\n  bff:\n    path: ./repo\n",
+      "domains.yaml": "domains:\n  - id: domain:core\n    name: Core\n",
+      "systems/core/system.yaml": "id: core\nname: Core\npurpose: Core\ndomain: domain:core\nmapped: true\nhomes:\n  bff:\n    repo: bff\n",
+      "systems/core/components/bff/component.yaml": "id: bff\nname: BFF\nkind: service\ndepth: full\ndoes: Aggregates catalog data.\nhome: bff\ninvariants: []\n",
+      "repo/package.json": JSON.stringify({
+        name: "bff",
+        scripts: { start: "node src/index.ts" },
+        dependencies: { "gql-query-builder": "^3.9.0" },
+      }),
+      "repo/src/index.ts": `
+        import * as gqlBuilder from "gql-query-builder";
+        export function getCatalog(fields: string[]) {
+          return gqlBuilder.query({ operation: "catalog", fields });
+        }
+      `,
+    });
+
+    await scanRepository(path.join(ws, "repo"), { outDir: path.join(ws, "evidence/bff") });
+
+    const before = evaluateWorkspace(ws).ledger.entries.find((e) => e.code === "dynamic_graphql_query");
+    expect(before).toBeDefined();
+    expect(before).toMatchObject({
+      code: "dynamic_graphql_query",
+      axis: "scanner",
+      severity: "warning",
+      blocking: false,
+      tier: "advisory",
+    });
+
+    // Triage clears the gap
+    writeFiles(ws, {
+      "systems/core/components/bff/component.yaml": `id: bff
+name: BFF
+kind: service
+depth: full
+does: Aggregates catalog data.
+home: bff
+invariants: []
+triage:
+  - surface: "outbound:dynamic-graphql:src/index.ts"
+    disposition: not_applicable
+    reason: Dynamic field projection verified against catalog subgraph.
+`,
+    });
+
+    const after = evaluateWorkspace(ws).ledger.entries.find((e) => e.code === "dynamic_graphql_query");
+    expect(after).toBeUndefined();
+  });
+
   it("resolves interface->Impl, receiver-qualified Go handlers, inline Hono arrows, and consumer Process methods in findTriggerSymbol", async () => {
     const { buildCallGraphLookup, findTriggerSymbol } = await import("../src/call-graph-synthesis.js");
     const callGraph: any = {

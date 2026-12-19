@@ -144,6 +144,7 @@ export const UNEXPECTED_SCANNER_GAP_CODES: readonly string[] = [
   "unsupported_framework",
   "dynamic_outbound_urls",
   "only_dynamic_api_calls",
+  "dynamic_graphql_query",
 ];
 
 export const POSSIBLE_PATTERN_GAP_CODES: readonly string[] = [
