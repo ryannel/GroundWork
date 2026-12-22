@@ -555,7 +555,13 @@ export function buildSpaceGapLedger(args: {
   }
 
   // 2. Coverage & deferred surface gaps directly from SpaceBindingIndex (guarantees binding == completeness == ledger)
-  const CONFIG_STORE_TABLE_EXTRACTORS = new Set(["terraform", "dotnet-appsettings-store", "spring-config-store"]);
+  const CONFIG_STORE_TABLE_EXTRACTORS = new Set([
+    "terraform",
+    "dotnet-appsettings-store",
+    "spring-config-store",
+    "config-store-connection",
+    "k8s-store-connection",
+  ]);
   const PROBE_ROUTE_KEY_RX =
     /^route:(?:GET|HEAD|ANY):\/(?:health|healthz|ready|readyz|live|livez|readiness|liveness|startup|ping|metrics|actuator|swagger|openapi)(?:\/|$)/i;
   const ENV_EXAMPLE_FILE_RX = /(?:^|\/)\.env\.(?:example|sample|template)$/i;

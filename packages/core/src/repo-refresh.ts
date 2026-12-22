@@ -45,6 +45,8 @@ export interface RepoRefreshItem {
   readonly surfaces_count?: number;
   readonly symbols_count?: number;
   readonly wrappers_count?: number;
+  readonly incremental?: boolean;
+  readonly changed_files_count?: number;
   readonly warnings?: readonly string[];
   readonly error?: string;
 }
@@ -372,7 +374,38 @@ export async function refreshWorkspaceRepos(
 
     try {
       const outDir = path.join(space.root_dir, "evidence", entry.repo_key);
-      const scanRes = await scanRepository(entry.path, { outDir, checkArchived: archivedChecker });
+      // Use incremental git-diff call-graph reuse when the repo was previously scanned with the current scanner
+      // and only a bounded set of files changed since the pinned commit.
+      let incrementalCallGraph:
+        | { readonly previousCallGraph: NonNullable<SpaceModel["evidence"][string]["call_graph"]>; readonly changedFiles: ReadonlySet<string> }
+        | undefined;
+      const prevCg = space.evidence[entry.repo_key]?.call_graph;
+      if (
+        !opts.force &&
+        prevCg &&
+        entry.scanned_commit &&
+        entry.status === "stale" &&
+        entry.scanner_version === SCANNER_VERSION
+      ) {
+        const diffRaw = runGit(entry.path, ["diff", "--name-only", `${entry.scanned_commit}..HEAD`]);
+        if (diffRaw !== undefined) {
+          const changed = new Set(
+            diffRaw
+              .split("\n")
+              .map((l) => l.trim().replace(/\\/g, "/"))
+              .filter(Boolean),
+          );
+          if (changed.size > 0 && changed.size <= 500) {
+            incrementalCallGraph = { previousCallGraph: prevCg, changedFiles: changed };
+          }
+        }
+      }
+
+      const scanRes = await scanRepository(entry.path, {
+        outDir,
+        checkArchived: archivedChecker,
+        ...(incrementalCallGraph ? { incrementalCallGraph } : {}),
+      });
       rescanned++;
       recordItem({
         repo_key: entry.repo_key,
@@ -385,6 +418,7 @@ export async function refreshWorkspaceRepos(
         surfaces_count: scanRes.inventory.summary.total_surfaces,
         symbols_count: scanRes.callGraph.symbols.length,
         wrappers_count: scanRes.callGraph.wrappers.length,
+        ...(incrementalCallGraph ? { incremental: true, changed_files_count: incrementalCallGraph.changedFiles.size } : {}),
         ...(scanRes.warnings.length > 0 ? { warnings: scanRes.warnings } : {}),
       });
     } catch (err) {

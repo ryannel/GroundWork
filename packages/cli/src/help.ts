@@ -1,6 +1,7 @@
 export const TOP_LEVEL_COMMANDS = [
   "init",
   "serve",
+  "mcp",
   "workspace",
   "project",
   "scan",
@@ -50,6 +51,8 @@ GETTING STARTED
                 and agent symlinks (Claude, Codex, Gemini/Antigravity, Copilot),
                 and build the local Web UI.
     serve       Launch the interactive Web UI (default: http://localhost:3456).
+    mcp         Start the stdio MCP server so AI coding agents can query the
+                SQLite System Map directly (find, explore, impact, trace, sql).
     workspace   List, add (clone/connect), init, check, status, and refresh
                 GroundWork workspaces.
     project     Register a new project inside a multi-project workspace.
@@ -219,6 +222,53 @@ SEE ALSO
     groundwork help workspace
     groundwork help skills
     groundwork help serve
+`,
+
+  mcp: `GROUNDWORK-MCP(1)               GroundWork CLI               GROUNDWORK-MCP(1)
+
+NAME
+    groundwork mcp — start a stdio Model Context Protocol (MCP) server for AI
+                     coding agents to query the GroundWork System Map
+
+SYNOPSIS
+    groundwork mcp [--workspace <id|path>] [--project <id>]
+
+DESCRIPTION
+    Exposes GroundWork's local SQLite System Map (.groundwork/index.db) over
+    MCP stdio JSON-RPC 2.0 so coding agents (GitHub Copilot, Claude Code,
+    OpenAI Codex, Cursor, Gemini CLI, Antigravity) can explore architecture,
+    blast radius, execution traces, gaps, and cited source slices in single
+    token-budgeted tool calls instead of multi-turn file scanning.
+
+TOOLS
+    groundwork_list_workspaces   List all discovered workspaces and index status.
+    groundwork_overview          1-call bird's-eye topology (systems, components,
+                                 stores, topics, flows, capabilities, connections).
+    groundwork_find              Unified FTS5 search across architecture entities
+                                 AND scanned code symbols.
+    groundwork_explore           Single-call entity exploration (id, batch ids,
+                                 or query) with connections, execution spine,
+                                 citations, and line-numbered source slices.
+    groundwork_symbol            Code-level symbol lookup: signature, file:line,
+                                 callers, callees, and source slice.
+    groundwork_impact            Multi-hop blast radius (single id or batch ids).
+    groundwork_trace             Shortest-path or downstream execution trace.
+    groundwork_gaps              Inspect coverage, freshness, and depth gaps.
+    groundwork_sql               Read-only SQL SELECT or schema inspection.
+
+OPTIONS
+    --workspace <id|path>   Optional default workspace when callers omit one.
+    --project <id>          Optional default project for multi-project spaces.
+
+EXAMPLE MCP CONFIG
+    {
+      "mcpServers": {
+        "groundwork": {
+          "command": "npm",
+          "args": ["run", "--silent", "groundwork", "--", "mcp"]
+        }
+      }
+    }
 `,
 
   serve: `GROUNDWORK-SERVE(1)             GroundWork CLI             GROUNDWORK-SERVE(1)

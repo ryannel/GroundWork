@@ -510,8 +510,8 @@ describe("Declarative schema, config, spec ownership, and package-root regressio
     const res = await scanRepository(repo);
     const appSettingsTables = res.inventory.surfaces.filter((s) => s.extractor === "dotnet-appsettings-store");
     expect(appSettingsTables.map((t) => `${t.details?.table}:${t.details?.store_kind}`).sort()).toEqual([
-      "Cache:redis",
-      "OrderingDB:sql",
+      "Cache:valkey",
+      "OrderingDB:postgres",
       "Redis:redis",
     ]);
     expect(

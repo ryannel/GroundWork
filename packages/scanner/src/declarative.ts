@@ -24,8 +24,17 @@ import {
   extractSalesforceCustomMetadataSummaries,
   extractSalesforceMetadataSurfaces,
 } from "./declarative-salesforce.js";
-import { extractTerraformSurfaces } from "./declarative-terraform.js";
+import {
+  extractTerraformDirectorySurfaces,
+  type TerraformDirFile,
+} from "./declarative-terraform.js";
 import { resolvePackageRoot } from "./package-roots.js";
+import {
+  classifyCloudStorageHost,
+  classifyStorageConnection,
+  storageDetailsFields,
+  type StorageClassification,
+} from "./storage-classifier.js";
 
 const HTTP_METHODS = new Set(["get", "post", "put", "patch", "delete", "head", "options"]);
 
@@ -848,25 +857,91 @@ function extractDotNetAppSettingsSurfaces(
     }
   }
 
-  // Extract configured CosmosDB / MongoDB / SQL store sections from appsettings.json
+  // Pre-collect ConnectionStrings values so sibling sections (e.g. MongoDb/CosmosDb) can resolve their exact host/provider
+  const docConnectionStrings: Record<string, string> = {};
+  for (const [k, v] of Object.entries(doc)) {
+    if (k.toLowerCase() === "connectionstrings" && v && typeof v === "object" && !Array.isArray(v)) {
+      for (const [ck, cv] of Object.entries(v as Record<string, unknown>)) {
+        if (typeof cv === "string" && cv.trim()) docConnectionStrings[ck.toLowerCase()] = cv.trim();
+      }
+    }
+  }
+
+  // Extract configured CosmosDB / MongoDB / SQL / Blob / Cache / Search store sections from appsettings.json
   for (const [sectionKey, sectionVal] of Object.entries(doc)) {
     if (!sectionVal || typeof sectionVal !== "object" || Array.isArray(sectionVal)) continue;
     const lk = sectionKey.toLowerCase();
     const obj = sectionVal as Record<string, unknown>;
     if (lk.includes("cosmos")) {
       const extractCosmosEntry = (entryKey: string, entryObj: Record<string, unknown>) => {
-        const container = entryObj.ContainerName ?? entryObj.ContainerId ?? entryObj.Container;
+        const container = entryObj.ContainerName ?? entryObj.ContainerId ?? entryObj.Container ?? entryObj.CollectionName;
         const database = entryObj.DatabaseName ?? entryObj.DatabaseId ?? entryObj.Database;
-        const endpoint = entryObj.AccountEndpoint ?? entryObj.Endpoint ?? entryObj.EndpointUri ?? entryObj.Url;
-        let accountHost: string | undefined;
-        if (typeof endpoint === "string" && /^https?:\/\//i.test(endpoint.trim())) {
+        const endpoint =
+          entryObj.AccountEndpoint ?? entryObj.Endpoint ?? entryObj.EndpointUri ?? entryObj.Url ?? entryObj.Uri;
+        const connStr = entryObj.ConnectionString ?? entryObj.ConnectionUri;
+        const apiHint = entryObj.Api ?? entryObj.Kind ?? entryObj.Mode;
+
+        let cls: StorageClassification | undefined;
+        if (typeof connStr === "string" && connStr.trim()) {
+          cls = classifyStorageConnection(connStr.trim(), entryKey);
+        }
+        if (!cls && typeof endpoint === "string" && endpoint.trim()) {
+          cls = classifyStorageConnection(endpoint.trim(), entryKey);
+        }
+        if (!cls) {
+          const hintStr = typeof apiHint === "string" ? apiHint.toLowerCase() : "";
+          if (hintStr.includes("mongo") || lk.includes("mongo")) {
+            cls = {
+              store_kind: hintStr.includes("vcore") ? "cosmosdb-mongodb-vcore" : "cosmosdb-mongodb",
+              storage_provider: "azure-cosmosdb",
+              storage_engine: "mongodb",
+              storage_api: hintStr.includes("vcore") ? "mongodb-vcore" : "mongodb",
+              non_relational: true,
+            };
+          } else if (hintStr.includes("cassandra")) {
+            cls = {
+              store_kind: "cosmosdb-cassandra",
+              storage_provider: "azure-cosmosdb",
+              storage_engine: "cassandra",
+              storage_api: "cassandra",
+              non_relational: true,
+            };
+          } else if (hintStr.includes("gremlin")) {
+            cls = {
+              store_kind: "cosmosdb-gremlin",
+              storage_provider: "azure-cosmosdb",
+              storage_engine: "gremlin",
+              storage_api: "gremlin",
+              non_relational: true,
+            };
+          } else if (hintStr.includes("table")) {
+            cls = {
+              store_kind: "cosmosdb-table",
+              storage_provider: "azure-cosmosdb",
+              storage_engine: "azure-table",
+              storage_api: "table",
+              non_relational: true,
+            };
+          } else {
+            cls = {
+              store_kind: "cosmosdb-sql",
+              storage_provider: "azure-cosmosdb",
+              storage_engine: "cosmos-sql",
+              storage_api: "nosql",
+              non_relational: true,
+            };
+          }
+        }
+
+        let accountHost = cls.account_host;
+        if (!accountHost && typeof endpoint === "string" && /^https?:\/\//i.test(endpoint.trim())) {
           try {
             accountHost = new URL(endpoint.trim()).hostname.toLowerCase();
           } catch {
             // ignore malformed URL
           }
         }
-        const rawTbl = container ?? database;
+        const rawTbl = container ?? database ?? cls.database;
         const tbl =
           typeof rawTbl === "string" && rawTbl.trim() && !/^\$\{/.test(rawTbl.trim())
             ? rawTbl.trim()
@@ -885,7 +960,7 @@ function extractDotNetAppSettingsSurfaces(
             symbol: entryKey,
             details: {
               table: tbl,
-              store_kind: "cosmosdb",
+              ...storageDetailsFields(cls),
               ...(typeof database === "string" && database.trim() ? { database: database.trim() } : {}),
               ...(typeof container === "string" && container.trim() ? { container: container.trim() } : {}),
               ...(accountHost ? { account_host: accountHost } : {}),
@@ -895,9 +970,9 @@ function extractDotNetAppSettingsSurfaces(
       };
 
       const hasDirectCosmosField =
-        "ContainerName" in obj || "ContainerId" in obj || "Container" in obj ||
+        "ContainerName" in obj || "ContainerId" in obj || "Container" in obj || "CollectionName" in obj ||
         "DatabaseName" in obj || "DatabaseId" in obj || "Database" in obj ||
-        "AccountEndpoint" in obj || "Endpoint" in obj;
+        "AccountEndpoint" in obj || "Endpoint" in obj || "ConnectionString" in obj;
       if (hasDirectCosmosField) {
         extractCosmosEntry(sectionKey, obj);
       } else {
@@ -910,8 +985,38 @@ function extractDotNetAppSettingsSurfaces(
         }
         if (!foundNested) extractCosmosEntry(sectionKey, obj);
       }
-    } else if (lk.includes("mongo")) {
-      const db = obj.DatabaseName ?? obj.Database ?? obj.CollectionName;
+    } else if (lk.includes("mongo") || lk.includes("atlas")) {
+      const connVal =
+        obj.ConnectionString ?? obj.ConnectionUri ?? obj.Uri ?? obj.Url ?? obj.Host ?? obj.Endpoint ?? obj.ClusterUrl;
+      let mongoCls: StorageClassification | undefined;
+      if (typeof connVal === "string" && connVal.trim()) {
+        mongoCls = classifyStorageConnection(connVal.trim(), sectionKey);
+      }
+      if (!mongoCls) {
+        for (const [ck, cv] of Object.entries(docConnectionStrings)) {
+          if (ck.includes("mongo") || ck.includes("atlas") || /mongodb(?:\+srv)?:\/\//i.test(cv)) {
+            mongoCls = classifyStorageConnection(cv, ck);
+            if (mongoCls) break;
+          }
+        }
+      }
+      if (!mongoCls) {
+        mongoCls = lk.includes("atlas")
+          ? {
+              store_kind: "mongodb-atlas",
+              storage_provider: "mongodb-atlas",
+              storage_engine: "mongodb",
+              storage_api: "mongodb",
+              non_relational: true,
+            }
+          : {
+              store_kind: "mongodb",
+              storage_engine: "mongodb",
+              storage_api: "mongodb",
+              non_relational: true,
+            };
+      }
+      const db = obj.DatabaseName ?? obj.Database ?? obj.CollectionName ?? mongoCls.database;
       const dbName = typeof db === "string" && db.trim() ? db.trim() : "mongodb";
       const collectionEntries: Array<{ key: string; name: string }> = [];
       for (const [ck, cv] of Object.entries(obj)) {
@@ -939,7 +1044,7 @@ function extractDotNetAppSettingsSurfaces(
               symbol: `${sectionKey}.${col.key}`,
               details: {
                 table: col.name,
-                store_kind: "mongodb",
+                ...storageDetailsFields(mongoCls),
                 ...(dbName !== "mongodb" && dbName !== col.name ? { database: dbName } : {}),
               },
             });
@@ -958,16 +1063,22 @@ function extractDotNetAppSettingsSurfaces(
             extractor: "dotnet-appsettings-store",
             file: relFile,
             symbol: sectionKey,
-            details: { table: dbName, store_kind: "mongodb" },
+            details: { table: dbName, ...storageDetailsFields(mongoCls) },
           });
         }
       }
     } else if (lk.includes("elasticsearch") || lk.includes("opensearch")) {
-      const storeKind = lk.includes("opensearch") ? "opensearch" : "elasticsearch";
+      const connVal = obj.Uri ?? obj.Url ?? obj.Endpoint ?? obj.CloudId ?? obj.ConnectionString;
+      const cls =
+        (typeof connVal === "string" && connVal.trim() ? classifyStorageConnection(connVal.trim(), sectionKey) : undefined) ?? {
+          store_kind: lk.includes("opensearch") ? "opensearch" : "elasticsearch",
+          storage_engine: lk.includes("opensearch") ? "opensearch" : "elasticsearch",
+          non_relational: true,
+        };
       const rawIndex = obj.IndexName ?? obj.DefaultIndex ?? obj.Index ?? obj.AliasName;
       const idxName = typeof rawIndex === "string" && rawIndex.trim() && !/^\$\{|^@/.test(rawIndex.trim())
         ? rawIndex.trim()
-        : storeKind;
+        : cls.store_kind;
       const surfaceId = `table:${idxName}`;
       if (!seen.has(surfaceId)) {
         seen.add(surfaceId);
@@ -980,7 +1091,7 @@ function extractDotNetAppSettingsSurfaces(
           extractor: "dotnet-appsettings-store",
           file: relFile,
           symbol: sectionKey,
-          details: { table: idxName, store_kind: storeKind },
+          details: { table: idxName, ...storageDetailsFields(cls) },
         });
       }
     } else if (lk.includes("tablestorage") || lk.includes("storagetable")) {
@@ -999,7 +1110,40 @@ function extractDotNetAppSettingsSurfaces(
             extractor: "dotnet-appsettings-store",
             file: relFile,
             symbol: sectionKey,
-            details: { table: tbl, store_kind: "azure-table" },
+            details: {
+              table: tbl,
+              store_kind: "azure-table",
+              storage_provider: "azure-storage",
+              storage_engine: "azure-table",
+            },
+          });
+        }
+      }
+    } else if (lk.includes("blobstorage") || lk.includes("azureblob")) {
+      const rawCont = obj.ContainerName ?? obj.Container ?? obj.AccountName;
+      const connVal = obj.ConnectionString ?? obj.ServiceUri ?? obj.Endpoint ?? obj.Url;
+      const cls =
+        (typeof connVal === "string" && connVal.trim() ? classifyStorageConnection(connVal.trim(), sectionKey) : undefined) ?? {
+          store_kind: "azure-blob",
+          storage_provider: "azure-storage",
+          storage_engine: "azure-blob",
+          non_relational: true,
+        };
+      if (typeof rawCont === "string" && rawCont.trim() && !/^\$\{|^@/.test(rawCont.trim())) {
+        const tbl = rawCont.trim();
+        const surfaceId = `table:${tbl}`;
+        if (!seen.has(surfaceId)) {
+          seen.add(surfaceId);
+          surfaces.push({
+            surface_id: surfaceId,
+            kind: "table",
+            facet: "stores",
+            package_root: pkgRoot,
+            denominator: "declarative_spec",
+            extractor: "dotnet-appsettings-store",
+            file: relFile,
+            symbol: sectionKey,
+            details: { table: tbl, ...storageDetailsFields(cls) },
           });
         }
       }
@@ -1011,9 +1155,26 @@ function extractDotNetAppSettingsSurfaces(
         // Skip telemetry and message brokers (EventBus, RabbitMQ, Kafka, ServiceBus, amqp://)
         if (NON_STORE_CONN_KEY_RX.test(cl) || NON_STORE_CONN_VAL_RX.test(trimmedVal)) continue;
         const isRedis = REDIS_CONN_KEY_RX.test(cl) || REDIS_CONN_VAL_RX.test(trimmedVal);
-        const mDb = !isRedis ? trimmedVal.match(/(?:Database|Initial Catalog)\s*=\s*([^;]+)/i) : null;
-        const tbl = mDb?.[1]?.trim() || connKey;
-        const storeKind = isRedis ? "redis" : cl.includes("cosmos") ? "cosmosdb" : "sql";
+        const cls = classifyStorageConnection(trimmedVal, connKey);
+        const isCacheKind =
+          isRedis ||
+          cls?.storage_engine === "redis" ||
+          cls?.storage_engine === "valkey" ||
+          cls?.storage_engine === "memcached";
+        const mDb = !isCacheKind ? trimmedVal.match(/(?:Database|Initial Catalog)\s*=\s*([^;]+)/i) : null;
+        const tbl = mDb?.[1]?.trim() || (!isCacheKind ? cls?.database : undefined) || connKey;
+        const fallbackCls: StorageClassification = isRedis
+          ? { store_kind: "redis", storage_engine: "redis", non_relational: true }
+          : cl.includes("cosmos")
+            ? {
+                store_kind: "cosmosdb-sql",
+                storage_provider: "azure-cosmosdb",
+                storage_engine: "cosmos-sql",
+                storage_api: "nosql",
+                non_relational: true,
+              }
+            : { store_kind: "sql", storage_engine: "sql", non_relational: false };
+        const effectiveCls = cls ?? fallbackCls;
         const surfaceId = `table:${tbl}`;
         if (!seen.has(surfaceId)) {
           seen.add(surfaceId);
@@ -1026,7 +1187,10 @@ function extractDotNetAppSettingsSurfaces(
             extractor: "dotnet-appsettings-store",
             file: relFile,
             symbol: `ConnectionStrings.${connKey}`,
-            details: { table: tbl, store_kind: storeKind },
+            details: {
+              table: tbl,
+              ...storageDetailsFields(effectiveCls),
+            },
           });
         }
       }
@@ -1189,6 +1353,145 @@ function extractSpringApplicationConfigSurfaces(
   const urlKeyRx = /(?:^|[-_.])(?:url|uri|base[-_]?url|endpoint|host|service[-_]?url|api[-_]?url)$/i;
   const kafkaTopicKeyRx = /(?:^|[-_.])(?:topic|topics|destination|queue|channel)s?$/i;
 
+  // Pre-collect Spring structured storage configs so paired keys (e.g. mongodb.uri + mongodb.database,
+  // azure.cosmos.endpoint + azure.cosmos.database) resolve together with exact cloud provider & API.
+  const springFlat = new Map<string, string>();
+  const collectSpringFlat = (node: unknown, parts: string[]): void => {
+    if (!node || typeof node !== "object" || Array.isArray(node)) return;
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      const next = [...parts, k];
+      if (typeof v === "string") {
+        springFlat.set(next.join(".").toLowerCase(), v.trim().replace(/\$\{[^:}]+:([^}]+)\}/g, "$1"));
+      } else if (v && typeof v === "object" && !Array.isArray(v)) {
+        collectSpringFlat(v, next);
+      }
+    }
+  };
+  collectSpringFlat(doc, []);
+
+  const emitSpringStore = (tblName: string, symbol: string, cls: StorageClassification, extra?: Record<string, unknown>) => {
+    const surfaceId = `table:${tblName}`;
+    if (seen.has(surfaceId)) return;
+    seen.add(surfaceId);
+    surfaces.push({
+      surface_id: surfaceId,
+      kind: "table",
+      facet: "stores",
+      package_root: pkgRoot,
+      denominator: "declarative_spec",
+      extractor: "spring-config-store",
+      file: relFile,
+      symbol,
+      details: {
+        table: tblName,
+        ...storageDetailsFields(cls),
+        ...(extra ?? {}),
+      },
+    });
+  };
+
+  // Spring Data MongoDB (can be MongoDB Atlas, Azure Cosmos DB Mongo API/vCore, AWS DocumentDB, or self-hosted MongoDB)
+  const mongoUri = springFlat.get("spring.data.mongodb.uri");
+  const mongoHost = springFlat.get("spring.data.mongodb.host");
+  const mongoDb = springFlat.get("spring.data.mongodb.database");
+  if (mongoUri || mongoHost || mongoDb) {
+    const cls =
+      (mongoUri ? classifyStorageConnection(mongoUri, "spring.data.mongodb.uri") : undefined) ??
+      (mongoHost ? classifyCloudStorageHost(mongoHost) : undefined) ?? {
+        store_kind: "mongodb",
+        storage_engine: "mongodb",
+        storage_api: "mongodb",
+        non_relational: true,
+      };
+    const resolvedDb =
+      (mongoDb && /^[a-zA-Z0-9_.-]+$/.test(mongoDb) ? mongoDb : undefined) ??
+      cls.database ??
+      "mongodb-db";
+    emitSpringStore(resolvedDb, mongoUri ? "spring.data.mongodb.uri" : "spring.data.mongodb.database", cls);
+  }
+
+  // Spring Cloud Azure Cosmos DB
+  const cosmosEndpoint = springFlat.get("spring.cloud.azure.cosmos.endpoint");
+  const cosmosDb = springFlat.get("spring.cloud.azure.cosmos.database");
+  if (cosmosEndpoint || cosmosDb) {
+    const cls =
+      (cosmosEndpoint ? classifyStorageConnection(cosmosEndpoint, "spring.cloud.azure.cosmos.endpoint") : undefined) ?? {
+        store_kind: "cosmosdb-sql",
+        storage_provider: "azure-cosmosdb",
+        storage_engine: "cosmos-sql",
+        storage_api: "nosql",
+        non_relational: true,
+      };
+    const tbl =
+      (cosmosDb && /^[a-zA-Z0-9_.-]+$/.test(cosmosDb) ? cosmosDb : undefined) ??
+      cls.account_host?.split(".")[0] ??
+      "cosmos-db";
+    emitSpringStore(tbl, cosmosEndpoint ? "spring.cloud.azure.cosmos.endpoint" : "spring.cloud.azure.cosmos.database", cls);
+  }
+
+  // Spring Datasource / R2DBC
+  for (const dsKey of ["spring.datasource.url", "spring.r2dbc.url"] as const) {
+    const dsVal = springFlat.get(dsKey);
+    if (!dsVal) continue;
+    const cls = classifyStorageConnection(dsVal, dsKey) ?? {
+      store_kind: "sql",
+      storage_engine: "sql",
+      non_relational: false,
+    };
+    const mDb = dsVal.match(/\/([a-zA-Z0-9_-]+)(?:\?|;|$)/);
+    const tbl = cls.database ?? (mDb?.[1] && !/^\$\{/.test(mDb[1]) ? mDb[1] : `${cls.store_kind}-db`);
+    emitSpringStore(tbl, dsKey, cls);
+  }
+
+  // Spring Data Redis
+  const redisUrl = springFlat.get("spring.data.redis.url") ?? springFlat.get("spring.redis.url");
+  const redisHost = springFlat.get("spring.data.redis.host") ?? springFlat.get("spring.redis.host");
+  if (redisUrl || redisHost) {
+    const cls =
+      (redisUrl ? classifyStorageConnection(redisUrl, "spring.data.redis.url") : undefined) ??
+      (redisHost ? classifyCloudStorageHost(redisHost) : undefined) ?? {
+        store_kind: "redis",
+        storage_engine: "redis",
+        non_relational: true,
+      };
+    const tbl = cls.account_host?.split(".")[0] ?? "redis";
+    emitSpringStore(tbl, redisUrl ? "spring.data.redis.url" : "spring.data.redis.host", cls);
+  }
+
+  // Spring Cloud Azure Storage Blob
+  const blobEndpoint = springFlat.get("spring.cloud.azure.storage.blob.endpoint");
+  const blobContainer = springFlat.get("spring.cloud.azure.storage.blob.container-name");
+  const blobAccount = springFlat.get("spring.cloud.azure.storage.blob.account-name");
+  if (blobEndpoint || blobContainer || blobAccount) {
+    const cls =
+      (blobEndpoint ? classifyStorageConnection(blobEndpoint, "spring.cloud.azure.storage.blob.endpoint") : undefined) ?? {
+        store_kind: "azure-blob",
+        storage_provider: "azure-storage",
+        storage_engine: "azure-blob",
+        ...(blobAccount ? { account_host: `${blobAccount}.blob.core.windows.net`.toLowerCase() } : {}),
+        non_relational: true,
+      };
+    const tbl = blobContainer ?? blobAccount ?? cls.account_host?.split(".")[0] ?? "azure-blob";
+    emitSpringStore(tbl, "spring.cloud.azure.storage.blob", cls);
+  }
+
+  const SPRING_HANDLED_STORE_KEYS = new Set([
+    "spring.data.mongodb.uri",
+    "spring.data.mongodb.host",
+    "spring.data.mongodb.database",
+    "spring.datasource.url",
+    "spring.r2dbc.url",
+    "spring.cloud.azure.cosmos.endpoint",
+    "spring.cloud.azure.cosmos.database",
+    "spring.data.redis.url",
+    "spring.data.redis.host",
+    "spring.redis.url",
+    "spring.redis.host",
+    "spring.cloud.azure.storage.blob.endpoint",
+    "spring.cloud.azure.storage.blob.container-name",
+    "spring.cloud.azure.storage.blob.account-name",
+  ]);
+
   const walk = (node: unknown, pathParts: string[], inKafka: boolean): void => {
     if (!node || typeof node !== "object") return;
     if (Array.isArray(node)) {
@@ -1206,37 +1509,7 @@ function extractSpringApplicationConfigSurfaces(
         const trimmed = v.trim();
         const resolved = trimmed.replace(/\$\{[^:}]+:([^}]+)\}/g, "$1");
 
-        // Spring Data / Datasource / Redis database config
-        if (
-          joinedPath === "spring.data.mongodb.uri" ||
-          joinedPath === "spring.data.mongodb.database" ||
-          joinedPath === "spring.datasource.url" ||
-          joinedPath === "spring.r2dbc.url"
-        ) {
-          let dbName = "";
-          if (joinedPath.endsWith(".database") && /^[a-zA-Z0-9_.-]+$/.test(resolved)) {
-            dbName = resolved;
-          } else {
-            const mDb = resolved.match(/\/([a-zA-Z0-9_-]+)(?:\?|$)/);
-            if (mDb && mDb[1] && !/^\$\{/.test(mDb[1])) dbName = mDb[1];
-          }
-          const storeKind = joinedPath.includes("mongodb") ? "mongodb" : "sql";
-          const tblName = dbName || `${storeKind}-db`;
-          const surfaceId = `table:${tblName}`;
-          if (!seen.has(surfaceId)) {
-            seen.add(surfaceId);
-            surfaces.push({
-              surface_id: surfaceId,
-              kind: "table",
-              facet: "stores",
-              package_root: pkgRoot,
-              denominator: "declarative_spec",
-              extractor: "spring-config-store",
-              file: relFile,
-              symbol: nextPath.join("."),
-              details: { table: tblName, store_kind: storeKind },
-            });
-          }
+        if (SPRING_HANDLED_STORE_KEYS.has(joinedPath)) {
           continue;
         }
 
@@ -1626,6 +1899,7 @@ export function extractDeclarativeSurfaces(
   const crossFileSqlAlters: SqlAlterColumnClause[] = [];
   const crossFileSqlFks: SqlForeignKeyClause[] = [];
   const devAppSettingsFiles: Array<{ absFile: string; relFile: string; pkgRoot: string }> = [];
+  const terraformFilesByDir = new Map<string, TerraformDirFile[]>();
 
   for (const absFile of sortedFiles) {
     const relFile = path.relative(repoDir, absFile);
@@ -1674,8 +1948,18 @@ export function extractDeclarativeSurfaces(
       continue;
     }
 
-    if (ext === ".tf" && !TEST_SPEC_DIR_RX.test(normRel)) {
-      surfaces.push(...extractTerraformSurfaces(absFile, relFile, pkgRoot));
+    if (
+      (ext === ".tf" ||
+        base.endsWith(".tf.json") ||
+        ext === ".tfvars" ||
+        base.endsWith(".tfvars.json") ||
+        base === "terragrunt.hcl") &&
+      !TEST_SPEC_DIR_RX.test(normRel)
+    ) {
+      const dirKey = path.dirname(absFile);
+      const list = terraformFilesByDir.get(dirKey) ?? [];
+      list.push({ absFile, relFile, pkgRoot });
+      terraformFilesByDir.set(dirKey, list);
       continue;
     }
 
@@ -1831,7 +2115,13 @@ export function extractDeclarativeSurfaces(
                 extractor: "azure-functions-json",
                 file: relFile,
                 symbol: funcName,
-                details: { table: tbl, store_kind: "cosmosdb" },
+                details: {
+                  table: tbl,
+                  store_kind: "cosmosdb-sql",
+                  storage_provider: "azure-cosmosdb",
+                  storage_engine: "cosmos-sql",
+                  storage_api: "nosql",
+                },
               });
             }
           } else if (
@@ -1855,6 +2145,21 @@ export function extractDeclarativeSurfaces(
           } else if (bType === "cosmosdb" || bType === "table" || bType === "sql") {
             const tbl = String(b.containerName ?? b.collectionName ?? b.tableName ?? b.commandText ?? b.databaseName ?? "").trim();
             if (tbl && !/\s/.test(tbl)) {
+              const storeDetails =
+                bType === "cosmosdb"
+                  ? {
+                      store_kind: "cosmosdb-sql",
+                      storage_provider: "azure-cosmosdb",
+                      storage_engine: "cosmos-sql",
+                      storage_api: "nosql",
+                    }
+                  : bType === "table"
+                    ? {
+                        store_kind: "azure-table",
+                        storage_provider: "azure-storage",
+                        storage_engine: "azure-table",
+                      }
+                    : { store_kind: "sql", storage_engine: "sql" };
               surfaces.push({
                 surface_id: `table:${tbl}`,
                 kind: "table",
@@ -1864,7 +2169,7 @@ export function extractDeclarativeSurfaces(
                 extractor: "azure-functions-json",
                 file: relFile,
                 symbol: funcName,
-                details: { table: tbl, store_kind: bType },
+                details: { table: tbl, ...storeDetails },
               });
             }
           }
@@ -2060,6 +2365,14 @@ export function extractDeclarativeSurfaces(
 
     if ((ext === ".yaml" || ext === ".yml") && !TEST_SPEC_DIR_RX.test(normRel)) {
       surfaces.push(...extractK8sAndHelmSurfaces(absFile, relFile, pkgRoot));
+    }
+  }
+
+  // Extract directory-scoped Terraform & Terragrunt surfaces (resolving variables, locals, tfvars, and parent accounts)
+  for (const dirKey of [...terraformFilesByDir.keys()].sort()) {
+    const dirFiles = terraformFilesByDir.get(dirKey);
+    if (dirFiles && dirFiles.length > 0) {
+      surfaces.push(...extractTerraformDirectorySurfaces(dirFiles));
     }
   }
 

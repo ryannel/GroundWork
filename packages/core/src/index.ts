@@ -15,6 +15,7 @@ export * from "./cites.js";
 export * from "./gap-ledger.js";
 export * from "./store/sqlite-store.js";
 export * from "./query/index.js";
+export * from "./query/format.js";
 export * from "./skills-sync.js";
 export * from "./plan-apply.js";
 export * from "./plan-gates.js";

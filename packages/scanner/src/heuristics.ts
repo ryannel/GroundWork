@@ -1055,7 +1055,7 @@ function extractGoSurfaces(
         extractor: "go-azblob",
         file: relFile,
         lines: [i + 1, i + 1],
-        details: { table: "azure-blob-storage", store_kind: "blob" },
+        details: { table: "azure-blob-storage", store_kind: "azure-blob", storage_provider: "azure-storage", storage_engine: "azure-blob" },
       });
     } else if (/\bmongo\.Connect\(/.test(line)) {
       surfaces.push({
@@ -4412,7 +4412,7 @@ function extractCSharpSurfaces(
         extractor: "cosmos-dotnet",
         file: relFile,
         lines: [i + 1, i + 1],
-        details: { table: tbl, store_kind: "cosmosdb" },
+        details: { table: tbl, store_kind: "cosmosdb-sql", storage_provider: "azure-cosmosdb", storage_engine: "cosmos-sql", storage_api: "nosql" },
       });
     } else if (cosmosClientCtor.test(line)) {
       pushUnique({
@@ -4424,7 +4424,7 @@ function extractCSharpSurfaces(
         extractor: "cosmos-dotnet",
         file: relFile,
         lines: [i + 1, i + 1],
-        details: { table: "cosmos-db", store_kind: "cosmosdb" },
+        details: { table: "cosmos-db", store_kind: "cosmosdb-sql", storage_provider: "azure-cosmosdb", storage_engine: "cosmos-sql", storage_api: "nosql" },
       });
     }
 
@@ -4840,7 +4840,7 @@ function extractCSharpSurfaces(
         extractor: "azure-functions",
         file: relFile,
         lines: [i + 1, i + 1],
-        details: { table: container, database: db, store_kind: "cosmosdb" },
+        details: { table: container, database: db, store_kind: "cosmosdb-sql", storage_provider: "azure-cosmosdb", storage_engine: "cosmos-sql", storage_api: "nosql" },
       });
     }
 

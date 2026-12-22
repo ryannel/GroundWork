@@ -26,7 +26,7 @@ import {
   type SurfaceRecord,
   type WorkspaceMemberRef,
 } from "@groundwork/schema";
-import { buildCallGraphEvidence } from "./call-graph.js";
+import { buildCallGraphEvidence, type IncrementalCallGraphInput } from "./call-graph.js";
 import { buildCiteAnchors } from "./cite-anchors.js";
 import { crossCheckRoutes } from "./cross-check.js";
 import { extractDeclarativeSurfaces } from "./declarative.js";
@@ -36,7 +36,9 @@ import {
   resolveSpringChannels,
   enrichSurfacesWithConfig,
   extractConfigServiceUrlSurfaces,
+  extractConfigStoreSurfaces,
 } from "./declarative-config.js";
+import { isNonRelationalStoreKind } from "./storage-classifier.js";
 import {
   ArchivedRepositoryError,
   isGitHubRepoArchived,
@@ -69,6 +71,8 @@ export interface ScanOptions {
   readonly skipArchivedCheck?: boolean;
   /** Optional override for archived-repo detection (primarily for testing). */
   readonly checkArchived?: (remote: string) => boolean;
+  /** Optional incremental call-graph reuse input (re-parses only changed files). */
+  readonly incrementalCallGraph?: IncrementalCallGraphInput;
 }
 
 function sortSurfaces(surfaces: SurfaceRecord[]): SurfaceRecord[] {
@@ -241,7 +245,7 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
   const SOURCE_OR_SPEC_EXTS = new Set([
     ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs",
     ".cs", ".java", ".kt", ".go", ".py", ".rs", ".cls", ".trigger",
-    ".sql", ".prisma", ".graphql", ".gql", ".graphqls", ".proto", ".tf",
+    ".sql", ".prisma", ".graphql", ".gql", ".graphqls", ".proto", ".tf", ".hcl", ".tfvars",
   ]);
   const skippedLargeFilesSet = new Set<string>();
   const fileCache = new Map<string, string>();
@@ -290,10 +294,18 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
   const configUrls = extractConfigServiceUrlSurfaces(absRepo, allFiles, package_roots).filter(
     (s) => !declarativeOutboundKeys.has(`${s.file}|${String(s.details?.host ?? "")}|${String(s.details?.path ?? "")}`),
   );
+  const declarativeStoreKeys = new Set(
+    declarative
+      .filter((s) => s.kind === "table")
+      .map((s) => `${s.file}|${s.surface_id}`),
+  );
+  const configStores = extractConfigStoreSurfaces(absRepo, allFiles, package_roots).filter(
+    (s) => !declarativeStoreKeys.has(`${s.file}|${s.surface_id}`),
+  );
   issues.push(...detectUnparsedConfigUrlFiles(absRepo, allFiles, package_roots, [...declarative, ...configUrls]));
   const heuristics = extractHeuristicSurfaces(absRepo, allFiles, package_roots, readFileCached);
   const configIndex = buildRepoConfigIndex(absRepo, allFiles);
-  const enriched = enrichSurfacesWithConfig([...declarative, ...configUrls, ...heuristics], configIndex);
+  const enriched = enrichSurfacesWithConfig([...declarative, ...configUrls, ...configStores, ...heuristics], configIndex);
   const initialSurfaces = resolveSpringChannels(absRepo, allFiles, package_roots, enriched, issues);
   const partialFiles = new Map<string, string[]>();
   const { callGraph, propagatedOutbounds, resolvedWrapperSpans } = buildCallGraphEvidence(
@@ -311,6 +323,7 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
       files.push(file);
       partialFiles.set(pkg, files);
     },
+    options.incrementalCallGraph,
   );
   for (const [pkg, files] of partialFiles) {
     issues.push({ code: "partial_ast_coverage", package_root: pkg, file: files[0]!,
@@ -571,6 +584,8 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
     "terraform",
     "dotnet-appsettings-store",
     "spring-config-store",
+    "config-store-connection",
+    "k8s-store-connection",
     "cosmos-dotnet",
     "go-redis",
     "go-azblob",
@@ -578,23 +593,10 @@ export async function scanRepository(repoDir: string, options: ScanOptions = {})
     "go-sql",
     "otel-collector-exporter",
   ]);
-  const NON_RELATIONAL_STORE_KINDS = new Set([
-    "opensearch",
-    "elasticsearch",
-    "search",
-    "redis",
-    "valkey",
-    "mongodb",
-    "cosmosdb",
-    "dynamodb",
-    "blob",
-    "kv",
-    "cache",
-  ]);
   const relTableSurfaces = surfaces.filter((s) => {
     if (s.kind !== "table" || NON_TABLE_EXTRACTORS.has(s.extractor)) return false;
     const storeKind = typeof s.details?.store_kind === "string" ? s.details.store_kind.toLowerCase() : undefined;
-    if (storeKind && NON_RELATIONAL_STORE_KINDS.has(storeKind)) return false;
+    if (isNonRelationalStoreKind(storeKind)) return false;
     return true;
   });
   const emptyTables = relTableSurfaces.filter((s) => {

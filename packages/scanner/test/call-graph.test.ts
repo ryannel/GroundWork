@@ -1108,4 +1108,50 @@ public class EventPublisher(
     // Azure EventGrid client publish also emits a topic surface
     expect(res.inventory.surfaces.some((s) => s.kind === "topic" && s.extractor === "azure-eventgrid")).toBe(true);
   });
+
+  it("extracts compact declaration signatures and supports incremental call-graph reuse for unchanged files", async () => {
+    const repo = makeTmpDir();
+    fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+    fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "inc-test" }));
+    fs.writeFileSync(
+      path.join(repo, "src/math.ts"),
+      `export function computeTotal(price: number, qty: number): number {\n  return price * qty;\n}\n`,
+    );
+    fs.writeFileSync(
+      path.join(repo, "src/checkout.ts"),
+      `import { computeTotal } from "./math";\nexport function checkout(price: number): number {\n  return computeTotal(price, 2);\n}\n`,
+    );
+
+    const first = await scanRepository(repo);
+    const mathSym = first.callGraph.symbols.find((s) => s.name === "computeTotal");
+    expect(mathSym?.signature).toContain("export function computeTotal(price: number, qty: number): number");
+
+    // Modify only src/checkout.ts and run incremental scan passing previousCallGraph + changedFiles
+    fs.writeFileSync(
+      path.join(repo, "src/checkout.ts"),
+      `import { computeTotal } from "./math";\nexport function checkout(price: number, qty: number): number {\n  return computeTotal(price, qty);\n}\n`,
+    );
+    const second = await scanRepository(repo, {
+      incrementalCallGraph: {
+        previousCallGraph: first.callGraph,
+        changedFiles: new Set(["src/checkout.ts"]),
+      },
+    });
+
+    // Unchanged file symbol & signature preserved
+    const preservedMath = second.callGraph.symbols.find((s) => s.name === "computeTotal");
+    expect(preservedMath?.signature).toBe(mathSym?.signature);
+
+    // Changed file signature updated and cross-file edge still resolved
+    const updatedCheckout = second.callGraph.symbols.find((s) => s.name === "checkout");
+    expect(updatedCheckout?.signature).toContain("qty: number");
+    expect(second.callGraph.edges).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          from_symbol: "src/checkout.ts::checkout",
+          to_symbol: "src/math.ts::computeTotal",
+        }),
+      ]),
+    );
+  });
 });

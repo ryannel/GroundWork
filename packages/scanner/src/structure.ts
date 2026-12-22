@@ -33,6 +33,8 @@ const SOURCE_EXTS = new Set([
   ".h",
   ".hpp",
   ".swift",
+  ".tf",
+  ".hcl",
   ".cls",
   ".trigger",
 ]);
@@ -463,6 +465,13 @@ function detectEntrypoints(pkgDir: string, pkg: PackageRoot, pkgFiles: readonly 
         add({ path: candidate, name: pkg.name, kind: "binary", command: `python ${candidate}` });
       }
     }
+  } else if (pkg.language === "terraform") {
+    for (const candidate of ["main.tf", "terragrunt.hcl", "versions.tf", "terraform.tf"]) {
+      if (pkgFiles.includes(candidate)) {
+        add({ path: candidate, name: pkg.name, kind: "script", command: candidate === "terragrunt.hcl" ? "terragrunt apply" : "terraform apply" });
+        break;
+      }
+    }
   }
 
   if (pkgFiles.includes("Dockerfile")) {
@@ -496,7 +505,25 @@ const TECH_RULES: ReadonlyArray<{ pattern: RegExp; category: string; label?: str
   { pattern: /\bdrizzle\b/i, category: "Database", label: "Drizzle ORM" },
   { pattern: /\bsqlalchemy\b/i, category: "Database", label: "SQLAlchemy" },
   { pattern: /\bsqlx\b/i, category: "Database", label: "SQLx" },
-  { pattern: /\bredis\b|ioredis/i, category: "Database", label: "Redis" },
+  { pattern: /azure-cosmos|azcosmos|microsoft\.azure\.cosmos|spring-data-cosmos/i, category: "Database", label: "Azure Cosmos DB" },
+  { pattern: /mongodbatlas/i, category: "Database", label: "MongoDB Atlas" },
+  { pattern: /mongodb|mongoose|pymongo/i, category: "Database", label: "MongoDB" },
+  { pattern: /dynamodb/i, category: "Database", label: "Amazon DynamoDB" },
+  { pattern: /firestore/i, category: "Database", label: "Google Cloud Firestore" },
+  { pattern: /spanner/i, category: "Database", label: "Google Cloud Spanner" },
+  { pattern: /bigquery/i, category: "Database", label: "Google BigQuery" },
+  { pattern: /snowflake/i, category: "Database", label: "Snowflake" },
+  { pattern: /opensearch/i, category: "Database", label: "OpenSearch" },
+  { pattern: /elasticsearch|elastic\.clients/i, category: "Database", label: "Elasticsearch" },
+  { pattern: /\bredis\b|ioredis|stackexchange\.redis/i, category: "Database", label: "Redis" },
+  // Infrastructure as Code
+  { pattern: /^terraform$/i, category: "Infrastructure as Code", label: "Terraform" },
+  { pattern: /^terraform-provider-azurerm$/i, category: "Infrastructure as Code", label: "Terraform (AzureRM)" },
+  { pattern: /^terraform-provider-aws$/i, category: "Infrastructure as Code", label: "Terraform (AWS)" },
+  { pattern: /^terraform-provider-google/i, category: "Infrastructure as Code", label: "Terraform (Google Cloud)" },
+  { pattern: /^terraform-provider-mongodbatlas$/i, category: "Infrastructure as Code", label: "Terraform (MongoDB Atlas)" },
+  { pattern: /^terraform-provider-snowflake$/i, category: "Infrastructure as Code", label: "Terraform (Snowflake)" },
+  { pattern: /^terraform-provider-([a-z0-9_-]+)$/i, category: "Infrastructure as Code" },
   // Messaging & Cloud
   { pattern: /go\/pubsub|google-cloud-pubsub|pubsub/i, category: "Cloud & Messaging", label: "Google Cloud Pub/Sub" },
   { pattern: /go\/storage|google-cloud-storage/i, category: "Cloud & Messaging", label: "Google Cloud Storage" },

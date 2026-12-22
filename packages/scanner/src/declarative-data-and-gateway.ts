@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { SurfaceRecord } from "@groundwork/schema";
+import { classifyDatabaseEngine, storageDetailsFields } from "./storage-classifier.js";
 
 function stripSqlComments(raw: string): string {
   return raw
@@ -544,6 +545,15 @@ export function extractPrismaSchemaSurfaces(
 
   const lines = raw.split(/\r?\n/);
 
+  // Detect Prisma datasource provider (e.g. `datasource db { provider = "postgresql" | "mongodb" | "mysql" | "sqlserver" | "sqlite" | "cockroachdb" }`)
+  const dsMatch = raw.match(/\bdatasource\s+[A-Za-z_][A-Za-z0-9_]*\s*\{([\s\S]*?)\}/);
+  const providerMatch = dsMatch?.[1]?.match(/\bprovider\s*=\s*"([^"]+)"/);
+  const prismaProvider = providerMatch?.[1]?.trim().toLowerCase();
+  const prismaStoreCls = prismaProvider ? classifyDatabaseEngine(prismaProvider) : undefined;
+  const prismaStoreFields = prismaStoreCls
+    ? storageDetailsFields(prismaStoreCls)
+    : { store_kind: "sql", storage_engine: "sql" };
+
   interface ParsedModel {
     readonly modelName: string;
     readonly tableName: string;
@@ -702,7 +712,7 @@ export function extractPrismaSchemaSurfaces(
       details: {
         table: mod.tableName,
         ...(mod.tableName !== mod.modelName ? { model: mod.modelName } : {}),
-        store_kind: "sql",
+        ...prismaStoreFields,
         columns: columnDefs.map((c) => c.name),
         column_defs: columnDefs,
       },

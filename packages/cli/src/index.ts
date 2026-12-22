@@ -33,6 +33,8 @@ import {
   exportPlanOrchestrate,
   findNearestWorkspaceDir,
   formatCapabilityRevisionDiffMarkdown,
+  formatOverviewMarkdown,
+  formatSymbolMarkdown,
   initCapability,
   initPlan,
   listCapabilityRevisions,
@@ -43,8 +45,10 @@ import {
   queryContext,
   queryFind,
   queryImpact,
+  queryOverview,
   querySchema,
   querySql,
+  querySymbol,
   queryTrace,
   reanchorMovedCitesInSpace,
   rebaseCapabilityRevision,
@@ -70,6 +74,7 @@ import {
 import { exportJsonSchemas, generateSchemaMarkdown, type PlanGate } from "@groundwork/schema";
 import { checkCiteAnchors, scanRepository } from "@groundwork/scanner";
 import { startServer } from "./server.js";
+import { startMcpServer } from "./mcp.js";
 import { addWorkspace } from "./workspace-add.js";
 import { addProject, enrichRepoStatusWithGitDivergence, formatRepoStatusLine } from "./project-add.js";
 import { printHelp, suggestCommand, TOP_LEVEL_COMMANDS } from "./help.js";
@@ -567,6 +572,17 @@ async function main(): Promise<void> {
       const root = findGroundworkRoot();
       const uiDistDir = path.join(root, "packages", "ui", "dist");
       startServer({ groundworkRoot: root, port, uiDistDir });
+      return;
+    }
+
+    if (cmd === "mcp") {
+      const root = findGroundworkRoot();
+      startMcpServer({
+        groundworkRoot: root,
+        defaultWorkspace: getFlag(args, "--workspace"),
+        defaultProject: getFlag(args, "--project"),
+        version: readCliVersion(),
+      });
       return;
     }
 
@@ -1212,12 +1228,46 @@ async function main(): Promise<void> {
           "gaps",
           "completeness",
           "sql",
+          "overview",
+          "symbol",
         ])
       ) {
         return;
       }
 
       const { spaceDir } = resolveSpaceDirFromArgs(args);
+
+      if (sub === "overview") {
+        const res = withSpaceStore(spaceDir, (store) => queryOverview(store));
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        console.log(formatOverviewMarkdown(res, path.basename(spaceDir)));
+        return;
+      }
+
+      if (sub === "symbol") {
+        const query = pos[2];
+        if (!query) throw new Error("Missing <query>. Usage: groundwork map symbol <name|id> [--repo <repo-key>] [--limit <n>]");
+        const repo_key = getFlag(args, "--repo");
+        const limit = parsePositiveInt(getFlag(args, "--limit"), "--limit");
+        const res = withSpaceStore(spaceDir, (store) => querySymbol(store, query, { repo_key, limit }));
+        if (!res) {
+          if (asJson) {
+            console.log(JSON.stringify({ query, symbol: null }, null, 2));
+          } else {
+            console.log(`(no code symbol matching '${query}')`);
+          }
+          return;
+        }
+        if (asJson) {
+          console.log(JSON.stringify(res, null, 2));
+          return;
+        }
+        console.log(formatSymbolMarkdown(res, path.basename(spaceDir)));
+        return;
+      }
 
       if (sub === "find") {
         const query = pos[2] ?? "";

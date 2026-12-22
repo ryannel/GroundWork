@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ExtractorSupport, FacetName, FrameworkDetection, PackageRoot, SubmodulePin } from "@groundwork/schema";
+import { extractTerraformProviders } from "./declarative-terraform.js";
 import { resolveSubmodule } from "./git-pin.js";
 
 const SKIP_DIRS = new Set([
@@ -192,7 +193,18 @@ function parseGoMod(filePath: string, relManifest: string): {
       frameworks.push({ name: fwName, version: ver, facet: "messages_published", support: "partial", source: relManifest });
       frameworks.push({ name: fwName, version: ver, facet: "messages_consumed", support: "partial", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
-    } else if (dep.includes("cloud.google.com/go/storage") || dep.includes("aws-sdk-go") || dep.includes("azure-sdk-for-go/sdk/storage/azblob")) {
+    } else if (
+      dep.includes("cloud.google.com/go/storage") ||
+      dep.includes("cloud.google.com/go/firestore") ||
+      dep.includes("cloud.google.com/go/bigquery") ||
+      dep.includes("cloud.google.com/go/spanner") ||
+      dep.includes("aws-sdk-go") ||
+      dep.includes("azure-sdk-for-go/sdk/storage/azblob") ||
+      dep.includes("azure-sdk-for-go/sdk/data/azcosmos") ||
+      dep.includes("azure-sdk-for-go/sdk/data/aztables") ||
+      dep.includes("elastic/go-elasticsearch") ||
+      dep.includes("opensearch-project/opensearch-go")
+    ) {
       frameworks.push({ name: goDepFrameworkName(dep), version: ver, facet: "stores", support: "partial", source: relManifest });
       keyDeps.push(`${dep}@${ver}`);
     } else if (dep.includes("robfig/cron")) {
@@ -254,8 +266,18 @@ function parsePythonDeps(content: string, relManifest: string): {
   }
   if (lower.includes("sqlalchemy") || lower.includes("psycopg") || lower.includes("asyncpg")) checkDep("sqlalchemy", "stores", "partial");
   if (lower.includes("pymongo") || lower.includes("motor")) checkDep("pymongo", "stores", "partial");
+  if (lower.includes("azure-cosmos")) checkDep("azure-cosmos", "stores", "partial");
+  if (lower.includes("azure-data-tables")) checkDep("azure-data-tables", "stores", "partial");
   if (lower.includes("redis")) checkDep("redis", "stores", "partial");
   if (lower.includes("azure-storage-blob")) checkDep("azure-storage-blob", "stores", "partial");
+  if (lower.includes("boto3")) checkDep("boto3", "stores", "partial");
+  if (lower.includes("google-cloud-firestore")) checkDep("google-cloud-firestore", "stores", "partial");
+  if (lower.includes("google-cloud-bigquery")) checkDep("google-cloud-bigquery", "stores", "partial");
+  if (lower.includes("google-cloud-spanner")) checkDep("google-cloud-spanner", "stores", "partial");
+  if (lower.includes("elasticsearch")) checkDep("elasticsearch", "stores", "partial");
+  if (lower.includes("opensearch-py")) checkDep("opensearch-py", "stores", "partial");
+  if (lower.includes("snowflake-connector-python")) checkDep("snowflake-connector-python", "stores", "partial");
+  if (lower.includes("pymysql") || lower.includes("mysql-connector")) checkDep("pymysql", "stores", "partial");
   if (lower.includes("google-cloud-pubsub")) {
     checkDep("google-cloud-pubsub", "messages_published", "partial");
     checkDep("google-cloud-pubsub", "messages_consumed", "partial");
@@ -361,6 +383,25 @@ function parsePackageJson(filePath: string, relManifest: string): {
   check("kysely", "stores", "partial");
   check("drizzle-orm", "stores", "partial");
   check("pg", "stores", "partial");
+  check("mysql2", "stores", "partial");
+  check("mssql", "stores", "partial");
+  check("better-sqlite3", "stores", "partial");
+  check("@azure/cosmos", "stores", "partial");
+  check("@azure/storage-blob", "stores", "partial");
+  check("@azure/data-tables", "stores", "partial");
+  check("mongodb", "stores", "partial");
+  check("mongoose", "stores", "partial");
+  check("redis", "stores", "partial");
+  check("ioredis", "stores", "partial");
+  check("@aws-sdk/client-dynamodb", "stores", "partial");
+  check("@aws-sdk/lib-dynamodb", "stores", "partial");
+  check("@aws-sdk/client-s3", "stores", "partial");
+  check("@google-cloud/firestore", "stores", "partial");
+  check("@google-cloud/storage", "stores", "partial");
+  check("@google-cloud/bigquery", "stores", "partial");
+  check("@google-cloud/spanner", "stores", "partial");
+  check("@elastic/elasticsearch", "stores", "partial");
+  check("@opensearch-project/opensearch", "stores", "partial");
   check("bullmq", "jobs", "partial");
   check("inngest", "jobs", "partial");
   check("kafkajs", "messages_published", "partial");
@@ -537,8 +578,16 @@ function parseJavaManifest(filePath: string, relManifest: string): {
   check("spring-boot-starter-grpc-client", "grpc-java", "outbound_calls", "partial");
   check("spring-data-jpa", "spring-data-jpa", "stores", "partial");
   check("spring-data-mongodb", "spring-data-mongodb", "stores", "partial");
+  check("mongodb-driver", "mongodb-driver", "stores", "partial");
   check("spring-data-redis", "spring-data-redis", "stores", "partial");
+  check("spring-data-elasticsearch", "spring-data-elasticsearch", "stores", "partial");
   check("spring-cloud-azure-starter-data-cosmos", "spring-data-cosmos", "stores", "partial");
+  check("azure-cosmos", "azure-cosmos", "stores", "partial");
+  check("azure-storage-blob", "azure-storage-blob", "stores", "partial");
+  check("software.amazon.awssdk", "aws-sdk-java", "stores", "partial");
+  check("postgresql", "postgresql", "stores", "partial");
+  check("mysql-connector", "mysql", "stores", "partial");
+  check("mssql-jdbc", "sqlserver", "stores", "partial");
   check("flyway", "flyway", "stores", "supported");
   check("liquibase", "liquibase", "stores", "supported");
   check("spring-kafka", "spring-kafka", "messages_published", "partial");
@@ -675,9 +724,17 @@ function parseCsproj(
       lp.includes("snowflake.data") ||
       lp.includes("mongodb.driver") ||
       lp.includes("microsoft.azure.cosmos") ||
+      lp.includes("microsoft.azure.documentdb") ||
       lp.includes("stackexchange.redis") ||
       lp.includes("azure.storage.blobs") ||
-      lp.includes("awssdk.s3")
+      lp.includes("azure.data.tables") ||
+      lp.includes("awssdk.s3") ||
+      lp.includes("awssdk.dynamodbv2") ||
+      lp.includes("elastic.clients.elasticsearch") ||
+      lp === "nest" ||
+      lp.includes("opensearch.client") ||
+      lp.includes("google.cloud.firestore") ||
+      lp.includes("google.cloud.storage")
     ) {
       const support: ExtractorSupport = lp.includes("entityframeworkcore") ? "supported" : "partial";
       frameworks.push({ name: pkg, version: ver, facet: "stores", support, source: relManifest });
@@ -1096,6 +1153,102 @@ export function detectPackageRoots(
       frameworks: dedupeFrameworks(pkg.frameworks),
       key_dependencies: [...new Set(pkg.key_dependencies)].sort(),
     });
+  }
+
+  // Detect Terraform / Terragrunt infrastructure package roots (for pure IaC repos and dedicated infra dirs).
+  const TF_TEST_DIR_RX = /(?:^|\/)(?:tests?|__tests__|fixtures?|mocks?|examples?)\//i;
+  const tfFilesByDir = new Map<string, string[]>();
+  for (const absFile of allFiles) {
+    const rel = path.relative(repoDir, absFile).replace(/\\/g, "/");
+    if (TF_TEST_DIR_RX.test(rel)) continue;
+    const lower = absFile.toLowerCase();
+    const base = path.basename(lower);
+    if (lower.endsWith(".tf") || lower.endsWith(".tf.json") || base === "terragrunt.hcl") {
+      const relDir = path.relative(repoDir, path.dirname(absFile)).replace(/\\/g, "/") || ".";
+      const list = tfFilesByDir.get(relDir) ?? [];
+      list.push(absFile);
+      tfFilesByDir.set(relDir, list);
+    }
+  }
+
+  if (tfFilesByDir.size > 0) {
+    const sortedTfDirs = [...tfFilesByDir.keys()].sort((a, b) => {
+      const depthA = a === "." ? 0 : a.split("/").length;
+      const depthB = b === "." ? 0 : b.split("/").length;
+      return depthA - depthB || a.localeCompare(b);
+    });
+    const acceptedTfRoots: string[] = [];
+
+    for (const relDir of sortedTfDirs) {
+      // Skip if this directory already has a non-Terraform manifest
+      if (seenDirs.has(relDir)) continue;
+      // Skip if already inside a non-root non-Terraform package (e.g. a service's internal scripts)
+      const coveredByNonRootPkg = roots.some(
+        (r) => r.path !== "." && (relDir === r.path || relDir.startsWith(r.path + "/")),
+      );
+      if (coveredByNonRootPkg) continue;
+      // Collapse nested child modules (e.g. modules/cosmos) under an already-registered ancestor Terraform root
+      const coveredByAncestorTf = acceptedTfRoots.some(
+        (parent) => parent === "." || relDir.startsWith(parent + "/"),
+      );
+      if (coveredByAncestorTf) continue;
+
+      acceptedTfRoots.push(relDir);
+      seenDirs.add(relDir);
+
+      // Collect all .tf / .tf.json files under this Terraform root (including child modules) to discover providers
+      const rootPrefix = relDir === "." ? "" : `${relDir}/`;
+      const ownedTfFiles: string[] = [];
+      for (const [d, files] of tfFilesByDir.entries()) {
+        if (relDir === "." || d === relDir || d.startsWith(rootPrefix)) {
+          ownedTfFiles.push(...files);
+        }
+      }
+      const directFiles = tfFilesByDir.get(relDir) ?? ownedTfFiles;
+      const pickManifest = (): string => {
+        const preferred = ["versions.tf", "terraform.tf", "providers.tf", "main.tf", "terragrunt.hcl"];
+        for (const pref of preferred) {
+          const hit = directFiles.find((f) => path.basename(f).toLowerCase() === pref);
+          if (hit) return path.relative(repoDir, hit);
+        }
+        return path.relative(repoDir, directFiles[0]!);
+      };
+
+      const relManifest = pickManifest();
+      const providers = extractTerraformProviders(ownedTfFiles);
+      const frameworks: FrameworkDetection[] = [
+        { name: "terraform", facet: "stores", support: "supported", source: relManifest },
+        { name: "terraform", facet: "messages_published", support: "supported", source: relManifest },
+        { name: "terraform", facet: "messages_consumed", support: "supported", source: relManifest },
+        { name: "terraform", facet: "jobs", support: "supported", source: relManifest },
+      ];
+      const keyDeps: string[] = ["terraform"];
+      for (const p of providers) {
+        const fwName = `terraform-provider-${p}`;
+        frameworks.push({ name: fwName, facet: "stores", support: "supported", source: relManifest });
+        keyDeps.push(fwName);
+      }
+
+      const caps = emptyCapabilities();
+      for (const fw of frameworks) {
+        caps[fw.facet] = upgradeSupport(caps[fw.facet], fw.support);
+      }
+      const sm = resolveSubmodule(relDir, submodules);
+      const owningRepo = sm ? sm.name : repoName;
+      const pkgName = relDir === "." ? owningRepo : path.basename(relDir);
+
+      roots.push({
+        path: relDir,
+        name: pkgName,
+        language: "terraform",
+        manifest: relManifest,
+        ...(sm ? { submodule_path: sm.path } : {}),
+        repo_name: owningRepo,
+        frameworks: dedupeFrameworks(frameworks),
+        capabilities: caps,
+        key_dependencies: [...new Set(keyDeps)].sort(),
+      });
+    }
   }
 
   return roots.sort((a, b) => a.path.localeCompare(b.path));

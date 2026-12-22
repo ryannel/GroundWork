@@ -5,6 +5,8 @@ import {
   openSpaceStore,
   type SearchHit,
   type SpaceStore,
+  type StoredCodeEdgeRow,
+  type StoredCodeSymbolRow,
   type StoredEdgeRow,
   type StoredEntityRow,
   type StoredGapRow,
@@ -316,6 +318,216 @@ export function queryContext(
     ...(screens ? { screens } : {}),
     ...(gaps ? { gaps } : {}),
     ...(relatedEntities ? { related_entities: relatedEntities } : {}),
+  };
+}
+
+export interface OverviewSystemEntry {
+  readonly id: string;
+  readonly name: string;
+  readonly domain_id: string | null;
+  readonly summary: string | null;
+  readonly components: readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly kind: string | null;
+    readonly summary: string | null;
+  }[];
+  readonly stores: readonly { readonly id: string; readonly name: string }[];
+  readonly topics: readonly { readonly id: string; readonly name: string }[];
+}
+
+export interface OverviewQueryResult {
+  readonly counts: {
+    readonly systems: number;
+    readonly components: number;
+    readonly endpoints: number;
+    readonly stores: number;
+    readonly topics: number;
+    readonly flows: number;
+    readonly capabilities: number;
+    readonly initiatives: number;
+    readonly code_symbols: number;
+    readonly code_edges: number;
+  };
+  readonly systems: readonly OverviewSystemEntry[];
+  readonly externals: readonly { readonly id: string; readonly name: string; readonly summary: string | null }[];
+  readonly flows: readonly { readonly id: string; readonly name: string; readonly summary: string | null }[];
+  readonly initiatives: readonly { readonly id: string; readonly name: string; readonly status: string | null; readonly summary: string | null }[];
+  readonly capabilities: readonly { readonly id: string; readonly name: string; readonly status: string | null; readonly summary: string | null }[];
+  readonly system_connections: readonly {
+    readonly from: string;
+    readonly to: string;
+    readonly kinds: readonly string[];
+    readonly count: number;
+  }[];
+}
+
+/**
+ * Produces a compact bird's-eye topology of the entire Space so humans and agents
+ * can orient in a single call before drilling into specific entities or symbols.
+ */
+export function queryOverview(store: SpaceStore): OverviewQueryResult {
+  const allSystems = store.listEntities({ kind: "system" });
+  const allComponents = store.listEntities({ kind: "component" });
+  const allEndpoints = store.listEntities({ kind: "endpoint" });
+  const allStores = store.listEntities({ kind: "store" });
+  const allTopics = store.listEntities({ kind: "topic" });
+  const allExternals = store.listEntities({ kind: "external" });
+  const allFlows = store.listEntities({ kind: "flow" });
+  const allInitiatives = store.listEntities({ kind: "initiative" });
+  const allCapabilities = store.listEntities({ kind: "capability" });
+  const codeStats = store.getCodeSymbolStats();
+
+  const compsBySystem = new Map<string, StoredEntityRow[]>();
+  for (const c of allComponents) {
+    const key = c.system_id ?? "_unassigned";
+    const list = compsBySystem.get(key) ?? [];
+    list.push(c);
+    compsBySystem.set(key, list);
+  }
+  const storesBySystem = new Map<string, StoredEntityRow[]>();
+  for (const s of allStores) {
+    const key = s.system_id ?? "_unassigned";
+    const list = storesBySystem.get(key) ?? [];
+    list.push(s);
+    storesBySystem.set(key, list);
+  }
+  const topicsBySystem = new Map<string, StoredEntityRow[]>();
+  for (const t of allTopics) {
+    const key = t.system_id ?? "_unassigned";
+    const list = topicsBySystem.get(key) ?? [];
+    list.push(t);
+    topicsBySystem.set(key, list);
+  }
+
+  const systems: OverviewSystemEntry[] = allSystems.map((sys) => ({
+    id: sys.id,
+    name: sys.name,
+    domain_id: sys.domain_id,
+    summary: sys.summary,
+    components: (compsBySystem.get(sys.id) ?? []).map((c) => ({
+      id: c.id,
+      name: c.name,
+      kind: c.component_kind,
+      summary: c.summary,
+    })),
+    stores: (storesBySystem.get(sys.id) ?? []).map((s) => ({ id: s.id, name: s.name })),
+    topics: (topicsBySystem.get(sys.id) ?? []).map((t) => ({ id: t.id, name: t.name })),
+  }));
+
+  // Aggregate inter-system edges
+  const connMap = new Map<string, { from: string; to: string; kinds: Set<string>; count: number }>();
+  for (const edge of store.getAllEdges()) {
+    if (!edge.from_system_id || !edge.to_system_id || edge.from_system_id === edge.to_system_id) continue;
+    const key = `${edge.from_system_id}=>${edge.to_system_id}`;
+    const bucket = connMap.get(key) ?? {
+      from: edge.from_system_id,
+      to: edge.to_system_id,
+      kinds: new Set<string>(),
+      count: 0,
+    };
+    bucket.kinds.add(edge.kind);
+    bucket.count++;
+    connMap.set(key, bucket);
+  }
+  const system_connections = [...connMap.values()]
+    .sort((a, b) => b.count - a.count || a.from.localeCompare(b.from))
+    .slice(0, 40)
+    .map((c) => ({ from: c.from, to: c.to, kinds: [...c.kinds].sort(), count: c.count }));
+
+  const shortSummary = (s: string | null | undefined, max = 120): string | null => {
+    if (!s) return null;
+    const clean = s.replace(/\s+/g, " ").trim();
+    return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+  };
+
+  return {
+    counts: {
+      systems: allSystems.length,
+      components: allComponents.length,
+      endpoints: allEndpoints.length,
+      stores: allStores.length,
+      topics: allTopics.length,
+      flows: allFlows.length,
+      capabilities: allCapabilities.length,
+      initiatives: allInitiatives.length,
+      code_symbols: codeStats.symbols,
+      code_edges: codeStats.edges,
+    },
+    systems: systems.map((sys) => ({
+      ...sys,
+      summary: shortSummary(sys.summary),
+      components: sys.components.map((c) => ({ ...c, summary: shortSummary(c.summary, 90) })),
+    })),
+    externals: allExternals.slice(0, 30).map((e) => ({ id: e.id, name: e.name, summary: shortSummary(e.summary, 90) })),
+    flows: allFlows.slice(0, 25).map((f) => ({ id: f.id, name: f.name, summary: shortSummary(f.summary, 90) })),
+    initiatives: allInitiatives.map((i) => ({ id: i.id, name: i.name, status: i.status, summary: shortSummary(i.summary, 90) })),
+    capabilities: allCapabilities.map((c) => ({ id: c.id, name: c.name, status: c.status, summary: shortSummary(c.summary, 90) })),
+    system_connections,
+  };
+}
+
+export interface SymbolQueryResult {
+  readonly symbol: StoredCodeSymbolRow;
+  readonly callers: readonly (StoredCodeEdgeRow & {
+    readonly caller_name?: string | null;
+    readonly caller_kind?: string | null;
+    readonly caller_signature?: string | null;
+  })[];
+  readonly callees: readonly (StoredCodeEdgeRow & {
+    readonly target_name?: string | null;
+    readonly target_kind?: string | null;
+    readonly target_file?: string | null;
+    readonly target_line?: number | null;
+    readonly target_signature?: string | null;
+  })[];
+  readonly alternate_matches?: readonly {
+    readonly id: string;
+    readonly repo_key: string;
+    readonly name: string;
+    readonly kind: string;
+    readonly file: string;
+    readonly start_line: number;
+  }[];
+}
+
+/**
+ * Resolves a scanned code symbol by exact ID, repo::symbol_id, or free-text search,
+ * returning its signature, location, callers, and callees from .groundwork/index.db.
+ */
+export function querySymbol(
+  store: SpaceStore,
+  queryOrId: string,
+  options?: { readonly repo_key?: string; readonly limit?: number },
+): SymbolQueryResult | null {
+  const direct = store.getCodeSymbol(queryOrId, options?.repo_key);
+  let target = direct;
+  let alternates: StoredCodeSymbolRow[] = [];
+
+  if (!target) {
+    const hits = store.searchSymbols(queryOrId, { repo_key: options?.repo_key, limit: 6 });
+    if (hits.length === 0) return null;
+    target = hits[0]!;
+    alternates = hits.slice(1);
+  }
+
+  const edges = store.getCodeSymbolEdges(target.repo_key, target.symbol_id, options?.limit ?? 30);
+  return {
+    symbol: target,
+    callers: edges.callers,
+    callees: edges.callees,
+    ...(alternates.length > 0
+      ? {
+          alternate_matches: alternates.map((a) => ({
+            id: a.id,
+            repo_key: a.repo_key,
+            name: a.name,
+            kind: a.kind,
+            file: a.file,
+            start_line: a.start_line,
+          })),
+        }
+      : {}),
   };
 }
 

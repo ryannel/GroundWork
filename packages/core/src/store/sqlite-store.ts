@@ -25,7 +25,36 @@ import { loadSpace } from "../loader.js";
 import type { SpaceModel } from "../model.js";
 import { buildStepGraph, type StepGraph } from "../step-graph.js";
 
-export const SQLITE_SCHEMA_VERSION = "4";
+export const SQLITE_SCHEMA_VERSION = "5";
+
+export interface StoredCodeSymbolRow {
+  readonly id: string;
+  readonly repo_key: string;
+  readonly symbol_id: string;
+  readonly name: string;
+  readonly kind: string;
+  readonly file: string;
+  readonly package_root: string;
+  readonly start_line: number;
+  readonly end_line: number;
+  readonly parent_class: string | null;
+  readonly exported: number;
+  readonly signature: string | null;
+  readonly implements_json: string | null;
+}
+
+export interface StoredCodeEdgeRow {
+  readonly id: number;
+  readonly repo_key: string;
+  readonly from_symbol: string;
+  readonly to_name: string;
+  readonly to_symbol: string | null;
+  readonly file: string;
+  readonly line: number;
+  readonly method_hint: string | null;
+  readonly resolved_via: string | null;
+  readonly arg_literals_json: string | null;
+}
 
 export class StaleIndexInputsError extends Error {}
 
@@ -495,6 +524,54 @@ CREATE VIRTUAL TABLE IF NOT EXISTS fts_entities USING fts5(
   body,
   tokenize = "unicode61"
 );
+
+CREATE TABLE IF NOT EXISTS code_symbols (
+  id TEXT PRIMARY KEY,
+  repo_key TEXT NOT NULL,
+  symbol_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  file TEXT NOT NULL,
+  package_root TEXT NOT NULL,
+  start_line INTEGER NOT NULL,
+  end_line INTEGER NOT NULL,
+  parent_class TEXT,
+  exported INTEGER NOT NULL,
+  signature TEXT,
+  implements_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_code_symbols_repo_sym ON code_symbols(repo_key, symbol_id);
+CREATE INDEX IF NOT EXISTS idx_code_symbols_name ON code_symbols(name);
+CREATE INDEX IF NOT EXISTS idx_code_symbols_file ON code_symbols(repo_key, file);
+
+CREATE TABLE IF NOT EXISTS code_edges (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo_key TEXT NOT NULL,
+  from_symbol TEXT NOT NULL,
+  to_name TEXT NOT NULL,
+  to_symbol TEXT,
+  file TEXT NOT NULL,
+  line INTEGER NOT NULL,
+  method_hint TEXT,
+  resolved_via TEXT,
+  arg_literals_json TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_code_edges_from ON code_edges(repo_key, from_symbol);
+CREATE INDEX IF NOT EXISTS idx_code_edges_to ON code_edges(repo_key, to_symbol);
+CREATE INDEX IF NOT EXISTS idx_code_edges_to_name ON code_edges(to_name);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS fts_symbols USING fts5(
+  id UNINDEXED,
+  repo_key UNINDEXED,
+  kind UNINDEXED,
+  name,
+  file,
+  parent_class,
+  signature,
+  tokenize = "unicode61"
+);
 `;
 
 const TOP_LEVEL_IGNORED_DIRS = new Set([
@@ -502,8 +579,6 @@ const TOP_LEVEL_IGNORED_DIRS = new Set([
   ".groundwork",
   "node_modules",
   "plans",
-  "initiatives",
-  "capabilities",
 ]);
 
 interface FileStatEntry {
@@ -848,6 +923,9 @@ export class SpaceStore {
         DELETE FROM glossary;
         DELETE FROM component_metrics;
         DELETE FROM fts_entities;
+        DELETE FROM code_symbols;
+        DELETE FROM code_edges;
+        DELETE FROM fts_symbols;
       `);
 
       const insertHash = this.db.prepare(
@@ -1388,6 +1466,91 @@ export class SpaceStore {
         });
       }
 
+      // Initiatives, Capabilities, and Domain Concepts (v2 planning & domain model)
+      for (const init of model.initiatives) {
+        recordEntity({
+          id: init.id,
+          kind: "initiative",
+          name: init.manifest.title,
+          system_id: null,
+          component_id: null,
+          summary: init.manifest.summary ?? null,
+          surface_key: null,
+          status: init.manifest.posture ?? null,
+          file_path: `initiatives/${init.slug}/initiative.yaml`,
+          line: null,
+          payload: init.manifest,
+          body: [
+            init.manifest.system_context,
+            init.manifest.business_context,
+            ...(init.manifest.outcomes ?? []),
+            ...(init.manifest.journeys ?? []).map((j) => `${j.name ?? ""} ${j.actor ?? ""} ${j.goal ?? ""} ${j.summary ?? ""}`),
+          ]
+            .filter(Boolean)
+            .join(" "),
+        });
+      }
+
+      for (const cap of model.capabilities) {
+        const m = cap.manifest;
+        const capSummary = m.brief?.problem ?? m.approach?.rationale ?? null;
+        recordEntity({
+          id: cap.id,
+          kind: "capability",
+          name: m.title,
+          system_id: null,
+          component_id: null,
+          summary: typeof capSummary === "string" ? capSummary : null,
+          surface_key: null,
+          status: m.posture ?? null,
+          file_path: `capabilities/${cap.slug}/capability.yaml`,
+          line: null,
+          payload: {
+            id: cap.id,
+            slug: cap.slug,
+            title: m.title,
+            posture: m.posture,
+            initiative: m.initiative,
+            approach: m.approach,
+            brief: m.brief,
+            revisions_count: cap.revisions.length,
+          },
+          body: [
+            m.initiative,
+            m.approach?.disposition,
+            m.brief?.problem,
+            ...(m.brief?.outcomes ?? []),
+            ...(cap.topology?.components ?? []).map((c) => `${c.target} ${c.role_summary ?? ""}`),
+            ...(cap.topology?.business_rules ?? []).map((r) => `${r.id ?? ""} ${r.where ?? ""} ${r.logic ?? ""}`),
+          ]
+            .filter(Boolean)
+            .join(" "),
+        });
+
+        for (const concept of cap.data?.domain_concepts ?? []) {
+          const conceptId = concept.id.includes(":") ? concept.id : `concept:${concept.id}`;
+          recordEntity({
+            id: conceptId,
+            kind: "domain_concept",
+            name: concept.name ?? concept.id,
+            system_id: null,
+            component_id: concept.owner ?? null,
+            summary: concept.summary ?? null,
+            surface_key: null,
+            file_path: `capabilities/${cap.slug}/data/data.yaml`,
+            line: null,
+            payload: concept,
+            body: [
+              concept.identity,
+              concept.owner,
+              ...(concept.attributes ?? []).map((a) => `${a.name} ${a.note ?? ""}`),
+            ]
+              .filter(Boolean)
+              .join(" "),
+          });
+        }
+      }
+
       // Edges from SpaceIndex
       for (const [kind, assets] of [
         ["store", model.unassigned_stores],
@@ -1422,6 +1585,30 @@ export class SpaceStore {
           e.label ?? null,
           null,
         );
+      }
+
+      // Edges linking Initiatives, Capabilities, touched Components, and Domain Concepts
+      for (const cap of model.capabilities) {
+        if (cap.manifest.initiative) {
+          insertEdge.run("contains", cap.manifest.initiative, cap.id, null, null, null, null, cap.manifest.posture, null);
+        }
+        for (const comp of cap.topology?.components ?? []) {
+          insertEdge.run(
+            "modifies",
+            cap.id,
+            comp.target,
+            null,
+            comp.system ?? null,
+            null,
+            null,
+            comp.change_kind,
+            null,
+          );
+        }
+        for (const concept of cap.data?.domain_concepts ?? []) {
+          const conceptId = concept.id.includes(":") ? concept.id : `concept:${concept.id}`;
+          insertEdge.run("defines", cap.id, conceptId, null, null, null, null, concept.change_kind ?? null, null);
+        }
       }
 
       // Steps from StepGraph
@@ -1671,6 +1858,71 @@ export class SpaceStore {
           res.status,
           res.reason ?? null,
         );
+      }
+
+      // Code-level call-graph symbols & edges from scanned evidence/<repo>/call-graph.json
+      const insertCodeSymbol = this.db.prepare(`
+        INSERT OR REPLACE INTO code_symbols
+          (id, repo_key, symbol_id, name, kind, file, package_root, start_line, end_line, parent_class, exported, signature, implements_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insertFtsSymbol = this.db.prepare(`
+        INSERT INTO fts_symbols (id, repo_key, kind, name, file, parent_class, signature)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `);
+      const insertCodeEdge = this.db.prepare(`
+        INSERT INTO code_edges
+          (repo_key, from_symbol, to_name, to_symbol, file, line, method_hint, resolved_via, arg_literals_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      const insertedSymbolFtsIds = new Set<string>();
+      for (const [repoKey, ev] of Object.entries(model.evidence)) {
+        const cg = ev.call_graph;
+        if (!cg) continue;
+        for (const sym of cg.symbols) {
+          const compositeId = `${repoKey}::${sym.id}`;
+          insertCodeSymbol.run(
+            compositeId,
+            repoKey,
+            sym.id,
+            sym.name,
+            sym.kind,
+            sym.file,
+            sym.package_root,
+            sym.lines[0],
+            sym.lines[1],
+            sym.parent_class ?? null,
+            sym.exported ? 1 : 0,
+            sym.signature ?? null,
+            sym.implements && sym.implements.length > 0 ? JSON.stringify(sym.implements) : null,
+          );
+          if (!insertedSymbolFtsIds.has(compositeId)) {
+            insertedSymbolFtsIds.add(compositeId);
+            insertFtsSymbol.run(
+              compositeId,
+              repoKey,
+              sym.kind,
+              sym.name,
+              sym.file,
+              sym.parent_class ?? "",
+              sym.signature ?? "",
+            );
+          }
+        }
+        for (const edge of cg.edges) {
+          insertCodeEdge.run(
+            repoKey,
+            edge.from_symbol,
+            edge.to_name,
+            edge.to_symbol ?? null,
+            edge.file,
+            edge.line,
+            edge.method_hint ?? null,
+            edge.resolved_via ?? null,
+            edge.arg_literals && edge.arg_literals.length > 0 ? JSON.stringify(edge.arg_literals) : null,
+          );
+        }
       }
 
       this.setMeta("quality_overview", JSON.stringify({
@@ -2634,6 +2886,139 @@ export class SpaceStore {
 
   getCachedModel(): SpaceModel | undefined {
     return this.cachedModel;
+  }
+
+  getCodeSymbolStats(): { readonly symbols: number; readonly edges: number } {
+    const sym = this.db.prepare("SELECT COUNT(*) AS n FROM code_symbols").get() as { n: number } | undefined;
+    const edg = this.db.prepare("SELECT COUNT(*) AS n FROM code_edges").get() as { n: number } | undefined;
+    return { symbols: sym?.n ?? 0, edges: edg?.n ?? 0 };
+  }
+
+  searchSymbols(
+    query: string,
+    filter?: { readonly repo_key?: string; readonly kind?: string; readonly file?: string; readonly limit?: number },
+  ): StoredCodeSymbolRow[] {
+    const limit = Math.max(1, Math.min(200, filter?.limit ?? 20));
+    const trimmed = query.trim();
+    const where: string[] = [];
+    const params: (string | number)[] = [];
+    if (filter?.repo_key) {
+      where.push("s.repo_key = ?");
+      params.push(filter.repo_key);
+    }
+    if (filter?.kind) {
+      where.push("s.kind = ?");
+      params.push(filter.kind);
+    }
+    if (filter?.file) {
+      where.push("s.file LIKE ?");
+      params.push(`%${filter.file}%`);
+    }
+
+    if (!trimmed) {
+      const clause = where.length > 0 ? `WHERE ${where.join(" AND ")}` : "";
+      return this.db
+        .prepare(`SELECT s.* FROM code_symbols s ${clause} ORDER BY s.exported DESC, s.name ASC LIMIT ?`)
+        .all(...params, limit) as unknown as StoredCodeSymbolRow[];
+    }
+
+    // Try exact name match first, then FTS5 prefix search, then LIKE fallback
+    const tokens = trimmed
+      .split(/\s+/)
+      .map((t) => t.replace(/["'()*^:]/g, ""))
+      .filter(Boolean);
+    if (tokens.length > 0) {
+      const ftsQuery = tokens.map((t) => `"${t}"*`).join(" ");
+      try {
+        const clause = where.length > 0 ? `AND ${where.join(" AND ")}` : "";
+        const rows = this.db
+          .prepare(
+            `SELECT s.* FROM fts_symbols f
+             JOIN code_symbols s ON s.id = f.id
+             WHERE fts_symbols MATCH ? ${clause}
+             ORDER BY (CASE WHEN lower(s.name) = lower(?) THEN 0 ELSE 1 END), bm25(fts_symbols)
+             LIMIT ?`,
+          )
+          .all(ftsQuery, ...params, trimmed, limit) as unknown as StoredCodeSymbolRow[];
+        if (rows.length > 0) return rows;
+      } catch {
+        // Fall through to LIKE fallback
+      }
+    }
+
+    const like = `%${trimmed}%`;
+    const clause = where.length > 0 ? `AND ${where.join(" AND ")}` : "";
+    return this.db
+      .prepare(
+        `SELECT s.* FROM code_symbols s
+         WHERE (s.name LIKE ? OR s.symbol_id LIKE ? OR s.file LIKE ? OR COALESCE(s.signature, '') LIKE ?) ${clause}
+         ORDER BY (CASE WHEN lower(s.name) = lower(?) THEN 0 ELSE 1 END), s.name ASC
+         LIMIT ?`,
+      )
+      .all(like, like, like, like, ...params, trimmed, limit) as unknown as StoredCodeSymbolRow[];
+  }
+
+  getCodeSymbol(idOrSymbolId: string, repoKey?: string): StoredCodeSymbolRow | undefined {
+    const exact = this.db
+      .prepare("SELECT * FROM code_symbols WHERE id = ?")
+      .get(idOrSymbolId) as StoredCodeSymbolRow | undefined;
+    if (exact) return exact;
+
+    if (repoKey) {
+      const byRepo = this.db
+        .prepare("SELECT * FROM code_symbols WHERE repo_key = ? AND (symbol_id = ? OR name = ?) LIMIT 1")
+        .get(repoKey, idOrSymbolId, idOrSymbolId) as StoredCodeSymbolRow | undefined;
+      if (byRepo) return byRepo;
+    }
+
+    return this.db
+      .prepare(
+        "SELECT * FROM code_symbols WHERE symbol_id = ? OR lower(name) = lower(?) ORDER BY exported DESC LIMIT 1",
+      )
+      .get(idOrSymbolId, idOrSymbolId) as StoredCodeSymbolRow | undefined;
+  }
+
+  getCodeSymbolEdges(
+    repoKey: string,
+    symbolId: string,
+    limit = 30,
+  ): {
+    readonly callers: readonly (StoredCodeEdgeRow & { readonly caller_name?: string | null; readonly caller_kind?: string | null; readonly caller_signature?: string | null })[];
+    readonly callees: readonly (StoredCodeEdgeRow & { readonly target_name?: string | null; readonly target_kind?: string | null; readonly target_file?: string | null; readonly target_line?: number | null; readonly target_signature?: string | null })[];
+  } {
+    const callers = this.db
+      .prepare(
+        `SELECT e.*, s.name AS caller_name, s.kind AS caller_kind, s.signature AS caller_signature
+         FROM code_edges e
+         LEFT JOIN code_symbols s ON s.repo_key = e.repo_key AND s.symbol_id = e.from_symbol
+         WHERE e.repo_key = ? AND e.to_symbol = ?
+         ORDER BY e.file ASC, e.line ASC
+         LIMIT ?`,
+      )
+      .all(repoKey, symbolId, limit) as unknown as Array<
+        StoredCodeEdgeRow & { readonly caller_name?: string | null; readonly caller_kind?: string | null; readonly caller_signature?: string | null }
+      >;
+
+    const callees = this.db
+      .prepare(
+        `SELECT e.*, s.name AS target_name, s.kind AS target_kind, s.file AS target_file, s.start_line AS target_line, s.signature AS target_signature
+         FROM code_edges e
+         LEFT JOIN code_symbols s ON s.repo_key = e.repo_key AND s.symbol_id = e.to_symbol
+         WHERE e.repo_key = ? AND e.from_symbol = ?
+         ORDER BY e.line ASC
+         LIMIT ?`,
+      )
+      .all(repoKey, symbolId, limit) as unknown as Array<
+        StoredCodeEdgeRow & {
+          readonly target_name?: string | null;
+          readonly target_kind?: string | null;
+          readonly target_file?: string | null;
+          readonly target_line?: number | null;
+          readonly target_signature?: string | null;
+        }
+      >;
+
+    return { callers, callees };
   }
 
   getCachedGapLedger(): GapLedger | undefined {

@@ -4,6 +4,11 @@ import yaml from "js-yaml";
 import type { PackageRoot, ScanIssue, SurfaceRecord } from "@groundwork/schema";
 import { inferTargetServiceFromUrlAndKey, NON_SERVICE_CONFIG_KEY_RX } from "./declarative-config.js";
 import { resolvePackageRoot } from "./package-roots.js";
+import {
+  classifyCloudStorageHost,
+  classifyStorageConnection,
+  storageDetailsFields,
+} from "./storage-classifier.js";
 
 const IGNORE_URL_HOST_RX = /^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|opensearch|elasticsearch|solr|mongodb|mongo|redis|postgres|postgresql|mysql|mariadb|rabbitmq|kafka|zookeeper|localstack|azurite|mitmproxy|schemas\.|www\.w3\.org|json-schema\.org|example\.(?:com|org)|github\.com|raw\.githubusercontent\.com|login\.microsoftonline\.com|sts\.windows\.net|graph\.microsoft\.com|kubernetes\.default\.svc|observability-receiver\.|elastic-cloud\.|(?:[a-z0-9-]+\.)*(?:jaeger|zipkin|otel|opentelemetry|prometheus|grafana|alloy|loki|tempo|datadog|newrelic|sentry)[a-z0-9-]*\.|[a-z0-9-]+\.(?:monitoring|observability)\.svc\b)/i;
 const SERVICE_URL_KEY_RX = /(?:url|endpoint|uri|host|base_?url|base_?path|api|service|webhook|broker|facade|backend|gateway|subgraph|router|downstream|upstream)/i;
@@ -73,6 +78,55 @@ function inferSourceService(doc: Record<string, unknown>, relFile: string): stri
   return undefined;
 }
 
+const K8S_STORAGE_SIGNAL_RX =
+  /(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb|sqlserver|mssql|jdbc:|r2dbc:|rediss?|valkeys?|s3a?|gs):\/\/|AccountEndpoint\s*=|DefaultEndpointsProtocol\s*=|\.(?:mongodb\.net|cosmos\.azure\.com|documents\.azure\.com|docdb(?:-elastic)?\.[a-z0-9-]+\.amazonaws\.com|rds\.amazonaws\.com|database\.windows\.net|database\.azure\.com|redis\.cache\.windows\.net|cache\.amazonaws\.com|blob\.core\.windows\.net|table\.core\.windows\.net|snowflakecomputing\.com|neon\.tech|psdb\.cloud|upstash\.io)\b/i;
+
+function extractK8sStorageConnection(
+  keyName: string,
+  val: string,
+  relFile: string,
+  pkgRoot: string,
+  sourceService: string | undefined,
+  seen: Set<string>,
+  out: SurfaceRecord[],
+): boolean {
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.includes("{{") || trimmed.includes("${")) return false;
+  if (/^(?:amqps?|sb):\/\//i.test(trimmed)) return false;
+  if (!K8S_STORAGE_SIGNAL_RX.test(trimmed)) return false;
+
+  const cls = classifyStorageConnection(trimmed, keyName);
+  if (!cls) return false;
+
+  const tbl =
+    (cls.database ??
+      cls.account_host?.split(".")[0] ??
+      keyName.replace(/(?:_?(?:uri|url|connection_?string|conn_?str|endpoint|host|dsn))$/i, "")) ||
+    cls.store_kind;
+  const dedupeKey = `store|${sourceService ?? ""}|${tbl.toLowerCase()}|${cls.store_kind}`;
+  if (seen.has(dedupeKey)) return true;
+  seen.add(dedupeKey);
+
+  out.push({
+    surface_id: `table:${tbl}`,
+    kind: "table",
+    facet: "stores",
+    package_root: pkgRoot,
+    denominator: "declarative_spec",
+    extractor: "k8s-store-connection",
+    file: relFile,
+    symbol: keyName,
+    details: {
+      table: tbl,
+      config_key: keyName,
+      ...(sourceService ? { source_service: sourceService } : {}),
+      ...storageDetailsFields(cls),
+      ...(cls.database && cls.database !== tbl ? { database: cls.database } : {}),
+    },
+  });
+  return true;
+}
+
 function extractUrlOutbound(
   keyName: string,
   val: string,
@@ -84,6 +138,9 @@ function extractUrlOutbound(
   out: SurfaceRecord[],
 ): void {
   const trimmed = val.trim();
+  if (extractK8sStorageConnection(keyName, trimmed, relFile, pkgRoot, sourceService, seen, out)) {
+    return;
+  }
   if (!/^https?:\/\/[a-zA-Z0-9._-]+/i.test(trimmed)) return;
   if (trimmed.includes("{{") || trimmed.includes("${")) return;
   if (NON_SERVICE_CONFIG_KEY_RX.test(keyName)) return;
@@ -96,6 +153,7 @@ function extractUrlOutbound(
   const host = u.host;
   const pathname = u.pathname || "/";
   if (!host || IGNORE_URL_HOST_RX.test(u.hostname)) return;
+  if (classifyCloudStorageHost(u.hostname)) return;
   const targetService = inferTargetServiceFromUrlAndKey(u, keyName);
   const dedupeKey = `${sourceService ?? ""}|${host}|${pathname}|${keyName.toLowerCase()}`;
   if (seen.has(dedupeKey)) return;
@@ -141,7 +199,7 @@ function collectK8sEnvUrls(
         if (eqIdx > 0) {
           const k = item.slice(0, eqIdx).trim();
           const v = item.slice(eqIdx + 1).trim();
-          if (SERVICE_URL_KEY_RX.test(k)) {
+          if (SERVICE_URL_KEY_RX.test(k) || K8S_STORAGE_SIGNAL_RX.test(v)) {
             extractUrlOutbound(k, v, relFile, pkgRoot, extractor, sourceService, seen, out);
           }
         }
@@ -153,14 +211,14 @@ function collectK8sEnvUrls(
   }
   const rec = obj as Record<string, unknown>;
   if (typeof rec.name === "string" && typeof rec.value === "string") {
-    if (SERVICE_URL_KEY_RX.test(rec.name)) {
+    if (SERVICE_URL_KEY_RX.test(rec.name) || K8S_STORAGE_SIGNAL_RX.test(rec.value)) {
       extractUrlOutbound(rec.name, rec.value, relFile, pkgRoot, "k8s-env-url", sourceService, seen, out);
     }
     return;
   }
   for (const [k, v] of Object.entries(rec)) {
     if (typeof v === "string") {
-      if (SERVICE_URL_KEY_RX.test(k)) {
+      if (SERVICE_URL_KEY_RX.test(k) || K8S_STORAGE_SIGNAL_RX.test(v)) {
         extractUrlOutbound(k, v, relFile, pkgRoot, extractor, sourceService, seen, out);
       } else if (
         /https?:\/\/[a-zA-Z0-9._-]+/i.test(v) &&
@@ -247,7 +305,7 @@ function extractComposeSurfaces(
     }
 
     for (const [k, v] of envPairs) {
-      if (!SERVICE_URL_KEY_RX.test(k)) continue;
+      if (!SERVICE_URL_KEY_RX.test(k) && !K8S_STORAGE_SIGNAL_RX.test(v)) continue;
       const beforeLen = out.length;
       extractUrlOutbound(k, v, relFile, pkgRoot, "docker-compose-env", svcName, seenUrls, out);
       for (let i = beforeLen; i < out.length; i++) {
@@ -418,8 +476,9 @@ export function extractK8sAndHelmSurfaces(
   const looksLikeK8s = /\bapiVersion\s*:/.test(raw) && /\bkind\s*:/.test(raw);
   const looksLikeHelmValues = /(?:^|\/)values(?:[.-][a-zA-Z0-9_-]+)?\.ya?ml$/i.test(normRel);
   const hasHttpUrl = /https?:\/\/[a-zA-Z0-9._-]+/i.test(raw);
+  const hasStorageSignal = K8S_STORAGE_SIGNAL_RX.test(raw);
   const looksLikeHelmRelease =
-    hasHttpUrl &&
+    (hasHttpUrl || hasStorageSignal) &&
     (HELM_RELEASE_PATH_RX.test(normRel) ||
       /(?:^|\/)configs?\//i.test(normRel) ||
       /(?:^|\n)(?:config|values|env|envVars|image|- op)\s*:/m.test(raw));

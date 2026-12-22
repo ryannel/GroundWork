@@ -516,7 +516,13 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
 
       // Scanned Store Table Closure & Published Topic Closure — driven by ComponentBindingTable
       if (comp.component.kind !== "module" && sys.system.mapped !== false && (depth === "full" || depth === "contract-only")) {
-        const CONFIG_STORE_EXTRACTORS = new Set(["terraform", "dotnet-appsettings-store", "spring-config-store"]);
+        const CONFIG_STORE_EXTRACTORS = new Set([
+          "terraform",
+          "dotnet-appsettings-store",
+          "spring-config-store",
+          "config-store-connection",
+          "k8s-store-connection",
+        ]);
         const missingTables = (compBinding?.byFacet.get("stores") ?? [])
           .filter((e) => e.status === "unaccounted" && e.kind === "table" && !CONFIG_STORE_EXTRACTORS.has(e.primary_occurrence.extractor))
           .map((e) => e.surface_key.replace(/^table:/, ""));
@@ -1708,9 +1714,10 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       }
     }
     const CLOUD_HOST_FAMILIES: ReadonlyArray<{ readonly rx: RegExp; readonly hints: readonly string[] }> = [
-      { rx: /\.documents\.azure\.com$/i, hints: ["azure-cosmos-db", "azure-cosmos", "cosmos-db", "cosmosdb"] },
+      { rx: /\.(?:documents\.azure\.com|(?:mongo|mongocluster|cassandra|gremlin|table)\.cosmos\.azure\.com)$/i, hints: ["azure-cosmos-db", "azure-cosmos", "cosmos-db", "cosmosdb"] },
+      { rx: /\.mongodb\.net$/i, hints: ["mongodb-atlas", "mongo-atlas", "atlas", "mongodb"] },
       { rx: /\.vault\.azure\.net$/i, hints: ["azure-key-vault", "azure-keyvault", "key-vault", "keyvault"] },
-      { rx: /\.(?:blob|table|queue|file)\.core\.windows\.net$/i, hints: ["azure-storage", "azure-blob-storage", "azure-table-storage"] },
+      { rx: /\.(?:blob|table|queue|file|dfs)\.core\.windows\.net$/i, hints: ["azure-storage", "azure-blob-storage", "azure-table-storage"] },
       { rx: /\.servicebus\.windows\.net$/i, hints: ["azure-service-bus", "azure-servicebus", "service-bus"] },
       { rx: /\.azure-api\.net$/i, hints: ["azure-api-management", "azure-apim", "apim"] },
       { rx: /\.openai\.azure\.com$/i, hints: ["azure-openai"] },
@@ -1976,16 +1983,22 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
     // Connects services sharing the same normalized CosmosDB or Azure Storage account
     // (either via an existing owned store or reader-API -> ingestion-function data-flow edge),
     // and links cloud-store users to declared Azure Cosmos DB / Azure Storage externals.
-    const normalizeCloudStoreHost = (host: string): { kind: "cosmos" | "storage"; account: string } | undefined => {
+    const normalizeCloudStoreHost = (host: string): { kind: "cosmos" | "storage" | "atlas"; account: string } | undefined => {
       const h = host.split(":")[0]!.toLowerCase();
-      let kind: "cosmos" | "storage" | undefined;
+      let kind: "cosmos" | "storage" | "atlas" | undefined;
       let prefix = "";
       if (h.endsWith(".documents.azure.com")) {
         kind = "cosmos";
         prefix = h.slice(0, -".documents.azure.com".length);
-      } else if (/\.(?:blob|table|queue)\.core\.windows\.net$/i.test(h)) {
+      } else if (/\.(?:mongo|mongocluster|cassandra|gremlin|table)\.cosmos\.azure\.com$/i.test(h)) {
+        kind = "cosmos";
+        prefix = h.replace(/\.(?:mongo|mongocluster|cassandra|gremlin|table)\.cosmos\.azure\.com$/i, "");
+      } else if (/\.(?:blob|table|queue|dfs)\.core\.windows\.net$/i.test(h)) {
         kind = "storage";
-        prefix = h.replace(/\.(?:blob|table|queue)\.core\.windows\.net$/i, "");
+        prefix = h.replace(/\.(?:blob|table|queue|dfs)\.core\.windows\.net$/i, "");
+      } else if (h.endsWith(".mongodb.net")) {
+        kind = "atlas";
+        prefix = h.slice(0, -".mongodb.net".length).replace(/\.[a-z0-9]{4,8}$/, "");
       }
       if (!kind || prefix.length < 3) return undefined;
       const norm = prefix
@@ -1999,9 +2012,10 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
     };
 
     const WRITER_SLUG_RX = /(?:function|worker|ingestor|sync|processor|consumer|loader|importer|updater)$/i;
-    const sharedStoreClusters = new Map<string, { kind: "cosmos" | "storage"; account: string; members: Map<string, CompRef> }>();
+    const sharedStoreClusters = new Map<string, { kind: "cosmos" | "storage" | "atlas"; account: string; members: Map<string, CompRef> }>();
     const cosmosExternalId = resolveExternalId("x.documents.azure.com");
     const storageExternalId = resolveExternalId("x.blob.core.windows.net");
+    const atlasExternalId = resolveExternalId("x.mongodb.net");
 
     for (const sys of model.systems) {
       if (sys.system.mapped === false) continue;
@@ -2009,7 +2023,7 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
         if (comp.component.kind === "module") continue;
         const resolved = bindings.byComponent.get(comp.id)?.evidence;
         if (!resolved) continue;
-        const compStoreHosts = new Map<string, { kind: "cosmos" | "storage"; account: string; container?: string; file: string; surfaceId: string }>();
+        const compStoreHosts = new Map<string, { kind: "cosmos" | "storage" | "atlas"; account: string; container?: string; file: string; surfaceId: string }>();
         // First collect container-qualified CosmosDB surfaces from dotnet-appsettings-store
         for (const s of resolved.surfaces) {
           if (s.kind !== "table") continue;
@@ -2050,7 +2064,12 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
           }
           cluster.members.set(comp.id, { comp, sys });
 
-          const extId = info.kind === "cosmos" ? cosmosExternalId : storageExternalId;
+          const extId =
+            info.kind === "cosmos"
+              ? cosmosExternalId
+              : info.kind === "atlas"
+                ? atlasExternalId
+                : storageExternalId;
           if (extId) {
             const extSlug = extId.replace(/^[a-z]+:/, "");
             const isTriaged = (comp.component.triage ?? []).some(
@@ -2067,7 +2086,7 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
                 to: extId,
                 kind: "observed",
                 via: info.surfaceId,
-                label: `${info.kind === "cosmos" ? "CosmosDB" : "Azure Storage"}: ${info.account}`,
+                label: `${info.kind === "cosmos" ? "CosmosDB" : info.kind === "atlas" ? "MongoDB Atlas" : "Azure Storage"}: ${info.account}`,
               });
             }
           }
@@ -2081,7 +2100,12 @@ export function buildIndex(model: SpaceModel, opts?: BuildIndexOptions): SpaceIn
       // Skip oversized shared org-wide storage accounts (>12 unrelated components) to avoid hairball hubs
       if (members.length > 12) continue;
 
-      const labelKind = cluster.kind === "cosmos" ? "shared CosmosDB" : "shared Azure Storage";
+      const labelKind =
+        cluster.kind === "cosmos"
+          ? "shared CosmosDB"
+          : cluster.kind === "atlas"
+            ? "shared MongoDB Atlas"
+            : "shared Azure Storage";
       // 1. Prefer linking to an existing database store owned by a member (writer first)
       const ordered = [...members].sort((a, b) => Number(WRITER_SLUG_RX.test(b.comp.slug)) - Number(WRITER_SLUG_RX.test(a.comp.slug)));
       let ownerStore: { storeId: string; sysId: string; ownerCompId: string } | undefined;

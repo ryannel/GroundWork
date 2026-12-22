@@ -3,6 +3,11 @@ import path from "node:path";
 import yaml from "js-yaml";
 import type { PackageRoot, ScanIssue, SurfaceRecord } from "@groundwork/schema";
 import { resolvePackageRoot } from "./package-roots.js";
+import {
+  classifyCloudStorageHost,
+  classifyStorageConnection,
+  storageDetailsFields,
+} from "./storage-classifier.js";
 
 const TEST_DIR_RX = /(^|\/)(?:__tests__|tests?|spec|fixtures?|mocks?|e2e)\//i;
 
@@ -653,6 +658,7 @@ export function extractConfigServiceUrlSurfaces(
         continue;
       }
       if (IGNORED_URL_HOST_RX.test(parsed.hostname)) continue;
+      if (classifyCloudStorageHost(parsed.hostname)) continue;
 
       const targetService = inferTargetServiceFromUrlAndKey(parsed, key);
       const normPath = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname.replace(/\/+$/, "") : "/";
@@ -677,6 +683,109 @@ export function extractConfigServiceUrlSurfaces(
           config_key: key,
           ...(targetService ? { target_service: targetService } : {}),
           client_kind: "config-service-url",
+        },
+      });
+    }
+  }
+
+  return surfaces;
+}
+
+const STRONG_STORAGE_VALUE_RX =
+  /^(?:mongodb(?:\+srv)?|postgres(?:ql)?|mysql|mariadb|sqlserver|mssql|jdbc:|r2dbc:|rediss?|valkeys?|memcached|s3a?|gs|sqlite):/i;
+const STRONG_STORAGE_CONN_STR_RX =
+  /(?:AccountEndpoint\s*=|DefaultEndpointsProtocol\s*=|(?:Server|Data Source|Host)\s*=[^;]+;\s*(?:Database|Initial Catalog)\s*=)/i;
+const NON_STORE_ENV_KEY_RX =
+  /(?:servicebus|eventhub|eventgrid|rabbitmq|amqp|kafka|appinsights|applicationinsights|instrumentation|sentry|otel|telemetry|datadog|logging|serilog|smtp|mail)/i;
+
+/**
+ * Extracts exact database/storage connection surfaces (e.g. Cosmos DB SQL vs Cosmos DB Mongo
+ * vs MongoDB Atlas vs AWS RDS/DocumentDB vs Azure SQL/Redis/Blob) from `.env*` and
+ * `local.settings.json` files.
+ */
+export function extractConfigStoreSurfaces(
+  repoDir: string,
+  allFiles: readonly string[],
+  packageRoots: readonly PackageRoot[],
+): SurfaceRecord[] {
+  const surfaces: SurfaceRecord[] = [];
+  const seen = new Set<string>();
+
+  const candidates = allFiles.filter((abs) => {
+    const rel = path.relative(repoDir, abs).replace(/\\/g, "/");
+    if (TEST_DIR_RX.test(rel)) return false;
+    const base = path.basename(abs).toLowerCase();
+    return isDotEnvFile(base) || base === "local.settings.json";
+  });
+
+  // Load prod/base files first so real production endpoints win over .env.example / .env.local
+  const prio = (f: string): number => {
+    const b = path.basename(f).toLowerCase();
+    if (/prod|production/.test(b)) return 0;
+    if (b === ".env") return 1;
+    if (/staging|stage/.test(b)) return 2;
+    if (b === "local.settings.json") return 3;
+    return 4;
+  };
+  candidates.sort((a, b) => prio(a) - prio(b) || a.localeCompare(b));
+
+  for (const absFile of candidates) {
+    const relFile = path.relative(repoDir, absFile).replace(/\\/g, "/");
+    const base = path.basename(absFile).toLowerCase();
+    let raw: string;
+    try {
+      raw = fs.readFileSync(absFile, "utf8");
+    } catch {
+      continue;
+    }
+
+    const flat = new Map<string, string>();
+    if (isDotEnvFile(base)) {
+      parseDotEnvFlat(raw, flat);
+    } else {
+      const doc = parseJsonWithComments(raw);
+      if (doc) flattenObject(doc, "", flat);
+    }
+
+    const pkgRoot = resolvePackageRoot(relFile, packageRoots);
+    for (const [key, val] of flat.entries()) {
+      const trimmed = val.trim();
+      if (!trimmed || trimmed.includes("${") || trimmed.includes("{{")) continue;
+      if (NON_STORE_ENV_KEY_RX.test(key) || /^(?:amqps?|sb):\/\//i.test(trimmed)) continue;
+
+      const isStrong =
+        STRONG_STORAGE_VALUE_RX.test(trimmed) ||
+        STRONG_STORAGE_CONN_STR_RX.test(trimmed) ||
+        Boolean(classifyCloudStorageHost(trimmed));
+      if (!isStrong) continue;
+
+      const cls = classifyStorageConnection(trimmed, key);
+      if (!cls) continue;
+
+      const keyLeaf = key.split(".").pop() ?? key;
+      const tbl =
+        (cls.database ??
+          cls.account_host?.split(".")[0] ??
+          keyLeaf.replace(/(?:_?(?:uri|url|connection_?string|conn_?str|endpoint|host|dsn))$/i, "")) ||
+        cls.store_kind;
+      const dedupeKey = `${pkgRoot}|${tbl.toLowerCase()}|${cls.store_kind}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      surfaces.push({
+        surface_id: `table:${tbl}`,
+        kind: "table",
+        facet: "stores",
+        package_root: pkgRoot,
+        denominator: "declarative_spec",
+        extractor: "config-store-connection",
+        file: relFile,
+        symbol: key,
+        details: {
+          table: tbl,
+          config_key: key,
+          ...storageDetailsFields(cls),
+          ...(cls.database && cls.database !== tbl ? { database: cls.database } : {}),
         },
       });
     }
